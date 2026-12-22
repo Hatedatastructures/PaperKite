@@ -42,13 +42,13 @@ jobs:
           cmake --preset signaling -G Ninja -DLR_BOOST_INCLUDE=/usr/include
           cmake --build --preset signaling
           ctest --preset signaling --output-on-failure
-          /usr/bin/python3 Test/LanRemote/Unit/Invariants.py
-          /usr/bin/python3 Test/LanRemote/Unit/ReleaseAssets.py
-          node --test Test/LanRemote/Unit/Web{Input,Terminal}.js
+          /usr/bin/python3 cpp/tests/lanremote/unit/Invariants.py
+          /usr/bin/python3 cpp/tests/lanremote/unit/ReleaseAssets.py
+          node --test cpp/tests/lanremote/unit/Web{Input,Terminal}.js
 
-      - name: Build and test Services/Hub
+      - name: Build and test servers/Hub
         run: |
-          cmake -S Services/Hub -B out/hub-linux -G Ninja \
+          cmake -S servers/Hub -B out/hub-linux -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build out/hub-linux
           ctest --test-dir out/hub-linux --output-on-failure
@@ -61,11 +61,11 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: Services/Turn/go.mod
-          cache-dependency-path: Services/Turn/go.sum
+          go-version-file: servers/Turn/go.mod
+          cache-dependency-path: servers/Turn/go.sum
 
       - name: Vet, test, and cross-compile TURN server
-        working-directory: Services/Turn
+        working-directory: servers/Turn
         run: |
           go vet ./...
           go test -race -count=1 ./...
@@ -85,7 +85,6 @@ jobs:
           cache: true
 
       - name: Analyze and run mobile & motion test suites
-        working-directory: Apps/CrossPlatform
         run: |
           flutter pub get
           flutter analyze --no-pub
@@ -110,7 +109,6 @@ jobs:
           cache: true
 
       - name: Build Android arm64 APK
-        working-directory: Apps/CrossPlatform
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64 --no-pub
@@ -121,33 +119,33 @@ jobs:
           classes="$RUNNER_TEMP/phone-classes"
           fixtures="$RUNNER_TEMP/phone-fixtures"
           javac -encoding UTF-8 -cp "$sdk" -d "$classes" \
-            Apps/CrossPlatform/android/phone-daemon/src/org/lanremote/phonehost/daemon/*.java \
-            Test/LanRemote/Unit/PhoneTransportTest.java
+            android/phone-daemon/src/org/lanremote/phonehost/daemon/*.java \
+            cpp/tests/lanremote/unit/PhoneTransportTest.java
           java -cp "$classes:$sdk" org.lanremote.phonehost.daemon.PhoneTransportTest
-          javac -encoding UTF-8 -cp "$classes:$sdk" -d "$fixtures" Test/LanRemote/Unit/DisplayFixture/*.java
+          javac -encoding UTF-8 -cp "$classes:$sdk" -d "$fixtures" cpp/tests/lanremote/unit/displayfixture/*.java
           java -cp "$fixtures:$classes:$sdk" org.lanremote.phonehost.daemon.DisplayProperties
 
       - name: Replay Android input and packet loss properties
         run: |
           sdk="$ANDROID_HOME/platforms/android-36/android.jar"
-          src=Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote
+          src=android/app/src/main/kotlin/org/lanremote/lanremote
           jar="$RUNNER_TEMP/properties.jar"
           kotlinc -cp "$sdk" -include-runtime -d "$jar" \
             "$src/GamepadState.kt" \
             "$src/phonehost/DaemonIpc.kt" "$src/phonehost/FrameRelay.kt" \
             "$src/desktop/DesktopInputDispatcher.kt" "$src/desktop/DesktopWireProtocol.kt" \
             "$src/fec/ReedSolomonGf256.kt" "$src/fec/FecDecodeQueue.kt" \
-            Test/LanRemote/Unit/{Input,Fec,FecQueue,PhoneRelay}Properties.kt
+            cpp/tests/lanremote/unit/{Input,Fec,FecQueue,PhoneRelay}Properties.kt
           java -cp "$jar:$sdk" org.lanremote.lanremote.phonehost.PhoneRelayPropertiesKt
           java -cp "$jar:$sdk" org.lanremote.lanremote.desktop.InputPropertiesKt
           java -cp "$jar:$sdk" org.lanremote.lanremote.fec.FecPropertiesKt
 
       - name: Stage APK and SHA-256
         run: |
-          VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Apps/CrossPlatform/pubspec.yaml)
+          VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           mkdir -p dist/android
           APK="dist/android/LanRemote-${VERSION}-android-arm64.apk"
-          cp Apps/CrossPlatform/build/app/outputs/flutter-apk/app-release.apk "$APK"
+          cp build/app/outputs/flutter-apk/app-release.apk "$APK"
           (cd dist/android && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
 
       - uses: actions/upload-artifact@v4
@@ -180,10 +178,10 @@ jobs:
       - name: Build and package Linux x86_64 .deb
         env:
           LR_BOOST_INCLUDE: /usr/include
-        run: bash Scripts/Build-LinuxWorkspace.sh --package --skip-tests
+        run: bash scripts/Build/Build-LinuxWorkspace.sh --package --skip-tests
 
       - name: Check Linux workspace updates without a display
-        run: cmake --build Apps/CrossPlatform/build/linux/x64/release --target lr_check_workspace
+        run: cmake --build build/linux/x64/release --target lr_check_workspace
 
       - uses: actions/upload-artifact@v4
         with:
@@ -201,9 +199,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check launcher logs and benchmark aggregation
         run: |
-          powershell.exe -NoProfile -NonInteractive -File Test/LanRemote/Unit/WorkspaceProperties.ps1
+          powershell.exe -NoProfile -NonInteractive -File cpp/tests/lanremote/unit/WorkspaceProperties.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          pwsh.exe -NoProfile -NonInteractive -File Test/LanRemote/Unit/WorkspaceProperties.ps1
+          pwsh.exe -NoProfile -NonInteractive -File cpp/tests/lanremote/unit/WorkspaceProperties.ps1
 
 
       - uses: ilammy/msvc-dev-cmd@v1
@@ -319,7 +317,7 @@ jobs:
             Where-Object { Test-Path (Join-Path $_.FullName 'msvcp140.dll') } |
             Select-Object -First 1 -ExpandProperty FullName
           if (!$crtDir) { throw "Could not locate x64 VC++ CRT directory under $env:VCToolsRedistDir" }
-          .\Scripts\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir
+          .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir
 
       - name: Build Windows MSI installer (WiX ${{ env.WIX_VERSION }})
         run: |
@@ -343,7 +341,7 @@ jobs:
           $fwDll = Get-ChildItem -Path (Join-Path $wixRoot 'firewall') -Recurse -Filter 'WixToolset.Firewall.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
           $utilDll = Get-ChildItem -Path (Join-Path $wixRoot 'util') -Recurse -Filter 'WixToolset.Util.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
           $zipArchive = Get-ChildItem -Path 'dist\windows' -Filter 'LanRemote-*-win11-x64.zip' | Select-Object -First 1 -ExpandProperty FullName
-          .\Scripts\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
+          .\scripts\Package\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
 
       - uses: actions/upload-artifact@v4
         with:

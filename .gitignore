@@ -63,30 +63,30 @@ venv/
 .ruff_cache/
 
 # --- Flutter / Dart / Android / iOS / Linux / Windows 本地生成物与缓存 ---
-/Apps/CrossPlatform/.dart_tool/
-/Apps/CrossPlatform/.flutter-plugins
-/Apps/CrossPlatform/.flutter-plugins-dependencies
-/Apps/CrossPlatform/.packages
-/Apps/CrossPlatform/.widget_preview/
-/Apps/CrossPlatform/build/
-/Apps/CrossPlatform/windows/flutter/ephemeral/
-/Apps/CrossPlatform/linux/flutter/ephemeral/
-/Apps/CrossPlatform/ios/Flutter/ephemeral/
-/Apps/CrossPlatform/android/.gradle/
-/Apps/CrossPlatform/android/.kotlin/
-/Apps/CrossPlatform/android/.cxx/
-/Apps/CrossPlatform/android/local.properties
-/Apps/CrossPlatform/android/captures/
-/Apps/CrossPlatform/android/key.properties
+/.dart_tool/
+/.flutter-plugins
+/.flutter-plugins-dependencies
+/.packages
+/.widget_preview/
+/build/
+/windows/flutter/ephemeral/
+/linux/flutter/ephemeral/
+/ios/Flutter/ephemeral/
+/android/.gradle/
+/android/.kotlin/
+/android/.cxx/
+/android/local.properties
+/android/captures/
+/android/key.properties
 *.iml
 *.jks
 *.keystore
 
 # --- 历史验收原始证据（含海量截图/原始日志/本机路径与内网 IP）---
 # 参照 Prism 规范：默认屏蔽机器生成的原始运行证据，仅白名单放行正式书面报告
-/Docs/Evidence/*
-!/Docs/Evidence/advanced-media-20261121.md
-!/Docs/Evidence/media-local-20261121.md
+/docs/Evidence/*
+!/docs/Evidence/advanced-media-20261121.md
+!/docs/Evidence/media-local-20261121.md
 
 # --- 运行日志、临时文件与操作系统垃圾 ---
 *.log
@@ -130,3 +130,9 @@ Desktop.ini
 *.cer
 secrets.json
 credentials.json
+/.dart_tool/
+/.flutter-plugins-dependencies
+/build/
+/windows/flutter/ephemeral/
+# Widget Preview related
+.widget_preview/

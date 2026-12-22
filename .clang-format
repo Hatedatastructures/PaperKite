@@ -97,7 +97,7 @@ BitFieldColonSpacing: Both
 # 换行策略
 # 短参数同行，超宽参数按固定缩进换行
 # clang-format 会按行宽处理尾随返回类型。
-# LanRemote 要求 -> 固定另起一行，格式化后按 Docs/Standards/Coding.md 复核。
+# LanRemote 要求 -> 固定另起一行，格式化后按 docs/Standards/Coding.md 复核。
 # ═══════════════════════════════════════════════════════════════
 AlwaysBreakTemplateDeclarations: Yes
 AlwaysBreakBeforeMultilineStrings: false

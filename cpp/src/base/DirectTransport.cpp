@@ -1,0 +1,557 @@
+#include <base/DirectTransport.hpp>
+
+#include <algorithm>
+#include <cstring>
+
+namespace lr
+{
+    namespace
+    {
+        constexpr std::uint8_t Magic0 = 'L';
+        constexpr std::uint8_t Magic1 = 'R';
+
+        auto WriteU16(std::uint8_t* Dst, std::uint16_t Value) noexcept
+            -> void
+        {
+            Dst[0] = static_cast<std::uint8_t>(Value >> 8);
+            Dst[1] = static_cast<std::uint8_t>(Value & 0xFFu);
+        }
+
+        auto WriteU32(std::uint8_t* Dst, std::uint32_t Value) noexcept
+            -> void
+        {
+            Dst[0] = static_cast<std::uint8_t>(Value >> 24);
+            Dst[1] = static_cast<std::uint8_t>((Value >> 16) & 0xFFu);
+            Dst[2] = static_cast<std::uint8_t>((Value >> 8) & 0xFFu);
+            Dst[3] = static_cast<std::uint8_t>(Value & 0xFFu);
+        }
+
+        auto ReadU16(const std::uint8_t* Src) noexcept
+            -> std::uint16_t
+        {
+            return static_cast<std::uint16_t>((std::uint16_t{Src[0]} << 8) | Src[1]);
+        }
+
+        auto ReadU32(const std::uint8_t* Src) noexcept
+            -> std::uint32_t
+        {
+            return (std::uint32_t{Src[0]} << 24) | (std::uint32_t{Src[1]} << 16) |
+                (std::uint32_t{Src[2]} << 8) | std::uint32_t{Src[3]};
+        }
+
+        auto IsNewerU32(std::uint32_t Candidate, std::uint32_t Reference) noexcept
+            -> bool
+        {
+            const auto Diff = Candidate - Reference;
+            return Diff != 0 && Diff < 0x80000000u;
+        }
+
+        constexpr auto RotL64(std::uint64_t X, unsigned Bits) noexcept
+            -> std::uint64_t
+        {
+            return (X << Bits) | (X >> (64u - Bits));
+        }
+
+        constexpr auto SipRound(std::uint64_t& V0, std::uint64_t& V1, std::uint64_t& V2,
+            std::uint64_t& V3) noexcept
+            -> void
+        {
+            V0 += V1;
+            V1 = RotL64(V1, 13);
+            V1 ^= V0;
+            V0 = RotL64(V0, 32);
+            V2 += V3;
+            V3 = RotL64(V3, 16);
+            V3 ^= V2;
+            V0 += V3;
+            V3 = RotL64(V3, 21);
+            V3 ^= V0;
+            V2 += V1;
+            V1 = RotL64(V1, 17);
+            V1 ^= V2;
+            V2 = RotL64(V2, 32);
+        }
+    } // namespace
+
+    auto SipHash13(std::uint64_t Key0, std::uint64_t Key1, std::span<const std::uint8_t> Data) noexcept
+        -> std::uint64_t
+    {
+        std::uint64_t V0 = 0x736f6d6570736575ull ^ Key0;
+        std::uint64_t V1 = 0x646f72616e646f6dull ^ Key1;
+        std::uint64_t V2 = 0x6c7967656e657261ull ^ Key0;
+        std::uint64_t V3 = 0x7465646279746573ull ^ Key1;
+
+        const std::size_t Length = Data.size();
+        const auto* Ptr = Data.data();
+        const std::size_t Blocks = Length / 8u;
+        for (std::size_t I = 0; I < Blocks; ++I)
+        {
+            std::uint64_t M = 0;
+            std::memcpy(&M, Ptr + I * 8u, 8u);
+            V3 ^= M;
+            SipRound(V0, V1, V2, V3);
+            V0 ^= M;
+        }
+        std::uint64_t Tail = static_cast<std::uint64_t>(Length & 0xFFu) << 56;
+        const auto* Rem = Ptr + Blocks * 8u;
+        switch (Length & 7u)
+        {
+        case 7:
+            Tail |= std::uint64_t{Rem[6]} << 48;
+            [[fallthrough]];
+        case 6:
+            Tail |= std::uint64_t{Rem[5]} << 40;
+            [[fallthrough]];
+        case 5:
+            Tail |= std::uint64_t{Rem[4]} << 32;
+            [[fallthrough]];
+        case 4:
+            Tail |= std::uint64_t{Rem[3]} << 24;
+            [[fallthrough]];
+        case 3:
+            Tail |= std::uint64_t{Rem[2]} << 16;
+            [[fallthrough]];
+        case 2:
+            Tail |= std::uint64_t{Rem[1]} << 8;
+            [[fallthrough]];
+        case 1:
+            Tail |= std::uint64_t{Rem[0]};
+            break;
+        default:
+            break;
+        }
+        V3 ^= Tail;
+        SipRound(V0, V1, V2, V3);
+        V0 ^= Tail;
+        V2 ^= 0xFFu;
+        SipRound(V0, V1, V2, V3);
+        SipRound(V0, V1, V2, V3);
+        SipRound(V0, V1, V2, V3);
+        return V0 ^ V1 ^ V2 ^ V3;
+    }
+
+    auto EncodeDirectShardHeader(const DirectShardHeader& Header)
+        -> std::array<std::uint8_t, DirectShardHeaderSize>
+    {
+        std::array<std::uint8_t, DirectShardHeaderSize> Out{};
+        Out[0] = Magic0;
+        Out[1] = Magic1;
+        Out[2] = static_cast<std::uint8_t>(Header.Kind);
+        Out[3] = Header.Flags;
+        WriteU32(Out.data() + 4, Header.FrameId);
+        Out[8] = Header.ShardIndex;
+        Out[9] = Header.DataShards;
+        Out[10] = Header.ParityShards;
+        Out[11] = static_cast<std::uint8_t>((Header.FrameBytes >> 16) & 0xFFu);
+        Out[12] = static_cast<std::uint8_t>((Header.FrameBytes >> 8) & 0xFFu);
+        Out[13] = static_cast<std::uint8_t>(Header.FrameBytes & 0xFFu);
+        WriteU32(Out.data() + 14, Header.TimestampUs);
+        return Out;
+    }
+
+    auto DecodeDirectShardHeader(std::span<const std::uint8_t> Bytes)
+        -> std::optional<DirectShardHeader>
+    {
+        if (Bytes.size() < DirectShardHeaderSize || Bytes[0] != Magic0 || Bytes[1] != Magic1)
+        {
+            return {};
+        }
+        const auto Kind = static_cast<DirectPacketKind>(Bytes[2]);
+        if (Kind != DirectPacketKind::VideoShard)
+        {
+            return {};
+        }
+        DirectShardHeader Header;
+        Header.Kind = Kind;
+        Header.Flags = Bytes[3];
+        Header.FrameId = ReadU32(Bytes.data() + 4);
+        Header.ShardIndex = Bytes[8];
+        Header.DataShards = Bytes[9];
+        Header.ParityShards = Bytes[10];
+        Header.FrameBytes = (std::uint32_t{Bytes[11]} << 16) | (std::uint32_t{Bytes[12]} << 8) |
+            std::uint32_t{Bytes[13]};
+        Header.TimestampUs = ReadU32(Bytes.data() + 14);
+        if (Header.DataShards == 0 || Header.DataShards > ReedSolomonFec::MaxDataShards ||
+            Header.ParityShards == 0 || Header.ParityShards > ReedSolomonFec::MaxParityShards ||
+            Header.ShardIndex >= static_cast<unsigned>(Header.DataShards) + Header.ParityShards ||
+            Header.FrameBytes == 0)
+        {
+            return {};
+        }
+        return Header;
+    }
+
+    auto DirectFragmenter::Fragment(std::uint32_t FrameId, std::span<const std::uint8_t> Payload,
+        bool Keyframe, std::uint32_t TimestampUs, unsigned FecPercent, std::size_t MaxShardPayload,
+        std::uint8_t ExtraFlags)
+        -> std::size_t
+    {
+        PacketCount_ = 0;
+        PacketSize_ = 0;
+        if (Payload.empty() || Payload.size() > 0xFFFFFFu || MaxShardPayload == 0)
+        {
+            return 0;
+        }
+        const auto DataShards = std::min(1 + (Payload.size() - 1) / MaxShardPayload,
+            ReedSolomonFec::MaxDataShards);
+        const auto ShardSize = 1 + (Payload.size() - 1) / DataShards;
+        const unsigned EffectivePercent = Keyframe ? std::max(FecPercent, 25u) : FecPercent;
+        const std::size_t ParityShards = std::clamp<std::size_t>(
+            (DataShards * EffectivePercent + 99) / 100, 1, ReedSolomonFec::MaxParityShards);
+        const std::size_t TotalShards = DataShards + ParityShards;
+        const std::size_t PacketBytes = DirectShardHeaderSize + ShardSize;
+        // 32 字节对齐步幅，确保每个分片载荷对 AVX2 向量化加载友好且不跨多余缓存行。
+        const std::size_t Stride = (PacketBytes + 31u) & ~std::size_t{31};
+        const std::size_t Needed = TotalShards * Stride;
+        if (Slab_.size() < Needed)
+        {
+            Slab_.resize(Needed);
+        }
+
+        DirectShardHeader Header;
+        Header.Kind = DirectPacketKind::VideoShard;
+        Header.Flags = static_cast<std::uint8_t>((Keyframe ? DirectFlagKeyframe : 0u) | ExtraFlags);
+        Header.FrameId = FrameId;
+        Header.DataShards = static_cast<std::uint8_t>(DataShards);
+        Header.ParityShards = static_cast<std::uint8_t>(ParityShards);
+        Header.FrameBytes = static_cast<std::uint32_t>(Payload.size());
+        Header.TimestampUs = TimestampUs;
+
+        for (std::size_t I = 0; I < TotalShards; ++I)
+        {
+            auto* Slot = Slab_.data() + I * Stride;
+            Header.ShardIndex = static_cast<std::uint8_t>(I);
+            const auto EncodedHeader = EncodeDirectShardHeader(Header);
+            std::memcpy(Slot, EncodedHeader.data(), DirectShardHeaderSize);
+        }
+        const auto& Fec = ReedSolomonFec::Cached(DataShards, ParityShards);
+        if (!Fec.EncodeInterleaved(Payload, std::span(Slab_).subspan(DirectShardHeaderSize), Stride))
+        {
+            return 0;
+        }
+        PacketCount_ = TotalShards;
+        PacketSize_ = PacketBytes;
+        Stride_ = Stride;
+        return TotalShards;
+    }
+
+    auto DirectFragmenter::ShrinkIfOversized(std::size_t MaxRetainedBytes)
+        -> void
+    {
+        if (Slab_.capacity() > MaxRetainedBytes)
+        {
+            Slab_.clear();
+            Slab_.shrink_to_fit();
+            PacketCount_ = 0;
+            PacketSize_ = 0;
+            Stride_ = 0;
+        }
+    }
+
+    auto FragmentVideoFrame(std::uint32_t FrameId, std::span<const std::uint8_t> Payload, bool Keyframe,
+        std::uint32_t TimestampUs, unsigned FecPercent, std::size_t MaxShardPayload)
+        -> std::vector<std::vector<std::uint8_t>>
+    {
+        thread_local DirectFragmenter Shared;
+        const auto Count = Shared.Fragment(FrameId, Payload, Keyframe, TimestampUs, FecPercent,
+            MaxShardPayload);
+        std::vector<std::vector<std::uint8_t>> Packets;
+        Packets.reserve(Count);
+        for (std::size_t I = 0; I < Count; ++I)
+        {
+            const auto View = Shared.PacketAt(I);
+            Packets.emplace_back(View.begin(), View.end());
+        }
+        return Packets;
+    }
+
+    auto DirectVideoReassembler::PushShardInto(std::span<const std::uint8_t> Packet,
+        AssembledVideoFrame& Output, std::uint64_t ArrivalUs)
+        -> bool
+    {
+        const auto Header = DecodeDirectShardHeader(Packet);
+        if (!Header)
+        {
+            return false;
+        }
+        const auto ShardPayload = Packet.subspan(DirectShardHeaderSize);
+        if (ShardPayload.empty())
+        {
+            return false;
+        }
+        if (LastDelivered_ && !IsNewerU32(Header->FrameId, *LastDelivered_))
+        {
+            return false;
+        }
+        if (HighestDelivered_)
+        {
+            if (Header->FrameId == *HighestDelivered_)
+            {
+                return false;
+            }
+            if (IsNewerU32(*HighestDelivered_, Header->FrameId))
+            {
+                const std::uint32_t Diff = *HighestDelivered_ - Header->FrameId;
+                if (Diff < 64u && (DeliveredMask_ & (std::uint64_t{1} << Diff)) != 0)
+                {
+                    // 忽略已交付帧/分块的迟到 FEC 冗余分片，杜绝重建僵尸槽位并在窗口滑动时误计丢帧！
+                    return false;
+                }
+            }
+        }
+        const auto TotalShards = static_cast<std::size_t>(Header->DataShards) + Header->ParityShards;
+        FrameSlot* Target = nullptr;
+        FrameSlot* FreeSlot = nullptr;
+        FrameSlot* OldestSlot = nullptr;
+        for (auto& Candidate : Slots_)
+        {
+            if (Candidate.Active && Candidate.FrameId == Header->FrameId)
+            {
+                Target = &Candidate;
+                break;
+            }
+            if (!Candidate.Active && !FreeSlot)
+            {
+                FreeSlot = &Candidate;
+            }
+            if (Candidate.Active &&
+                (!OldestSlot || IsNewerU32(OldestSlot->FrameId, Candidate.FrameId)))
+            {
+                OldestSlot = &Candidate;
+            }
+        }
+        if (!Target)
+        {
+            if (FreeSlot)
+            {
+                Target = FreeSlot;
+            }
+            else
+            {
+                // 槽位全满时拒绝比最旧活跃槽更老的迟到分片，绝不淘汰更新的正在重组帧。
+                if (!OldestSlot || !IsNewerU32(Header->FrameId, OldestSlot->FrameId))
+                {
+                    return false;
+                }
+                Target = OldestSlot;
+                ++DroppedFrames_;
+            }
+            // 按原顺序紧排数据片，尾部的填充仅在交付时截掉。校验片单独按需分配。
+            const std::size_t Needed = Header->DataShards * ShardPayload.size();
+            if (Target->Slab.size() < Needed)
+            {
+                Target->Slab.resize(Needed);
+            }
+            Target->Active = true;
+            Target->FrameId = Header->FrameId;
+            Target->FrameBytes = Header->FrameBytes;
+            Target->TimestampUs = Header->TimestampUs;
+            Target->DataShards = Header->DataShards;
+            Target->ParityShards = Header->ParityShards;
+            Target->Flags = Header->Flags;
+            Target->Keyframe = (Header->Flags & DirectFlagKeyframe) != 0;
+            Target->ShardSize = ShardPayload.size();
+            Target->ReceivedCount = 0;
+            Target->ReceivedData = 0;
+            Target->FirstSeenUs = ArrivalUs;
+            Target->NackSent = false;
+            std::fill_n(Target->Present.begin(), TotalShards, false);
+        }
+        auto& Slot = *Target;
+        if (Slot.DataShards != Header->DataShards || Slot.ParityShards != Header->ParityShards ||
+            Slot.FrameBytes != Header->FrameBytes || Slot.ShardSize != ShardPayload.size())
+        {
+            return false;
+        }
+        if (Slot.Present[Header->ShardIndex])
+        {
+            return false;
+        }
+        const auto ShardAddress = [&](std::size_t Index)
+        {
+            return Index < Slot.DataShards ? Slot.Slab.data() + Index * Slot.ShardSize :
+                Slot.Parity.data() + (Index - Slot.DataShards) * Slot.ShardSize;
+        };
+        if (Header->ShardIndex >= Slot.DataShards && Slot.Parity.size() < Slot.ParityShards * Slot.ShardSize)
+        {
+            Slot.Parity.resize(Slot.ParityShards * Slot.ShardSize);
+        }
+        std::memcpy(ShardAddress(Header->ShardIndex), ShardPayload.data(), Slot.ShardSize);
+        Slot.Present[Header->ShardIndex] = true;
+        Slot.ReceivedData += Header->ShardIndex < Slot.DataShards;
+        ++Slot.ReceivedCount;
+        if (Slot.ReceivedCount < Slot.DataShards)
+        {
+            return false;
+        }
+
+        // 只计首个副本。总片数已经足够，若仍缺数据片，至少一片校验片已到达并分配了整个校验区。
+        const bool NeedsRecovery = Slot.ReceivedData < Slot.DataShards;
+        if (NeedsRecovery)
+        {
+            std::array<std::span<std::uint8_t>,
+                ReedSolomonFec::MaxDataShards + ReedSolomonFec::MaxParityShards>
+                Views{};
+            for (std::size_t I = 0; I < TotalShards; ++I)
+            {
+                Views[I] = std::span<std::uint8_t>(ShardAddress(I), Slot.ShardSize);
+            }
+            const auto& Fec = ReedSolomonFec::Cached(Slot.DataShards, Slot.ParityShards);
+            if (!Fec.Reconstruct(std::span(Views).first(TotalShards),
+                    std::span(Slot.Present).first(TotalShards)))
+            {
+                return false;
+            }
+            ++RecoveredFrames_;
+        }
+
+        const auto MaxBytes = std::size_t{Slot.DataShards} * Slot.ShardSize;
+        if (Slot.FrameBytes > MaxBytes)
+        {
+            Slot.Active = false;
+            return false;
+        }
+        Output.FrameId = Slot.FrameId;
+        Output.Keyframe = Slot.Keyframe;
+        Output.SliceIndex = UnpackSliceIndex(Slot.Flags);
+        Output.SliceCount = UnpackSliceCount(Slot.Flags);
+        Output.TimestampUs = Slot.TimestampUs;
+        Output.RecoveredByFec = NeedsRecovery;
+        // 通常交换整块存储。槽位仍保留上个大帧的容量时，避免把这块内存转交给一个小帧。
+        if (Slot.Slab.capacity() > std::max(MaxBytes, Output.Payload.capacity()))
+        {
+            Output.Payload.assign(Slot.Slab.data(), Slot.Slab.data() + Slot.FrameBytes);
+        }
+        else
+        {
+            Output.Payload.swap(Slot.Slab);
+            Output.Payload.resize(Slot.FrameBytes);
+        }
+        const auto Delivered = Output.FrameId;
+        if (!HighestDelivered_)
+        {
+            HighestDelivered_ = Delivered;
+            DeliveredMask_ = 1ull;
+        }
+        else if (IsNewerU32(Delivered, *HighestDelivered_))
+        {
+            const std::uint32_t Shift = Delivered - *HighestDelivered_;
+            DeliveredMask_ = Shift >= 64u ? 1ull : ((DeliveredMask_ << Shift) | 1ull);
+            HighestDelivered_ = Delivered;
+        }
+        else
+        {
+            const std::uint32_t Diff = *HighestDelivered_ - Delivered;
+            if (Diff < 64u)
+            {
+                DeliveredMask_ |= (std::uint64_t{1} << Diff);
+            }
+        }
+        const bool SlicedMode = Output.SliceCount > 1;
+        const auto HighestFrame = *HighestDelivered_;
+        // 始终在 32 位序号空间比较。切片保留当前四片组，普通帧保留最近六个序号。
+        constexpr std::uint32_t ReorderTolerance = 6u;
+        const auto EvictThreshold = SlicedMode ? (HighestFrame & ~3u) - 1u : HighestFrame - ReorderTolerance;
+        if (!LastDelivered_ || IsNewerU32(EvictThreshold, *LastDelivered_))
+        {
+            LastDelivered_ = EvictThreshold;
+        }
+        // 仅淘汰严格落后于乱序容忍窗的陈旧槽位，保留同一帧的并发分块与 Slab 容量复用。
+        for (auto& Candidate : Slots_)
+        {
+            if (!Candidate.Active)
+            {
+                continue;
+            }
+            if (Candidate.FrameId == Delivered)
+            {
+                Candidate.Active = false;
+            }
+            else if (!IsNewerU32(Candidate.FrameId, *LastDelivered_))
+            {
+                Candidate.Active = false;
+                ++DroppedFrames_;
+            }
+        }
+        return true;
+    }
+
+    auto DirectVideoReassembler::PushShard(std::span<const std::uint8_t> Packet)
+        -> std::optional<AssembledVideoFrame>
+    {
+        AssembledVideoFrame Output;
+        if (!PushShardInto(Packet, Output))
+        {
+            return {};
+        }
+        return Output;
+    }
+
+    auto DirectVideoReassembler::CollectNackRequests(std::uint64_t NowUs, std::uint64_t MinAgeUs,
+        std::vector<DirectNackRequest>& Out)
+        -> void
+    {
+        Out.clear();
+        for (auto& Slot : Slots_)
+        {
+            if (!Slot.Active || Slot.NackSent || Slot.FirstSeenUs == 0 ||
+                Slot.ReceivedCount >= Slot.DataShards || NowUs < Slot.FirstSeenUs ||
+                NowUs - Slot.FirstSeenUs < MinAgeUs)
+            {
+                continue;
+            }
+            std::uint64_t Mask = 0;
+            const std::size_t Limit = std::min<std::size_t>(Slot.DataShards, 64u);
+            for (std::size_t I = 0; I < Limit; ++I)
+            {
+                if (!Slot.Present[I])
+                {
+                    Mask |= (std::uint64_t{1} << I);
+                }
+            }
+            if (Mask != 0)
+            {
+                Slot.NackSent = true;
+                Out.push_back(DirectNackRequest{Slot.FrameId, Mask});
+            }
+        }
+    }
+
+    auto DirectVideoReassembler::Reset()
+        -> void
+    {
+        for (auto& Slot : Slots_)
+        {
+            Slot.Active = false;
+        }
+        LastDelivered_.reset();
+        HighestDelivered_.reset();
+        DeliveredMask_ = 0;
+    }
+
+    auto DirectVideoReassembler::MemoryBytes() const noexcept
+        -> std::size_t
+    {
+        std::size_t Total = 0;
+        for (const auto& Slot : Slots_)
+        {
+            Total += Slot.Slab.capacity() + Slot.Parity.capacity();
+        }
+        return Total;
+    }
+
+    auto DirectVideoReassembler::ShrinkIfOversized(std::size_t MaxSlotBytes)
+        -> void
+    {
+        for (auto& Slot : Slots_)
+        {
+            if (!Slot.Active && Slot.Slab.capacity() + Slot.Parity.capacity() > MaxSlotBytes)
+            {
+                Slot.Slab.clear();
+                Slot.Slab.shrink_to_fit();
+                Slot.Parity.clear();
+                Slot.Parity.shrink_to_fit();
+            }
+        }
+    }
+} // namespace lr

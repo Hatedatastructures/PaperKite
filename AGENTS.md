@@ -1,11 +1,11 @@
 # LanRemote 项目指令
 
-每次工作先读 [执行与验证](Docs/Standards/Execute.md) 和 [编码规范](Docs/Standards/Coding.md)。构建入口与依赖见 [构建说明](Docs/Build.md)。根目录存在 `.codegraph/` 时，先用 CodeGraph 查找或理解源码。
+每次工作先读 [执行与验证](docs/Standards/Execute.md) 和 [编码规范](docs/Standards/Coding.md)。构建入口与依赖见 [构建说明](docs/Build.md)。根目录存在 `.codegraph/` 时，先用 CodeGraph 查找或理解源码。
 
 ## 工程与契约
 
 - Windows 客户端沿用 Flutter 工作区、C++20 核心和 Win32/D3D11 会话窗口。新增依赖保持零 Qt。
-- C++ 头文件位于 `Include/LanRemote`，私有头放在所属模块的 `Detail/`，C++ 实现文件位于 `Src/LanRemote`，原生测试位于 `Test/LanRemote`。项目自有 C++ 文件和目录使用 PascalCase，Flutter 工具链路径使用其规定的拼写。
+- C++ 头文件位于 `cpp/include`，私有头放在所属模块的 `Detail/`，C++ 实现文件位于 `cpp/src`，原生测试位于 `cpp/tests/lanremote`。目录统一使用小写；C++ 文件名沿用 PascalCase，Flutter 工具链路径使用其规定的拼写。
 - 项目自有手写标识符使用 PascalCase。C++ 私有状态成员加末尾下划线，Dart 私有声明保留前导 `_`。平台入口、覆写、生成代码、协议、方法通道、持久化和脚本公开参数沿用各自契约。
 - 改名和结构调整按实际模块所有权推进。同步核对调用方、构建登记、受影响的契约注释和文档，使用对应的现有测试验收。
 
