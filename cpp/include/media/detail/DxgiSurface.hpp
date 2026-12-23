@@ -5,6 +5,7 @@
  */
 #ifdef _WIN32
 #include <gst/d3d11/gstd3d11.h>
+#include <media/Endpoint.hpp>
 
 #include <d3d11.h>
 #include <dxgi1_5.h>
@@ -13,6 +14,7 @@
 
 namespace lr::media::detail
 {
+    struct ScreenDelta;
     enum class SurfaceMode
     {
         Desktop,
@@ -35,7 +37,8 @@ namespace lr::media::detail
         auto operator=(const DxgiSurface&) -> DxgiSurface& = delete;
 
         /** @brief 借用样本至返回。仅在交换链提交结果为 S_OK 时返回真。 */
-        auto Present(GstSample* Sample) noexcept -> bool;
+        auto Present(GstSample* Sample, const ScreenDelta* Delta = nullptr, bool Repaint = false) noexcept -> bool;
+        [[nodiscard]] auto CopyCanvas() const -> std::shared_ptr<const VideoStill>;
         auto Reset() noexcept -> void;
 
     private:
@@ -55,6 +58,9 @@ namespace lr::media::detail
         Microsoft::WRL::ComPtr<ID3D11VideoProcessor> Processor_;
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> OutputView_;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> FallbackInputTex_;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> Canvas_;
+        bool HasRegions_ = false;
+        UINT CanvasWidth_ = 0, CanvasHeight_ = 0;
 
         UINT SwapW_ = 0;
         UINT SwapH_ = 0;

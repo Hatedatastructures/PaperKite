@@ -35,7 +35,9 @@ function Read-ProductLog([string]$Path, [switch]$LastLine) {
 }
 
 function Start-ProductClient([string]$PackageRoot, [string]$ProfileRoot, [string]$WorkDirectory) {
-    $Exe = Join-Path $PackageRoot 'LanRemote.exe'
+    # Expand-ProductArchive verifies the root and the matching executable before launch.
+    $Product = if ((Split-Path -Leaf $PackageRoot) -ceq 'LanRemote') { 'LanRemote' } else { 'PaperKite' }
+    $Exe = Join-Path $PackageRoot "$Product.exe"
     $Info = New-IsolatedStartInfo $Exe $ProfileRoot $WorkDirectory
     $Client = [pscustomobject]@{
         Process = $null; Window = [IntPtr]::Zero; ProfileRoot = $ProfileRoot
@@ -61,10 +63,10 @@ function Start-ProductClient([string]$PackageRoot, [string]$ProfileRoot, [string
     $AppProcess = [Diagnostics.Process]::Start($Info)
     $Client.Process = $AppProcess
     try {
-        $Client.Window = Wait-Workspace 'owned, visible LanRemote main window' {
+        $Client.Window = Wait-Workspace "owned, visible $Product main window" {
             $AppProcess.Refresh()
             $Hwnd = $AppProcess.MainWindowHandle
-            if ($AppProcess.MainWindowTitle -ceq 'LanRemote' -and
+            if ($AppProcess.MainWindowTitle -ceq $Product -and
                 [LanRemoteWorkspace.Window]::Owned($Hwnd, $AppProcess.Id) -and
                 [LanRemoteWorkspace.Window]::IsWindowVisible($Hwnd)) { $Hwnd }
         } 45
@@ -87,23 +89,52 @@ function Start-ProductClient([string]$PackageRoot, [string]$ProfileRoot, [string
     }
 }
 
-function Set-ProductWindowSize($Client, [int]$WidthDip = 1100, [int]$HeightDip = 685, $MatchFrame = $null) {
+function Get-FixedWorkspaceSize([int]$WorkWidth, [int]$WorkHeight, [int]$Dpi) {
+    # Match WorkspaceFrame.hpp in physical pixels, including the compact layout and capped growth.
+    $DpiScale = if ($Dpi) { $Dpi / 96.0 } else { 1.0 }
+    $Capacity = [math]::Min($WorkWidth / 2560.0, $WorkHeight / 1440.0)
+    $Preferred = $DpiScale + [math]::Max(0.0, [math]::Min(($Capacity - $DpiScale) / 4.0, $DpiScale * 0.2))
+    $Margin = [int][math]::Min([math]::Floor(16 * $DpiScale + 0.5),
+        [math]::Floor([math]::Min($WorkWidth, $WorkHeight) / 50.0))
+    $AvailableWidth = $WorkWidth - 2 * $Margin
+    $AvailableHeight = $WorkHeight - 2 * $Margin
+    $Scale = [math]::Min($Preferred, [math]::Min($AvailableWidth / 920.0, $AvailableHeight / 680.0))
+    $Width = [int][math]::Floor([math]::Max(920 * $Scale, 500 * $DpiScale) + 0.5)
+    $Height = [int][math]::Floor([math]::Max(680 * $Scale, 410 * $DpiScale) + 0.5)
+    [ordered]@{
+        widthPx = [math]::Min($AvailableWidth, $Width)
+        heightPx = [math]::Min($AvailableHeight, $Height)
+        marginPx = $Margin
+    }
+}
+
+function Set-ProductWindowSize($Client, [int]$WidthDip = 1100, [int]$HeightDip = 685, $MatchFrame = $null,
+    [switch]$LegacyWorkspace) {
     $AppProcess = $Client.Process
     $Hwnd = $Client.Window
     if (![LanRemoteWorkspace.Window]::Owned($Hwnd, $AppProcess.Id)) { throw 'Lost the TEST window.' }
-    $Area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Fixed workspaces choose their own size. Keep the legacy resize path for older comparison packages.
     if ([LanRemoteWorkspace.Window]::FixedWorkspace($Hwnd, $AppProcess.Id)) {
+        $Area = [System.Windows.Forms.Screen]::FromHandle($Hwnd).WorkingArea
         $Dpi = [LanRemoteWorkspace.Window]::GetDpiForWindow($Hwnd)
         if (!$Dpi) { throw 'Could not read TEST window DPI.' }
-        $Scale = [math]::Min($Dpi / 96.0, [math]::Min($Area.Width / 848.0, $Area.Height / 584.0))
-        $Width = [int][math]::Floor(848 * $Scale + 0.5)
-        $Height = [int][math]::Floor(584 * $Scale + 0.5)
+        $Expected = Get-FixedWorkspaceSize $Area.Width $Area.Height $Dpi
         $R = New-Object LanRemoteWorkspace.Window+Rect
-        if (![LanRemoteWorkspace.Window]::GetWindowRect($Hwnd, [ref]$R) -or
-            $R.Right - $R.Left -ne $Width -or $R.Bottom - $R.Top -ne $Height -or
-            $R.Left -lt $Area.Left -or $R.Top -lt $Area.Top -or $R.Right -gt $Area.Right -or $R.Bottom -gt $Area.Bottom) {
-            throw "Expected fixed ${Width}x${Height} workspace inside the working area at DPI $Dpi, found $($R.Right-$R.Left)x$($R.Bottom-$R.Top)."
+        if (![LanRemoteWorkspace.Window]::GetWindowRect($Hwnd, [ref]$R)) { throw 'Could not read TEST window bounds.' }
+        $Width = $R.Right - $R.Left
+        $Height = $R.Bottom - $R.Top
+        # Only an explicitly supplied previous release may use the old fixed frame during an upgrade.
+        if ($LegacyWorkspace -and ($Width -ne $Expected.widthPx -or $Height -ne $Expected.heightPx)) {
+            $Scale = [math]::Min($Dpi / 96.0, [math]::Min($Area.Width / 848.0, $Area.Height / 584.0))
+            $Expected.widthPx = [int][math]::Floor(848 * $Scale + 0.5)
+            $Expected.heightPx = [int][math]::Floor(584 * $Scale + 0.5)
+            $Expected.marginPx = 0
+        }
+        $Margin = $Expected.marginPx
+        if ($Width -ne $Expected.widthPx -or $Height -ne $Expected.heightPx -or
+            $R.Left -lt $Area.Left + $Margin -or $R.Top -lt $Area.Top + $Margin -or
+            $R.Right -gt $Area.Right - $Margin -or $R.Bottom -gt $Area.Bottom - $Margin) {
+            throw "Expected fixed $($Expected.widthPx)x$($Expected.heightPx) workspace with ${Margin}px margins at DPI $Dpi, found ${Width}x${Height} at ($($R.Left),$($R.Top))."
         }
         if ($Mode -eq 'Appearance') {
             # PrintWindow and MSAA can capture and navigate the owned client behind the user's work.
@@ -114,6 +145,7 @@ function Set-ProductWindowSize($Client, [int]$WidthDip = 1100, [int]$HeightDip =
         return [ordered]@{ dpi = $Dpi; widthPx = $Width; heightPx = $Height; left = $R.Left; top = $R.Top; fixed = $true }
     }
     # Move onto the common monitor first, so GetDpiForWindow describes the target monitor.
+    $Area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     if (![LanRemoteWorkspace.Window]::SetWindowPos($Hwnd, [IntPtr]::Zero, $Area.X, $Area.Y, 0, 0, 0x15)) {
         throw 'Could not position the TEST window.'
     }
@@ -239,7 +271,7 @@ namespace FlutterProduct {
         status = 'RUNNING'; runsPerRelease = $Runs; settleSeconds = $SettleSeconds; idleSeconds = $IdleSeconds
         sampleIntervalMs = 1000; windowPollMs = 90; logicalProcessors = [Environment]::ProcessorCount
         startBoundary = 'Immediately before Process.Start'
-        visibleBoundary = 'First observed visible, PID-owned LanRemote main window'
+        visibleBoundary = 'First observed visible, PID-owned client main window'
         readyBoundary = 'Enabled main window plus initial receiving=0 phase=0 host=0 in private diagnostics'
         coldCondition = 'New process and fresh copy of identical seed files on each launch. OS file cache retained.'
         seedSha256 = $SeedHashes; candidateExeSha256 = $Candidate.exeSha256; legacyExeSha256 = $Legacy.exeSha256

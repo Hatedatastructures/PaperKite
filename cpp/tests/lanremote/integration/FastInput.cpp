@@ -201,16 +201,25 @@ try
     Loop.PumpUntil([&] { return Client.Ready(); });
     Client.Close();
     // 直连时首个响应可以落在第 0 毫秒。对端随即离开时也必须超时。
-    lr::media::FastInputSender Direct(Loop.Io, Offer, {{Local, Offer.LocalPort}});
+    lr::media::FastInputSender Direct(Loop.Io, Offer, {{Local, Offer.LocalPort}}, Local);
     WaitFor(Direct, true);
     Host.Close();
     WaitFor(Direct, false);
     Direct.Close();
     Check(!Client.TrySendReliable({lr::InputKind::Release}, 0), "input sent after close");
+
+    // 覆盖两次探针之间的过期时刻，以及读取发送时间后刚好收到有效回复的竞态。
+    constexpr lr::Clock::time_point Start{};
+    static_assert(lr::media::detail::ReplyFresh(Start, Start + 750ms));
+    static_assert(!lr::media::detail::ReplyFresh(Start, Start + 750ms + 1us));
+    static_assert(lr::media::detail::ReplyFresh(Start + 1us, Start));
+    static_assert(lr::media::detail::ReplyFresh(Start + 600ms, Start + 1200ms));
+
     for (unsigned Scenario = 0; Scenario < 6; ++Scenario)
         CloseDuringInput(Scenario);
     std::cout << "6 callback close sequences passed\n";
     std::cout << "24 loopback edges under 12 loss patterns, fallback, recovery and peer departure passed\n";
+    std::cout << "750 ms fast input expiration and recovery passed\n";
     return 0;
 }
 catch (const std::exception& Error)

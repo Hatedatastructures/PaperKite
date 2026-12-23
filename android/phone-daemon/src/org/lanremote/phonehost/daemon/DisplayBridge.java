@@ -279,9 +279,9 @@ final class DisplayBridge {
             Method createVd = dmClass.getMethod(
                     "createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
             VirtualDisplay vd = (VirtualDisplay) createVd.invoke(
-                    null, "LanRemotePhone", encW, encH, Display.DEFAULT_DISPLAY, surface);
+                    null, "PaperKite Phone", encW, encH, Display.DEFAULT_DISPLAY, surface);
             if (vd != null) {
-                System.out.println("LanRemote PhoneDaemon capture via DisplayManager.createVirtualDisplay(display=0) "
+                System.out.println("PaperKite PhoneDaemon capture via DisplayManager.createVirtualDisplay(display=0) "
                         + encW + "x" + encH);
                 return new CaptureDisplay(vd, null);
             }
@@ -294,9 +294,9 @@ final class DisplayBridge {
         Method createDisplay = sc.getMethod("createDisplay", String.class, boolean.class);
         IBinder display;
         try {
-            display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", Build.VERSION.SDK_INT < 31);
+            display = (IBinder) createDisplay.invoke(null, "PaperKite Phone", Build.VERSION.SDK_INT < 31);
         } catch (Throwable ignored) {
-            display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", false);
+            display = (IBinder) createDisplay.invoke(null, "PaperKite Phone", false);
         }
         Method openTx = sc.getMethod("openTransaction");
         Method closeTx = sc.getMethod("closeTransaction");
@@ -311,7 +311,7 @@ final class DisplayBridge {
         } finally {
             closeTx.invoke(null);
         }
-        System.out.println("LanRemote PhoneDaemon capture via SurfaceControl.createDisplay " + encW + "x" + encH);
+        System.out.println("PaperKite PhoneDaemon capture via SurfaceControl.createDisplay " + encW + "x" + encH);
         return new CaptureDisplay(null, display);
     }
 
@@ -479,7 +479,7 @@ final class DisplayBridge {
             }
             Class<?> stub = Class.forName("android.content.IClipboard$Stub");
             IInterface svc = (IInterface) stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
-            ClipData clip = ClipData.newPlainText("LanRemote", text);
+            ClipData clip = ClipData.newPlainText("PaperKite", text);
             for (Method m : svc.getClass().getMethods()) {
                 if (!m.getName().equals("setPrimaryClip")) {
                     continue;

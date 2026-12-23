@@ -7,6 +7,7 @@
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/detail/desktop/Pointer.hpp>
 #include <platform/windows/detail/desktop/SessionIds.hpp>
+#include <platform/windows/detail/SessionIcons.hpp>
 #include <platform/windows/detail/SessionPerformancePanel.hpp>
 #include <platform/windows/detail/SessionStyle.hpp>
 
@@ -114,6 +115,9 @@ namespace lr::windows
         LRESULT CaptionPress = HTNOWHERE;
         bool DarkTheme = false;
         bool MicaActive = false;
+        bool PanelGlass = false;
+        bool SubPanelGlass = false;
+        bool LeafPanelGlass = false;
         detail::SessionPalette Colors = detail::SelectSessionPalette(false, false);
         SessionMetrics LatestMetrics{};
         std::wstring CachedTelemetry;
@@ -232,7 +236,7 @@ namespace lr::windows
             -> int;
         [[nodiscard]] auto CaptionButtonsWidth() const
             -> int;
-        auto ApplyCaptionFrame() const
+        auto ApplyCaptionFrame()
             -> void;
         [[nodiscard]] auto CaptionButton(LRESULT Hit) const
             -> HWND;
@@ -338,8 +342,12 @@ namespace lr::windows
             -> void;
         auto DrawDisplay(const DRAWITEMSTRUCT& Item) const
             -> void;
-        [[nodiscard]] auto PopupGlassActive() const noexcept
+        /** @brief 每一级弹窗单独确认 DWM 是否接受了该窗口的材质请求。 */
+        [[nodiscard]] auto PopupGlassActive(HWND Popup) const noexcept
             -> bool;
+        /** @brief 根据所属弹窗的合成状态选择统一底色，独立刷新的控件也遵循同一透明度。 */
+        [[nodiscard]] auto PopupBackground(HWND Target) const noexcept
+            -> detail::SessionBackground;
         [[nodiscard]] auto ModeRowHeight() const noexcept
             -> int;
         [[nodiscard]] auto ModeMaxScroll() const noexcept
@@ -393,8 +401,8 @@ namespace lr::windows
             bool CommandRow = false;
         };
 
-        [[nodiscard]] auto ButtonGlyph(unsigned Id) const
-            -> wchar_t;
+        [[nodiscard]] auto ButtonIcon(unsigned Id) const
+            -> detail::SessionIcon;
         [[nodiscard]] auto ButtonDetail(unsigned Id) const
             -> std::wstring;
         auto DrawPopupButton(const DRAWITEMSTRUCT& Item, const ButtonDrawFlags& Flags) const

@@ -210,7 +210,7 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
-                  '在电脑端 LanRemote 打开「本机接收」即可展示二维码或添加码。',
+                  '在电脑上的 PaperKite 中打开「本机接收」，查看二维码或添加码。',
                   style: Theme.of(Context).textTheme.bodySmall,
                 ),
               ),

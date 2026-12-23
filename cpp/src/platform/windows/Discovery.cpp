@@ -1,4 +1,5 @@
 #include <platform/windows/Discovery.hpp>
+#include <platform/windows/detail/DiscoveryCache.hpp>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -71,17 +72,11 @@ namespace lr::windows
             return IPv4{Network.Address.Value | HostMask};
         }
 
-        struct Seen
-        {
-            DiscoveredDevice Device;
-            Clock::time_point Until;
-        };
-
         struct Shared
         {
             std::function<void()> Changed;
             std::mutex Mutex;
-            std::vector<Seen> Seen;
+            detail::DiscoveryCache Seen;
             std::string Status;
             std::uint64_t Generation = 0;
         };
@@ -97,43 +92,7 @@ namespace lr::windows
                 {
                     return;
                 }
-                const auto Existing = std::ranges::find_if(Target->Seen,
-                    [&](const auto& Item)
-                    {
-                        if (Device.Fingerprint && Item.Device.Fingerprint == Device.Fingerprint)
-                        {
-                            return true;
-                        }
-                        return Item.Device.Address == Device.Address;
-                    });
-                const auto Deadline = Clock::now() + Ttl;
-                if (Existing != Target->Seen.end())
-                {
-                    if (!Device.AccountTag && Existing->Device.AccountTag)
-                    {
-                        Device.AccountTag = Existing->Device.AccountTag;
-                    }
-                    if (!Device.Fingerprint && Existing->Device.Fingerprint)
-                    {
-                        Device.Fingerprint = Existing->Device.Fingerprint;
-                    }
-                    const bool Changed = Existing->Device.Name != Device.Name ||
-                        Existing->Device.System != Device.System ||
-                        Existing->Device.MarketName != Device.MarketName ||
-                        Existing->Device.Address != Device.Address ||
-                        Existing->Device.Fingerprint != Device.Fingerprint ||
-                        Existing->Device.AccountTag != Device.AccountTag ||
-                        Existing->Device.TrustedLanDirect != Device.TrustedLanDirect ||
-                        Existing->Device.LanShare != Device.LanShare;
-                    Existing->Device = std::move(Device);
-                    Existing->Until = Deadline;
-                    Notify = Changed;
-                }
-                else if (Target->Seen.size() < 64)
-                {
-                    Target->Seen.push_back({std::move(Device), Deadline});
-                    Notify = true;
-                }
+                Notify = Target->Seen.Observe(std::move(Device), Clock::now(), Ttl);
             }
             if (Notify && Target->Changed)
             {
@@ -425,6 +384,7 @@ namespace lr::windows
         DNS_SERVICE_REGISTER_REQUEST Request{};
 
         std::mutex UdpMutex;
+        std::uint64_t BrowseGeneration = 0;
         std::vector<Interface> ActiveNetworks;
         std::optional<Interface> AdvertisedNetwork;
         std::string AdvertisedPacket;
@@ -510,16 +470,17 @@ namespace lr::windows
             {
                 in_addr OutInterface{};
                 OutInterface.S_un.S_addr = htonl(Network.Address.Value);
-                setsockopt(UdpSocket, IPPROTO_IP, IP_MULTICAST_IF,
-                    reinterpret_cast<const char*>(&OutInterface), sizeof(OutInterface));
-                SendDatagram(UdpSocket, IPv4{MulticastGroupIpv4}, DiscoveryPort, Payload);
+                if (setsockopt(UdpSocket, IPPROTO_IP, IP_MULTICAST_IF,
+                        reinterpret_cast<const char*>(&OutInterface), sizeof(OutInterface)) == 0)
+                {
+                    SendDatagram(UdpSocket, IPv4{MulticastGroupIpv4}, DiscoveryPort, Payload);
+                }
                 const auto BroadcastIp = SubnetBroadcast(Network);
                 if (BroadcastIp != Network.Address)
                 {
                     SendDatagram(UdpSocket, BroadcastIp, DiscoveryPort, Payload);
                 }
             }
-            SendDatagram(UdpSocket, IPv4{0xFFFFFFFFu}, DiscoveryPort, Payload);
         }
 
         auto RunUdpLoop()
@@ -527,6 +488,7 @@ namespace lr::windows
         {
             auto NextBeacon = Clock::now();
             auto NextProbe = Clock::now() + std::chrono::seconds(3);
+            auto NextExpiry = Clock::now() + std::chrono::seconds(1);
             while (!Stopping.load(std::memory_order_acquire))
             {
                 SOCKET Current = INVALID_SOCKET;
@@ -563,8 +525,10 @@ namespace lr::windows
                         std::vector<Interface> NetworksCopy;
                         std::optional<Interface> AdvertiseNetCopy;
                         std::string BeaconCopy;
+                        std::uint64_t Generation;
                         {
                             std::scoped_lock Lock(UdpMutex);
+                            Generation = BrowseGeneration;
                             NetworksCopy = ActiveNetworks;
                             AdvertiseNetCopy = AdvertisedNetwork;
                             BeaconCopy = AdvertisedPacket;
@@ -574,58 +538,50 @@ namespace lr::windows
                         {
                             Trimmed.remove_suffix(1);
                         }
-                        const bool AllowedSender = std::ranges::any_of(NetworksCopy,
-                            [&](const Interface& Net) { return Net.Allows(Sender); }) ||
-                            (AdvertiseNetCopy && AdvertiseNetCopy->Allows(Sender));
                         if (Trimmed == "LRPROBE2")
                         {
-                            if (!BeaconCopy.empty() && AllowedSender)
+                            if (!BeaconCopy.empty() && AdvertiseNetCopy && AdvertiseNetCopy->Allows(Sender))
                             {
                                 SendDatagram(Current, Sender, SenderPort ? SenderPort : DiscoveryPort, BeaconCopy);
                             }
                         }
                         else if (auto Device = ParseBeaconPacket(Payload, Sender))
                         {
-                            if (AllowedSender)
+                            if (std::ranges::any_of(NetworksCopy,
+                                    [&](const Interface& Net) { return Net.Allows(Sender); }))
                             {
-                                MergeDiscovered(Results, std::move(*Device), std::chrono::seconds(15));
+                                MergeDiscovered(Results, std::move(*Device), std::chrono::seconds(15), Generation);
                             }
                         }
                     }
                 }
                 const auto Now = Clock::now();
+                if (Now >= NextExpiry)
+                {
+                    NextExpiry = Now + std::chrono::seconds(1);
+                    bool Expired;
+                    {
+                        std::scoped_lock Lock(Results->Mutex);
+                        Expired = Results->Seen.Expire(Now);
+                    }
+                    if (Expired && Results->Changed)
+                    {
+                        Results->Changed();
+                    }
+                }
                 if (Now >= NextBeacon)
                 {
                     NextBeacon = Now + std::chrono::milliseconds(2500);
                     std::optional<Interface> AdvertiseNetCopy;
-                    std::vector<Interface> NetworksCopy;
                     std::string BeaconCopy;
                     {
                         std::scoped_lock Lock(UdpMutex);
                         AdvertiseNetCopy = AdvertisedNetwork;
-                        NetworksCopy = ActiveNetworks;
                         BeaconCopy = AdvertisedPacket;
                     }
-                    if (!BeaconCopy.empty())
+                    if (!BeaconCopy.empty() && AdvertiseNetCopy)
                     {
-                        std::vector<Interface> Targets;
-                        if (AdvertiseNetCopy)
-                        {
-                            Targets.push_back(*AdvertiseNetCopy);
-                        }
-                        for (const auto& Net : NetworksCopy)
-                        {
-                            const bool Exists = std::ranges::any_of(Targets,
-                                [&](const Interface& T) { return T.Address == Net.Address; });
-                            if (!Exists)
-                            {
-                                Targets.push_back(Net);
-                            }
-                        }
-                        if (!Targets.empty())
-                        {
-                            SendOnNetworks(Targets, BeaconCopy);
-                        }
+                        SendOnNetworks({*AdvertiseNetCopy}, BeaconCopy);
                     }
                 }
                 if (Now >= NextProbe)
@@ -694,10 +650,25 @@ namespace lr::windows
         Implementation->StopUdp();
     }
 
-    void DiscoveryService::Browse(const std::vector<Interface>& Networks)
+    void DiscoveryService::Browse(const std::vector<Interface>& Available)
     {
+        auto Networks = Available;
+        // 组网不参与泛网卡的广播、mDNS 或免配对发现，避免重复与同网权限串用。
+        std::erase_if(Networks, [](const auto& Network) { return Network.Tailscale; });
         Cancel(Implementation->Results);
         auto& Shared = *Implementation->Results;
+        bool Removed;
+        // 空列表同样是一次有效的网络切换。清除旧网卡，拒绝来自旧一代的迟到回应。
+        {
+            std::scoped_lock Lock(Implementation->UdpMutex, Shared.Mutex);
+            Implementation->ActiveNetworks = Networks;
+            Implementation->BrowseGeneration = Shared.Generation;
+            Removed = Shared.Seen.KeepNetworks(Networks);
+        }
+        if (Removed && Shared.Changed)
+        {
+            Shared.Changed();
+        }
         unsigned Started = 0;
         for (const auto& Network : Networks)
         {
@@ -724,10 +695,6 @@ namespace lr::windows
         bool UdpReady = false;
         if (!Networks.empty() && Implementation->EnsureUdpStarted())
         {
-            {
-                std::scoped_lock Lock(Implementation->UdpMutex);
-                Implementation->ActiveNetworks = Networks;
-            }
             Implementation->JoinMulticastOn(Networks);
             Implementation->SendOnNetworks(Networks, ProbeMagic);
             UdpReady = true;
@@ -741,7 +708,7 @@ namespace lr::windows
         bool TrustedLanDirect)
     {
         Implementation->StopAdvertise();
-        if (!Network)
+        if (!Network || Network->Tailscale)
             return;
 
         // 优先启用内置 UDP 局域网离线信标，确保专用网络与公用网络均能发现。
@@ -802,11 +769,7 @@ namespace lr::windows
     {
         auto& Shared = *Implementation->Results;
         std::scoped_lock Lock(Shared.Mutex);
-        std::erase_if(Shared.Seen, [](const auto& Item) { return Item.Until <= Clock::now(); });
-        std::vector<DiscoveredDevice> Result;
-        for (const auto& Item : Shared.Seen)
-            Result.push_back(Item.Device);
-        return Result;
+        return Shared.Seen.Snapshot(Clock::now());
     }
 
     std::string DiscoveryService::Status() const

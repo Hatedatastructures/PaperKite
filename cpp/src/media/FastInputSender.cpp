@@ -31,7 +31,7 @@ namespace lr::media
         using Retries = detail::InputRetries<detail::FastPacketSize>;
 
         Impl(asio::io_context& /*ExternalIo*/, const FastInputOfferInfo& Offer,
-            std::vector<Address> HostCandidates)
+            std::vector<Address> HostCandidates, IPv4 Local)
             : ProbeTimer_(Io_),
               RetransmitTimer_(Io_),
               Key0_(Offer.Key0),
@@ -44,7 +44,7 @@ namespace lr::media
             {
                 throw std::runtime_error("fast input sender socket open failed");
             }
-            Socket_.bind(udp::endpoint(asio::ip::address_v4::any(), 0), Ec);
+            Socket_.bind(udp::endpoint(asio::ip::address_v4(Local.Value), 0), Ec);
             if (Ec)
             {
                 throw std::runtime_error("fast input sender socket bind failed");
@@ -88,10 +88,10 @@ namespace lr::media
             while (!Stopped() && Socket_.is_open())
             {
                 bool Ready = Ready_.load(std::memory_order_acquire);
-                if (Ready && Clock::now() - LastPong_ > std::chrono::milliseconds(750))
+                if (Ready && !Fresh(Clock::now()))
                 {
-                    Ready = false;
                     Ready_.store(false, std::memory_order_release);
+                    Ready = false;
                     FastProbes = 0;
                 }
                 std::array<std::uint8_t, 10> Zero{};
@@ -102,14 +102,16 @@ namespace lr::media
                 boost::system::error_code SendEc;
                 if (Ready)
                 {
-                    Socket_.send_to(asio::buffer(Ping), ActivePeer_, 0, SendEc);
+                    Traffic_.fetch_add(Socket_.send_to(asio::buffer(Ping), ActivePeer_, 0, SendEc),
+                        std::memory_order_relaxed);
                     ProbeTimer_.expires_after(std::chrono::milliseconds(200));
                 }
                 else
                 {
                     for (const auto& Target : Candidates_)
                     {
-                        Socket_.send_to(asio::buffer(Ping), Target, 0, SendEc);
+                        Traffic_.fetch_add(Socket_.send_to(asio::buffer(Ping), Target, 0, SendEc),
+                            std::memory_order_relaxed);
                     }
                     ++FastProbes;
                     ProbeTimer_.expires_after(FastProbes < 25 ? std::chrono::milliseconds(40)
@@ -139,6 +141,7 @@ namespace lr::media
             const auto Sent = ::sendto(static_cast<udp::socket::native_handle_type>(RawSock),
                 reinterpret_cast<const char*>(Packet.data()), static_cast<int>(Packet.size()), 0,
                 reinterpret_cast<const sockaddr*>(&Dest), sizeof(Dest));
+            if (Sent > 0) Traffic_.fetch_add(static_cast<unsigned>(Sent), std::memory_order_relaxed);
             return Sent == static_cast<decltype(Sent)>(Packet.size());
         }
 
@@ -175,7 +178,8 @@ namespace lr::media
             Retries::Batch Due;
             while (!Stopped())
             {
-                PendingReliable_.Collect(Clock::now(), Ready_.load(std::memory_order_acquire), Due);
+                const auto Now = Clock::now();
+                PendingReliable_.Collect(Now, Fresh(Now), Due);
                 for (std::size_t I = 0; I < Due.Count; ++I)
                 {
                     (void)SendRawPacket(Due.Packets[I]);
@@ -213,6 +217,7 @@ namespace lr::media
                 {
                     continue;
                 }
+                Traffic_.fetch_add(Bytes, std::memory_order_relaxed);
                 const std::uint8_t Kind = Buf[2];
                 if (Kind == detail::FastKindCursor)
                 {
@@ -223,7 +228,7 @@ namespace lr::media
                 {
                     const std::uint32_t AckSeq = lr::detail::ReadBe32(Buf.data() + 4);
                     PendingReliable_.Acknowledge(AckSeq);
-                    LastPong_ = Clock::now();
+                    LastPong_.store(Clock::now(), std::memory_order_release);
                     HandleCursorByte(Buf[14], Buf[15]);
                     continue;
                 }
@@ -243,23 +248,30 @@ namespace lr::media
                 }
                 ActivePeer_ = Sender;
                 ActivePeerPacked_.store(detail::PackEndpoint(Sender), std::memory_order_release);
-                LastPong_ = Clock::now();
+                LastPong_.store(Clock::now(), std::memory_order_release);
                 Ready_.store(true, std::memory_order_release);
                 HandleCursorByte(Buf[14], Buf[15]);
             }
         }
 
+        [[nodiscard]] auto Fresh(Clock::time_point Now) const noexcept
+            -> bool
+        {
+            return Ready_.load(std::memory_order_acquire) &&
+                detail::ReplyFresh(LastPong_.load(std::memory_order_acquire), Now);
+        }
+
         auto TrySend(const Input& Event, std::uint16_t DisplayId) noexcept -> bool
         {
-            if (!NonBlocking_ || Stopped() ||
-                !Ready_.load(std::memory_order_acquire))
+            const auto Now = Clock::now();
+            if (!NonBlocking_ || Stopped() || !Fresh(Now))
             {
                 return false;
             }
             const auto Encoded = EncodeInput(Event);
             const std::uint32_t Seq = InputSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
             const auto Packet = detail::BuildFastPacket(detail::FastKindInput, Seq,
-                detail::NowLow32Us(Origin_), DisplayId, Encoded, Key0_, Key1_);
+                detail::NowLow32Us(Origin_, Now), DisplayId, Encoded, Key0_, Key1_);
             if (!SendRawPacket(Packet))
             {
                 return false;
@@ -271,8 +283,8 @@ namespace lr::media
         auto TrySendReliable(const Input& Event, std::uint16_t DisplayId,
             std::optional<Input> PrecedingMove) noexcept -> bool
         {
-            if (!NonBlocking_ || Stopped() ||
-                !Ready_.load(std::memory_order_acquire))
+            const auto Now = Clock::now();
+            if (!NonBlocking_ || Stopped() || !Fresh(Now))
             {
                 return false;
             }
@@ -286,7 +298,7 @@ namespace lr::media
             }
             const std::uint32_t Seq = ReliableSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
             const auto Packet = detail::BuildFastPacket(detail::FastKindReliableInput, Seq,
-                detail::NowLow32Us(Origin_), DisplayId, Payload, Key0_, Key1_);
+                detail::NowLow32Us(Origin_, Now), DisplayId, Payload, Key0_, Key1_);
             const auto Result = PendingReliable_.Send(Seq, Packet, [this](const auto& Bytes)
                 { return !Stopped() && SendRawPacket(Bytes); });
             if (!Result.Sent)
@@ -334,8 +346,8 @@ namespace lr::media
         std::atomic<std::uint8_t> RemoteCursorShape_{static_cast<std::uint8_t>(CursorShapeId::Arrow)};
         std::atomic<std::uintptr_t> NativeSock_{0};
         std::atomic<std::uint64_t> ActivePeerPacked_{0};
-        // 收包和探针在同一 Strand 上运行。Ready_ 区分首个响应，起始毫秒也是有效时刻。
-        Clock::time_point LastPong_{};
+        // 收包线程发布响应时间，输入线程复用本次封包时间检查有效期，无需等待下一次探针。
+        std::atomic<Clock::time_point> LastPong_{};
         std::uint64_t Key0_ = 0;
         std::uint64_t Key1_ = 0;
         std::uint16_t LocalPort_ = 0;
@@ -347,11 +359,12 @@ namespace lr::media
         std::atomic<std::uint32_t> ReliableSeq_{0};
         std::atomic<std::uint32_t> InputRttUs_{0xFFFFFFFFu};
         std::atomic<std::uint64_t> PacketsSent_{0};
+        std::atomic<std::uint64_t> Traffic_{0};
     };
 
     FastInputSender::FastInputSender(asio::io_context& Io, const FastInputOfferInfo& Offer,
-        std::vector<Address> HostCandidates)
-        : State_(std::make_shared<Impl>(Io, Offer, std::move(HostCandidates)))
+        std::vector<Address> HostCandidates, IPv4 Local)
+        : State_(std::make_shared<Impl>(Io, Offer, std::move(HostCandidates), Local))
     {
         State_->Start();
     }
@@ -368,8 +381,7 @@ namespace lr::media
 
     auto FastInputSender::Ready() const noexcept -> bool
     {
-        return State_ && !State_->Stopped() &&
-            State_->Ready_.load(std::memory_order_acquire);
+        return State_ && !State_->Stopped() && State_->Fresh(Clock::now());
     }
 
     auto FastInputSender::InputRttMs() const noexcept -> double
@@ -385,6 +397,11 @@ namespace lr::media
     auto FastInputSender::PacketsSent() const noexcept -> std::uint64_t
     {
         return State_ ? State_->PacketsSent_.load(std::memory_order_relaxed) : 0;
+    }
+
+    auto FastInputSender::TakeTraffic() noexcept -> std::uint64_t
+    {
+        return State_ ? State_->Traffic_.exchange(0, std::memory_order_relaxed) : 0;
     }
 
     auto FastInputSender::RemoteCursorShape() const noexcept -> CursorShapeId

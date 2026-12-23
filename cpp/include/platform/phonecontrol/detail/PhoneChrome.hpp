@@ -4,7 +4,7 @@
  * @brief 手机会话标题栏、导航和控制中心，仅在窗口线程使用。
  */
 
-#include <platform/windows/detail/SessionStyle.hpp>
+#include <platform/windows/detail/SessionIcons.hpp>
 
 #include <windows.h>
 
@@ -61,6 +61,8 @@ namespace lr::phone::detail
         PhoneChrome(const PhoneChrome&) = delete;
         auto operator=(const PhoneChrome&) -> PhoneChrome& = delete;
         auto Configure(HWND Owner, UINT Dpi) -> void;
+        /** @brief 重绘主窗和已展开的控制菜单，保留当前选择和子菜单。 */
+        auto ApplyTheme(bool DarkTheme) -> void;
         auto Layout(int Width, int Height) -> void;
         auto Paint(HDC Dc) const -> void;
         auto Hit(int X, int Y) const -> PhoneAction;
@@ -83,6 +85,7 @@ namespace lr::phone::detail
 
     private:
         using Canvas = lr::windows::detail::GlassSurface;
+        using Symbol = lr::windows::detail::SessionIcon;
 
         struct Button
         {
@@ -95,7 +98,7 @@ namespace lr::phone::detail
             PhoneAction Id;
             std::wstring Label;
             std::wstring Value;
-            wchar_t Icon = 0;
+            Symbol Icon = Symbol::None;
             bool Checked = false;
             bool Group = false;
         };
@@ -107,6 +110,7 @@ namespace lr::phone::detail
             std::vector<Row> Rows;
             int Hot = -1;
             int Pressed = -1;
+            bool Acrylic = false;
         };
 
         static LRESULT CALLBACK PopupProc(HWND Window, UINT Msg, WPARAM W, LPARAM L);
@@ -115,12 +119,12 @@ namespace lr::phone::detail
         auto DrawDock(Canvas& Bar) const -> void;
         auto DrawPanel(const Panel& Menu, HDC Dc) const -> void;
         auto Rows(PhoneAction Parent) const -> std::vector<Row>;
+        auto ApplyPanelTheme(Panel& Menu) const -> void;
         auto Show(Panel& Menu, POINT At) -> void;
         auto Select(Panel& Menu, int Index) -> void;
         auto Run(Panel& Menu, int Index) -> void;
         auto Bounds(const Panel& Menu, int Index) const -> RECT;
         auto IndexAt(const Panel& Menu, POINT Point) const -> int;
-        auto Icon(Canvas& Bar, RECT Box, wchar_t Glyph, COLORREF Ink) const -> void;
 
         const PhoneTelemetry& State_;
         const std::wstring& Name_;
@@ -130,11 +134,10 @@ namespace lr::phone::detail
         int Width_ = 0;
         int Height_ = 0;
         bool Glass_ = false;
+        bool Transparent_ = false;
         lr::windows::detail::SessionPalette Colors_{};
         HFONT Text_ = nullptr;
         HFONT Small_ = nullptr;
-        HFONT Icons_ = nullptr;
-        HFONT Symbols_ = nullptr;
         HWND Tips_ = nullptr;
         std::vector<Button> Buttons_;
         Panel Main_{this};

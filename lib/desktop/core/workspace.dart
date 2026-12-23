@@ -19,6 +19,10 @@ class RemoteDevice {
       Address = Data['address'] as String,
       Trusted = Data['trusted'] as bool,
       Nearby = Data['nearby'] as bool,
+      Tailnet =
+          Data['tailnet'] == true &&
+          Data['nearby'] == true &&
+          Data['phoneHost'] != true,
       Hub = Data['hub'] as bool,
       Account = Data['account'] == true,
       AccountOnline = Data['accountOnline'] == true,
@@ -37,12 +41,35 @@ class RemoteDevice {
   final String Address;
   final bool Trusted;
   final bool Nearby;
+
+  /// 原生端收到纸鸢应答后才标为可用。同一设备同时在局域网可见时由宿主优先选择局域网。
+  final bool Tailnet;
   final bool Hub;
   final bool Account, AccountOnline, TrustedLanDirect;
   final bool PhoneHost, LanShare, PhoneReady;
   final bool Pinned;
   final bool Direct;
   final int LastConnected;
+
+  String get LastConnectionDate {
+    if (LastConnected <= 0) return '尚未连接';
+    // 旧记录可能混入毫秒或损坏的 64 位值，时间展示失败不能阻止打开详情。
+    if (LastConnected > 253402300799) return '时间未知';
+    final Time = DateTime.fromMillisecondsSinceEpoch(LastConnected * 1000);
+    return '${Time.year}年${Time.month}月${Time.day}日';
+  }
+
+  bool get SupportsHardware =>
+      Trusted &&
+      !PhoneHost &&
+      !IsMobile &&
+      System.toLowerCase().startsWith('win');
+
+  bool get SupportsWallpaper =>
+      (Trusted || (Account && Nearby && !Tailnet)) &&
+      !PhoneHost &&
+      !IsMobile &&
+      System.toLowerCase().startsWith('win');
 
   /// 连接和 USB 激活仍使用设备最初报告的型号，不用商品名或备注匹配设备。
   String get ActivationName => PhoneModel.isEmpty ? Name : PhoneModel;
@@ -60,6 +87,7 @@ class RemoteDevice {
       if (TrustedLanDirect) return '局域网直连 · 免批息屏';
       return '局域网共享 · 需手机确认';
     }
+    if (Tailnet) return 'Tailscale 组网';
     if ((Account || TrustedLanDirect) && Nearby) return '局域网直连';
     if (Nearby) return '在附近';
     if (Account) return AccountOnline ? '在线' : '未开启接收或离线';
@@ -71,7 +99,8 @@ class RemoteDevice {
       Nearby && (TrustedLanDirect || (PhoneHost && LanShare));
 
   /// 用于选择配对或发起请求。共享手机仍可要求持有人确认本次连接。
-  bool get NeedsPairing => !Trusted && !Account && !_LanAvailable;
+  bool get NeedsPairing =>
+      !Trusted && (Tailnet || (!Account && !_LanAvailable));
 
   bool get CanOpen =>
       Trusted || AccountOnline || (Account && Nearby) || _LanAvailable;
@@ -90,11 +119,42 @@ class RemoteDevice {
       return true;
     }
     final LowName = Name.trim().toLowerCase();
-    return LowName == 'lanremote mobile' ||
+    // 旧配对记录可能只有设备名，无法依靠系统字段区分移动主控。
+    return LowName == 'paperkite mobile' ||
+        LowName.startsWith('paperkite mobile ') ||
+        LowName == 'lanremote mobile' ||
         LowName.startsWith('lanremote mobile ') ||
         LowName.contains('(android)') ||
         LowName.contains('(ios)');
   }
+}
+
+/// 来自当前观看会话的测量。旧宿主缺少这组可选信息时仍然可以正常控制桌面。
+class ViewerLink {
+  ViewerLink._(Fields Data, this.Id, this.Route)
+    : MediaRtt = _Rtt(Data['mediaRttMs']),
+      InputRtt = Data['fastInput'] == true ? _Rtt(Data['inputRttMs']) : null,
+      FastInput = Data['fastInput'] == true,
+      Width = _Count(Data['width']),
+      Height = _Count(Data['height']),
+      Fps = _Count(Data['fps']);
+
+  static ViewerLink? Parse(Object? Data) {
+    if (Data is! Fields) return null;
+    final Id = Data['id'], Route = Data['route'];
+    if (Id is! String || Id.isEmpty || Route is! String || Route.isEmpty)
+      return null;
+    return ViewerLink._(Data, Id, Route);
+  }
+
+  static int _Count(Object? Value) => Value is int && Value >= 0 ? Value : 0;
+  static double? _Rtt(Object? Value) =>
+      Value is num && Value.isFinite && Value >= 0 ? Value.toDouble() : null;
+
+  final String Id, Route;
+  final int Width, Height, Fps;
+  final bool FastInput;
+  final double? MediaRtt, InputRtt;
 }
 
 class WorkspaceQuality {
@@ -118,6 +178,7 @@ class WorkspaceQuality {
       AdaptFps = Data['adaptFps'] == true,
       AdaptSize = Data['adaptSize'] == true,
       AdaptBitrate = Data['adaptBitrate'] == true,
+      DataSaver = Data['dataSaver'] as bool?,
       HasSizeMode = const {
         'fixed',
         'viewport',
@@ -130,6 +191,7 @@ class WorkspaceQuality {
   final int Width, Height, Fps, MaxKbps, BitrateKbps, JitterMs;
   final String Codec, ColorValue;
   final String? Mode;
+  final bool? DataSaver;
   final bool VirtualDisplay, Software;
   final String SizeMode;
   final bool AdaptFps, AdaptSize, AdaptBitrate;
@@ -160,6 +222,24 @@ class WorkspaceQuality {
     if (HasAdaptSize) 'adaptSize': AdaptSize,
     if (HasAdaptBitrate) 'adaptBitrate': AdaptBitrate,
   };
+}
+
+/// 可选的组网快照。开关是持久偏好，接收状态只由原生端的实际监听结果决定。
+class WorkspaceTailnet {
+  WorkspaceTailnet(Fields Data)
+    : Enabled = Data['enabled'] == true,
+      State = Data['state'] is String ? Data['state'] as String : 'unavailable',
+      Count = switch (Data['count']) {
+        int N when N > 0 => N,
+        _ => 0,
+      },
+      Listening = Data['listening'] == true;
+
+  final bool Enabled, Listening;
+  final String State;
+  final int Count;
+
+  bool get Connected => Enabled && State == 'connected';
 }
 
 class WorkspaceNetwork {
@@ -251,8 +331,12 @@ class WorkspaceSnapshot {
       Devices = (Data['devices'] as List<Object?>)
           .map((Item) => RemoteDevice(Item as Fields))
           .toList(growable: false),
-      Interfaces = (Data['interfaces'] as List<Object?>).cast<String>(),
+      Interfaces = List<String>.from(Data['interfaces'] as List<Object?>),
+      MeshInterfaces = Set<String>.from(
+        Data['meshInterfaces'] as List<Object?>? ?? const [],
+      ),
       Interface = Data['interface'] as String,
+      LanListening = Data['lanListening'] as bool?,
       Accepting = Data['accepting'] as bool,
       ReceiverStateAvailable = Data['receiverStateAvailable'] != false,
       CanManageReceiver = Data['canManageReceiver'] != false,
@@ -277,17 +361,37 @@ class WorkspaceSnapshot {
       Active = Data['active'] as bool,
       Hosting = Data['hosting'] as bool,
       FilesOnly = Data['filesOnly'] == true,
+      SupportsFileSessions = Data['supportsFileSessions'] == true,
+      FileReceiving = Data['fileReceiving'] as bool?,
+      FileReceiveOnly = Data['fileReceiveOnly'] == true,
+      ReportAllowed = Data['reportAllowed'] == true,
+      SupportsConnectionHistory = Data['supportsConnectionHistory'] == true,
       ViewOnly = Data['viewOnly'] == true,
-      Terminals = (Data['terminals'] as List? ?? const []).cast<Fields>(),
+      Terminals = List<Fields>.from(Data['terminals'] as List? ?? const []),
       Session = Data['session'] as String,
       Status = Data['status'] as String,
+      RecoveredPreferences = List<String>.from(
+        Data['recoveredPreferences'] as List? ?? const [],
+      ),
+      NetworkUnavailable = Data['networkUnavailable'] == true,
+      NetworkReadOnly = Data['networkReadOnly'] == true,
+      InterfaceNeedsSetup = Data['interfaceNeedsSetup'] == true,
+      InterfaceReadOnly = Data['interfaceReadOnly'] == true,
+      PreferencesLocked = Data['preferencesLocked'] == true,
+      PersonalControl = Data['personalControl'] == true,
+      ReceiverManaged = Data['receiverManaged'] == true,
+      AccountSyncPending = Data['accountSyncPending'] == true,
       Hub = Data['hub'] as Fields,
+      Tailnet = Data['tailnet'] is Fields
+          ? WorkspaceTailnet(Data['tailnet'] as Fields)
+          : null,
       Account = Data['account'] as Fields?,
       Assistance = Data['assistance'] as Fields?,
       Network = Data['network'] is Fields
           ? WorkspaceNetwork(Data['network'] as Fields)
           : null,
       SupportsHosting = Data['supportsHosting'] as bool? ?? true,
+      SupportsDeviceWallpaper = Data['supportsDeviceWallpaper'] == true,
       SupportsHub = Data['supportsHub'] as bool? ?? true,
       SupportsDevicePreferences =
           Data['supportsDevicePreferences'] as bool? ?? true,
@@ -299,6 +403,8 @@ class WorkspaceSnapshot {
           (Data['active'] == true ? 'streaming' : 'disconnected'),
       Adding = Data['adding'] as bool? ?? false,
       PairedDevice = Data['pairedDevice'] as String?,
+      PairRequestId = Data['pairRequestId'] as int?,
+      PairedId = Data['pairedId'] as String?,
       ErrorCode = Data['errorCode'] as String?,
       HostAudio = Data['hostAudio'] as bool? ?? false,
       ScreenModes = Data['screenModes'] as bool?,
@@ -309,6 +415,8 @@ class WorkspaceSnapshot {
           .asMap()[Data['virtualStatus']],
       Quality = WorkspaceQuality(Data['quality'] as Fields? ?? const {}),
       LocalQualityPath = Data['localQualityPath'] == true,
+      Link = ViewerLink.Parse(Data['viewerLink']),
+      _LegacySession = !Data.containsKey('viewerLink'),
       SessionQuality = WorkspaceQuality(
         Data['sessionQuality'] as Fields? ??
             Data['quality'] as Fields? ??
@@ -325,6 +433,8 @@ class WorkspaceSnapshot {
       ViewerHdr = Data['viewerHdr'] as bool?,
       HostAv1 = Data['hostAv1'] as bool?,
       VideoTransition = Data['videoTransition'] as String? ?? '',
+      DamageSupported = Data['damageSupported'] as bool?,
+      Recording = Data['recording'] == true,
       ManagedDisplays = Data['managedDisplays'] == true,
       DisplayPending = Data['displayPending'] == true,
       DisplayStatus = WorkspaceDisplayStatus.values
@@ -362,7 +472,11 @@ class WorkspaceSnapshot {
   final String Machine;
   final List<RemoteDevice> Devices;
   final List<String> Interfaces;
+  final Set<String> MeshInterfaces;
   final String Interface;
+
+  /// null 代表旧宿主，不能根据接收偏好推断本地监听已启动。
+  final bool? LanListening;
   final bool Accepting;
   final bool ReceiverStateAvailable;
   final bool CanManageReceiver;
@@ -385,15 +499,27 @@ class WorkspaceSnapshot {
   final bool Active;
   final bool Hosting;
   final bool FilesOnly;
+  final bool SupportsFileSessions;
+  final bool? FileReceiving;
+  final bool FileReceiveOnly, ReportAllowed, SupportsConnectionHistory;
   final bool ViewOnly;
   final List<Fields> Terminals;
   final String Session;
   final String Status;
+  final List<String> RecoveredPreferences;
+  final bool NetworkUnavailable;
+  final bool NetworkReadOnly,
+      InterfaceNeedsSetup,
+      InterfaceReadOnly,
+      PreferencesLocked;
+  final bool PersonalControl, ReceiverManaged, AccountSyncPending;
   final Fields Hub;
+  final WorkspaceTailnet? Tailnet;
   final Fields? Account, Assistance;
   final String? ClipboardItem;
   final WorkspaceNetwork? Network;
   final bool SupportsHosting, SupportsHub, SupportsDevicePreferences;
+  final bool SupportsDeviceWallpaper;
   final bool SupportsEvents,
       Adding,
       HostAudio,
@@ -403,11 +529,15 @@ class WorkspaceSnapshot {
   final WorkspaceDisplayStatus? VirtualStatus;
   final bool ClipAllowed, ClipSupported, FileEnabled;
   final bool LocalQualityPath;
+  final ViewerLink? Link;
+  final bool _LegacySession;
   final int Generation, OpenPanelRevision, ViewerWidth, ViewerHeight;
   final int SourceWidth, SourceHeight;
   final int SourceRefresh;
   final bool? SourceHdr, ViewerHdr, HostAv1, ScreenModes;
   final String VideoTransition;
+  final bool? DamageSupported;
+  final bool Recording;
   final bool ManagedDisplays, DisplayPending;
   final WorkspaceDisplayStatus? DisplayStatus;
   final int ActiveDisplay, OwnedDisplay;
@@ -420,20 +550,59 @@ class WorkspaceSnapshot {
   final bool WirelessDisplay;
   final String Phase;
   final String? PairedDevice, ErrorCode, OpenPanel;
+
+  /// 旧宿主没有请求编号，只允许手动继续。新版只使用本次核实过的设备身份。
+  final int? PairRequestId;
+  final String? PairedId;
+
+  RemoteDevice? get PairedDesktop {
+    if (ErrorCode != 'paired' || Adding) return null;
+    final Legacy = PairRequestId == null;
+    final Id = Legacy ? PairedDevice : PairedId;
+    if (Id == null || Id.isEmpty) return null;
+    final Matches = DesktopDevices.where(
+      (D) => D.Trusted && (D.Id == Id || (Legacy && D.Name == Id)),
+    );
+    return Matches.length == 1 ? Matches.first : null;
+  }
+
   final WorkspaceQuality Quality, SessionQuality;
   final WorkspaceFile File;
 
   bool get Ready => Active && Phase == 'streaming' && Generation > 0;
+  bool Viewing(RemoteDevice Device) {
+    if (!Ready || Hosting || Adding || Approval != null) return false;
+    if (Link != null) return Link!.Id == Device.Id;
+    if (!_LegacySession) return false;
+    // 较早的宿主只报告名称。重名时不将操作附在任一封面。
+    final Name = Session.split(' · ').skip(1).join(' · ').trim();
+    return Name.isNotEmpty &&
+        Device.Name == Name &&
+        DesktopDevices.where((Item) => Item.Name == Name).length == 1;
+  }
+
   bool get CanConnect => !Active && !Adding && Approval == null;
+
+  bool get RelayOnly => const {'relay', 'proxy'}.contains(Network?.RouteMode);
+
+  bool get ReceivingTailnet =>
+      Accepting &&
+      ReceiverStateAvailable &&
+      !RelayOnly &&
+      Tailnet?.Connected == true &&
+      Tailnet!.Listening;
 
   /// 可被远程控制的桌面电脑列表（排除仅作为主控端的手机/平板，单快照只过滤一次）。
   late final List<RemoteDevice> DesktopDevices = Devices.where(
     (Device) => !Device.IsMobile,
   ).toList(growable: false);
 
-  late final int OnlineDesktops = DesktopDevices.where(
-    (Device) => Device.Nearby || Device.AccountOnline,
-  ).length;
+  bool IsOnline(RemoteDevice Device) =>
+      Device.Nearby || Device.AccountOnline || Viewing(Device);
+
+  String Presence(RemoteDevice Device) => IsOnline(Device) ? '在线' : '离线';
+
+  late final int OnlineDesktops = DesktopDevices.where(IsOnline).length;
 
   // 旧广播可在同一 IP 上使用不同端口，快照的 Id 此时只有 IP。只为冲突的行分配额外的界面标识。
   late final _Repeated = _RepeatedRows();
@@ -494,8 +663,24 @@ class Workspace {
 
   Future<WorkspaceSnapshot> SnapshotValue() async {
     final Data = await Channel.invokeMapMethod<Object?, Object?>('snapshot');
-    return WorkspaceSnapshot(Data!);
+    if (Data == null) throw const FormatException('Empty workspace snapshot');
+    return WorkspaceSnapshot(Data);
   }
+
+  Future<String?> ReadDeviceHardware(String Id) =>
+      Channel.invokeMethod<String>('deviceHardware', {'id': Id});
+
+  Future<Fields?> Connections([String? Id]) =>
+      Channel.invokeMapMethod<Object?, Object?>(
+        'connections',
+        Id == null ? null : {'id': Id},
+      );
+
+  Future<Uint8List?> ReadDeviceWallpaper(String Id, String? Cached) =>
+      Channel.invokeMethod<Uint8List>('deviceWallpaper', {
+        'id': Id,
+        if (Cached != null) 'cached': Cached,
+      });
 
   Future<void> Command(String Name, [Fields? Arguments]) =>
       Channel.invokeMethod<void>(Name, Arguments);

@@ -100,6 +100,7 @@ namespace lr
         VideoChroma Chroma = VideoChroma::Yuv420;
         /** @brief 环境自适应调优档位。 */
         StreamProfile Profile = StreamProfile::Auto;
+        bool operator==(const VideoConfig&) const = default;
     };
 
     inline constexpr unsigned MaxVideoKbps = 50000;

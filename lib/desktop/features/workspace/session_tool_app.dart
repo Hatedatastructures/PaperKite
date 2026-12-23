@@ -36,7 +36,7 @@ ThemeData BuildWorkspaceTheme(
   final T = FluentTokens.Of(BrightnessValue, SystemAccent: SystemAccent);
   final Accent = Windows ? T.Accent : Tone(0xff3b5bdb, 0xff6b8aff);
   final OnPrimary = Windows ? T.OnAccent : const Color(0xffffffff);
-  final Surface = Windows ? T.LayerCanvas : Tone(0xfff4f6f9, 0xff11141b);
+  final Surface = Windows ? T.MicaBase : Tone(0xfff4f6f9, 0xff11141b);
   final Rail = Windows ? T.MicaBase : Tone(0xffe9ecf2, 0xff0b0d12);
   final Field = Windows ? T.CardBg : Tone(0xffffffff, 0xff171b24);
   final ControlBg = Windows ? T.ControlBg : Field;
@@ -82,7 +82,8 @@ ThemeData BuildWorkspaceTheme(
       );
   const WindowsButtonText = WidgetStatePropertyAll(
     TextStyle(
-      fontFamily: 'Microsoft YaHei UI',
+      fontFamily: WindowsTextFamily,
+      fontFamilyFallback: WindowsTextFallback,
       fontSize: 13.5,
       fontWeight: FontWeight.w400,
     ),
@@ -110,7 +111,7 @@ ThemeData BuildWorkspaceTheme(
         );
   return ThemeData(
     colorScheme: ColorsValue,
-    fontFamily: Windows ? 'Microsoft YaHei UI' : null,
+    fontFamily: Windows ? WindowsTextFamily : null,
     scaffoldBackgroundColor: Windows ? Rail : Surface,
     dividerColor: Windows ? T.DividerStroke : Edge,
     splashFactory: Windows ? NoSplash.splashFactory : null,
@@ -123,9 +124,8 @@ ThemeData BuildWorkspaceTheme(
             },
           )
         : null,
-    // Microsoft YaHei UI 仅自带 Regular(w400) 与 Bold(w700)，切勿混用 w500/w600
     fontFamilyFallback: Windows
-        ? const ['Microsoft YaHei', 'Segoe UI']
+        ? WindowsTextFallback
         : const ['PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI'],
     textTheme: Windows
         ? TextTheme(
@@ -307,10 +307,10 @@ ThemeData BuildWorkspaceTheme(
     ),
     popupMenuTheme: Windows
         ? PopupMenuThemeData(
-            color: Field,
+            color: T.Flyout,
             surfaceTintColor: Colors.transparent,
             elevation: 8,
-            shadowColor: Colors.black.withValues(alpha: Dark ? 0.5 : 0.14),
+            shadowColor: T.ShadowColor,
             shape: RoundedRectangleBorder(
               side: BorderSide(color: Edge),
               borderRadius: BorderRadius.circular(8),
@@ -324,7 +324,7 @@ ThemeData BuildWorkspaceTheme(
   );
 }
 
-class SessionToolApp extends StatelessWidget {
+class SessionToolApp extends StatefulWidget {
   const SessionToolApp({
     super.key,
     required this.Generation,
@@ -337,26 +337,54 @@ class SessionToolApp extends StatelessWidget {
   final ThemeMode Mode;
 
   @override
+  State<SessionToolApp> createState() => _SessionToolAppState();
+}
+
+class _SessionToolAppState extends State<SessionToolApp> {
+  WinUiAccents? _Accents;
+  ThemeMode? _Mode;
+
+  @override
   Widget build(BuildContext Context) => MaterialApp(
-    title: Displays ? '显示器' : '会话画质',
+    title: widget.Displays ? '显示器' : '会话画质',
     debugShowCheckedModeBanner: false,
     localizationsDelegates: const [
       fluent.FluentLocalizations.delegate,
       DefaultMaterialLocalizations.delegate,
       DefaultWidgetsLocalizations.delegate,
     ],
-    theme: BuildWorkspaceTheme(Brightness.light),
-    darkTheme: BuildWorkspaceTheme(Brightness.dark),
-    themeMode: Mode,
+    theme: BuildWorkspaceTheme(Brightness.light, SystemAccent: _Accents?.Light),
+    darkTheme: BuildWorkspaceTheme(
+      Brightness.dark,
+      SystemAccent: _Accents?.Dark,
+    ),
+    themeMode: _Mode ?? widget.Mode,
+    themeAnimationDuration: Duration.zero,
     builder: (Context, Child) {
       final Body = Child ?? const SizedBox.shrink();
       if (defaultTargetPlatform != TargetPlatform.windows) return Body;
-      return fluent.FluentTheme(
-        data: BuildFluentTheme(Theme.of(Context).brightness),
-        child: Body,
+      final Bright = Theme.of(Context).brightness;
+      final Accent = Bright == Brightness.dark
+          ? _Accents?.Dark
+          : _Accents?.Light;
+      return WinUiWindowMaterial(
+        Tokens: FluentTokens.Of(Bright, SystemAccent: Accent),
+        SystemAccent: Accent,
+        OnAccent: (Next) {
+          if (_Accents != Next) setState(() => _Accents = Next);
+        },
+        OnDark: (Dark) {
+          final Next = Dark ? ThemeMode.dark : ThemeMode.light;
+          if (Next != (_Mode ?? widget.Mode)) setState(() => _Mode = Next);
+        },
+        Flyout: true,
+        Child: Body,
       );
     },
-    home: _SessionQualitySurface(Generation: Generation, Displays: Displays),
+    home: _SessionQualitySurface(
+      Generation: widget.Generation,
+      Displays: widget.Displays,
+    ),
   );
 }
 
@@ -406,7 +434,9 @@ class _SessionQualitySurfaceState extends State<_SessionQualitySurface> {
 
   @override
   Widget build(BuildContext Context) => Scaffold(
-    backgroundColor: Theme.of(Context).colorScheme.surfaceContainerLowest,
+    backgroundColor: defaultTargetPlatform == TargetPlatform.windows
+        ? Colors.transparent
+        : Theme.of(Context).colorScheme.surfaceContainerLowest,
     body: ListenableBuilder(
       listenable: _Model,
       builder: (Context, _) {

@@ -46,18 +46,28 @@ namespace lr::windows
                 co_return;
             }
             const auto RemoteEp = Wire->Socket().remote_endpoint(Error);
-            const auto Path = Error ? std::nullopt : Route(runtime::IpOf(RemoteEp));
+            const auto Remote = runtime::IpOf(RemoteEp);
+            const bool Extra = Socket == TailnetListener_ || Socket == TailnetPairListener_;
+            const bool Fixture = Extra && Options.TestPattern && Options.TestInterface &&
+                Network.Address.Value == 0x7f000002 && Remote.Value == 0x7f000001;
+            const auto Path = Error ? std::nullopt : Fixture ? std::optional(Network) : Route(Remote);
             const bool Lan = Path && Path->Index == Network.Index &&
-                Path->Address == Network.Address && !Options.TestInternet;
-            const bool PublicLink = !Error && !Lan && InternetAddress(runtime::IpOf(RemoteEp)) &&
+                Path->Address == Network.Address && !Options.TestInternet && (!Extra || Path->Tailscale);
+            const bool PublicLink = !Error && !Lan && !Extra && !Network.Tailscale && InternetAddress(Remote) &&
                 Options.Internet.Address.Value &&
                 (!PairingOnly || (Code && Code->Address.Ip == Options.Internet.Address));
-            if (Incoming.size() >= 6 || (!Lan && !PublicLink))
+            if (Incoming.size() >= 6 || (!Lan && !PublicLink) || (Network.Tailscale &&
+                    (!TailnetBound_ || TailnetBound_->Address != Network.Address || !Options.Internet.TailnetEnabled)))
             {
                 Wire->Close();
                 continue;
             }
             Incoming.push_back(Wire);
+            if (Extra || (TailnetBound_ && TailnetBound_->Address == Network.Address))
+            {
+                std::erase_if(TailnetChannels_, [](const auto& Item) { return Item.expired(); });
+                TailnetChannels_.push_back(Wire);
+            }
             asio::co_spawn(Io,
                 Inbound(Wire, Network.Address, runtime::IpOf(RemoteEp), PairingOnly, PublicLink),
                 asio::detached);
@@ -124,10 +134,23 @@ namespace lr::windows
         {
             const bool WorkspaceRoute = Invite && Invite->WorkspaceRoute.has_value();
             const bool ShortPairing = Invite && Invite->Purpose == "pair-code";
+            const bool Tailnet = !Invite && !PublicLink && TailnetBound_ && TailnetBound_->Address == Local;
+            if (!Wire->Open())
+            {
+                std::erase(Incoming, Wire);
+                co_return;
+            }
+            const bool PhysicalLan = !Tailnet && !Invite && !PublicLink && !PairingOnly &&
+                ListenInterface && !ListenInterface->Tailscale;
             const bool ToolRoute = !PairingOnly && ((!PublicLink && !Invite) ||
                 (Invite && !WorkspaceRoute && Invite->Purpose == "control"));
             const auto LinkAllowed = [&]
             {
+                if (Tailnet)
+                {
+                    return Listener && TailnetBound_ && TailnetBound_->Address == Local &&
+                        CanUseRoute(MediaRoute::Lan) && Options.Internet.TailnetEnabled;
+                }
                 if (Invite)
                 {
                     if (!UsingHub() || Invite->Generation != HubGeneration)
@@ -165,9 +188,9 @@ namespace lr::windows
             const auto Fingerprint = co_await Wire->Handshake(
                 [&](const Digest& Id)
                 {
-                    const bool AllowAccountLan = !PublicLink && !Invite && !PairingOnly &&
+                    const bool AllowAccountLan = PhysicalLan &&
                         (AccountLanSecret_.has_value() || IsCachedAccountPeer(Id));
-                    const bool AllowTrustedLan = !PublicLink && !Invite && !PairingOnly &&
+                    const bool AllowTrustedLan = PhysicalLan &&
                         !Wire->ViaHub() && TrustedLanDirectEnabled_ && ListenInterface &&
                         ListenInterface->Allows(Remote);
                     return Id != DeviceIdentity.Fingerprint && ListenInterface && LinkAllowed() &&
@@ -179,7 +202,7 @@ namespace lr::windows
                 runtime::WireWait);
             auto First = co_await Wire->Read(runtime::WireWait);
             bool LanAccountAuthorized = false;
-            if (!PairingOnly && !PublicLink && !Invite && First.Kind == Kind::AccountLanAuth)
+            if (PhysicalLan && First.Kind == Kind::AccountLanAuth)
             {
                 if (!AccountLanSecret_ ||
                     !runtime::VerifyAccountLanProof(*AccountLanSecret_, Fingerprint,
@@ -193,13 +216,14 @@ namespace lr::windows
                 LanAccountAuthorized = true;
                 First = co_await Wire->Read(runtime::WireWait);
             }
-            if (!PairingOnly && !PublicLink && !Invite && !LanAccountAuthorized &&
+            if (PhysicalLan && !LanAccountAuthorized &&
                 IsCachedAccountPeer(Fingerprint))
             {
                 LanAccountAuthorized = true;
             }
-            if (!PairingOnly && !PublicLink && !Invite && !Wire->ViaHub() &&
-                !LanAccountAuthorized && TrustedLanDirectEnabled_ && ListenInterface &&
+            // 允许同网直连不等于授权公开设备规格或图片。
+            if (First.Kind != Kind::HostInfoReq && First.Kind != Kind::PreviewSnapshotReq && PhysicalLan &&
+                !Wire->ViaHub() && !LanAccountAuthorized && TrustedLanDirectEnabled_ && ListenInterface &&
                 ListenInterface->Allows(Remote))
             {
                 LanAccountAuthorized = true;
@@ -234,16 +258,23 @@ namespace lr::windows
                     const auto ConfirmationGeneration = PairGeneration;
                     Update();
                     Peer PeerInfo{Fingerprint, std::move(PeerName), {Remote, Options.Control},
-                        Options.AutoDirectNewPeers && !Options.ManagedReceiver,
+                        !Tailnet && Options.AutoDirectNewPeers && !Options.ManagedReceiver,
                         Invite ? Options.Internet.HubCertificate : std::nullopt};
                     const bool Approved =
-                        (Options.AutoApproveDirectSessions && !Options.RequireLocalConsent)
+                        (!Tailnet && Options.AutoApproveDirectSessions && !Options.RequireLocalConsent)
                         ? true
                         : co_await Ask(Wire, PeerInfo, true, First.Kind == Kind::PairNamed);
                     if (Approved && ListenInterface && Wire->Open() && !Closing && LinkAllowed() &&
                         (!ShortPairing || ConfirmationGeneration == PairGeneration))
                     {
                         Remember(std::move(PeerInfo));
+                        // 接受对方添加本机不代表本机发起了远控。不能复用上一次主动配对的结果。
+                        if (!PairingClient)
+                        {
+                            PairRequestId = 0;
+                            PairedDevice.clear();
+                            PairedId.clear();
+                        }
                         Status = "paired";
                         co_await Wire->Write(
                             Kind::Paired, MakePaired(Name, Options.Control), runtime::WireWait);

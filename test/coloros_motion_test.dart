@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/theme/coloros_icons.dart';
-import 'package:lanremote_workspace/mobile/motion/coloros_motion.dart';
-import 'package:lanremote_workspace/mobile/motion/tab_bar.dart'
+import 'package:paperkite_workspace/mobile/theme/coloros_icons.dart';
+import 'package:paperkite_workspace/mobile/motion/coloros_motion.dart';
+import 'package:paperkite_workspace/mobile/motion/tab_bar.dart'
     show LiquidGlassTabSlot;
 import 'package:material_ui/material_ui.dart';
 

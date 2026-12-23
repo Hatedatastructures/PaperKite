@@ -1,4 +1,5 @@
 #include <platform/windows/System.hpp>
+#include <platform/windows/detail/AdapterPolicy.hpp>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -95,15 +96,6 @@ namespace lr::windows
             return false;
         }
 
-        bool IsMeshVpnAdapter(const wchar_t* Description, const wchar_t* FriendlyName)
-        {
-            static constexpr std::wstring_view Tokens[] = {
-                L"tailscale", L"wireguard", L"zerotier", L"netbird", L"wintun", L"headscale", L"easytier"
-            };
-            return ContainsAnyLowerToken(Description, Tokens) ||
-                ContainsAnyLowerToken(FriendlyName, Tokens);
-        }
-
         bool IsSecondaryOrTetherAdapter(const wchar_t* Description, const wchar_t* FriendlyName)
         {
             static constexpr std::wstring_view Tokens[] = {
@@ -160,9 +152,11 @@ namespace lr::windows
             return Address.Value == 0x7f000001 && Peer == Address;
         if (!Peer.IsLocalRange() || Peer == Address)
             return false;
-        // 兼容 Tailscale/WireGuard Wintun 的 /32 点对点虚拟隧道：允许同为 100.64/10 CGNAT 或同 /16 私网对端直连。
+        // 只对已识别的组网点对点接口处理 /32，调用方仍须核对系统最佳路由的源地址和接口。
         if (Prefix == 32)
         {
+            if (!Mesh)
+                return false;
             if ((Address.Value >> 22) == 0x191 && (Peer.Value >> 22) == 0x191)
                 return true;
             return Address.SharesPrefix(Peer, 16);
@@ -206,7 +200,8 @@ namespace lr::windows
             const bool PhysicalIfType =
                 Adapter->IfType == IF_TYPE_ETHERNET_CSMACD || Adapter->IfType == IF_TYPE_IEEE80211;
             const bool TunnelIfType =
-                Adapter->IfType == IF_TYPE_PROP_VIRTUAL || Adapter->IfType == IF_TYPE_TUNNEL;
+                Adapter->IfType == IF_TYPE_PROP_VIRTUAL || Adapter->IfType == IF_TYPE_TUNNEL ||
+                Adapter->IfType == IF_TYPE_PPP;
             if (Adapter->OperStatus != IfOperStatusUp || (!PhysicalIfType && !TunnelIfType))
                 continue;
             MIB_IF_ROW2 Record{};
@@ -214,9 +209,15 @@ namespace lr::windows
             if (GetIfEntry2(&Record) != NO_ERROR)
                 continue;
             const bool IsHardware = Record.InterfaceAndOperStatusFlags.HardwareInterface != FALSE;
-            const bool IsMeshVpn = IsMeshVpnAdapter(Adapter->Description, Adapter->FriendlyName);
-            if (!IsHardware && !IsMeshVpn)
+            const auto Kind = detail::ClassifyAdapter(IsHardware && PhysicalIfType,
+                Adapter->Description, Adapter->FriendlyName);
+            const bool IsMeshVpn = Kind == detail::AdapterKind::Mesh;
+            if (Kind == detail::AdapterKind::Excluded)
                 continue;
+            static constexpr std::wstring_view TailNames[]{L"tailscale"};
+            const bool IsTailscale = IsMeshVpn && !IsHardware &&
+                (ContainsAnyLowerToken(Adapter->Description, TailNames) ||
+                    ContainsAnyLowerToken(Adapter->FriendlyName, TailNames));
             const auto InboundFirewallBlocked = std::ranges::any_of(NetFlags.BlockedInbound,
                 [&](const GUID& Id) { return IsEqualGUID(Id, Record.InterfaceGuid); });
             const auto IsPrivateOrDomain = std::ranges::any_of(NetFlags.PrivateOrDomain,
@@ -234,15 +235,13 @@ namespace lr::windows
                     continue;
                 const auto* Ipv4 = reinterpret_cast<const sockaddr_in*>(Address->Address.lpSockaddr);
                 IPv4 Ip{ntohl(Ipv4->sin_addr.S_un.S_addr)};
-                const bool IsCgnat = (Ip.Value >> 22) == 0x191;
-                if (Address->OnLinkPrefixLength == 32 && !IsMeshVpn && !IsCgnat)
+                if (Address->OnLinkPrefixLength == 32 && !IsMeshVpn)
                     continue;
                 if (Ip.IsLocalRange())
                 {
-                    const unsigned EffectivePrefix =
-                        (IsCgnat && Address->OnLinkPrefixLength == 32) ? 10u : Address->OnLinkPrefixLength;
-                    Ranked.push_back({{Ip, EffectivePrefix, Adapter->IfIndex,
-                        Utf8(Adapter->FriendlyName ? Adapter->FriendlyName : L"LAN"), InboundFirewallBlocked},
+                    Ranked.push_back({{Ip, Address->OnLinkPrefixLength, Adapter->IfIndex,
+                        Utf8(Adapter->FriendlyName ? Adapter->FriendlyName : L"LAN"),
+                        InboundFirewallBlocked, IsMeshVpn, IsTailscale && (Ip.Value >> 22) == 0x191},
                         Rank});
                 }
             }
@@ -256,21 +255,53 @@ namespace lr::windows
         return Result;
     }
 
+    namespace
+    {
+        struct LinkRoute
+        {
+            unsigned Index;
+            IPv4 Source;
+        };
+
+        [[nodiscard]] auto BestLinkRoute(IPv4 Peer) noexcept
+            -> std::optional<LinkRoute>
+        {
+            SOCKADDR_INET Target{};
+            Target.Ipv4.sin_family = AF_INET;
+            Target.Ipv4.sin_addr.S_un.S_addr = htonl(Peer.Value);
+            MIB_IPFORWARD_ROW2 Route{};
+            SOCKADDR_INET Source{};
+            if (GetBestRoute2(nullptr, 0, nullptr, &Target, 0, &Route, &Source) != NO_ERROR ||
+                Route.NextHop.si_family != AF_INET || Route.NextHop.Ipv4.sin_addr.S_un.S_addr != 0 ||
+                Source.si_family != AF_INET)
+            {
+                return {};
+            }
+            return LinkRoute{Route.InterfaceIndex, IPv4{ntohl(Source.Ipv4.sin_addr.S_un.S_addr)}};
+        }
+    } // namespace
+
+    auto RouteMatches(const Interface& Network, IPv4 Peer) noexcept
+        -> bool
+    {
+        const auto Route = BestLinkRoute(Peer);
+        return Route && Network.Index == Route->Index && Network.Address == Route->Source &&
+            Network.Allows(Peer);
+    }
+
     std::optional<Interface> RouteTo(IPv4 Peer)
     {
-        SOCKADDR_INET Target{};
-        Target.Ipv4.sin_family = AF_INET;
-        Target.Ipv4.sin_addr.S_un.S_addr = htonl(Peer.Value);
-        MIB_IPFORWARD_ROW2 Route{};
-        SOCKADDR_INET Source{};
-        if (GetBestRoute2(nullptr, 0, nullptr, &Target, 0, &Route, &Source) != NO_ERROR ||
-            Route.NextHop.si_family != AF_INET || Route.NextHop.Ipv4.sin_addr.S_un.S_addr != 0)
+        const auto Route = BestLinkRoute(Peer);
+        if (!Route)
+        {
             return {};
+        }
         for (const auto& Network : LanInterfaces())
         {
-            if (Network.Index == Route.InterfaceIndex &&
-                Network.Address.Value == ntohl(Source.Ipv4.sin_addr.S_un.S_addr) && Network.Allows(Peer))
+            if (Network.Index == Route->Index && Network.Address == Route->Source && Network.Allows(Peer))
+            {
                 return Network;
+            }
         }
         return {};
     }

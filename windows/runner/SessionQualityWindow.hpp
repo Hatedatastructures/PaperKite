@@ -28,6 +28,7 @@ public:
     bool Open();
     void Focus();
     void Publish();
+    void SetDarkTheme(bool Dark);
 
 protected:
     bool OnCreate() override;
@@ -35,6 +36,9 @@ protected:
     LRESULT MessageHandler(HWND Window, UINT Message, WPARAM Wparam, LPARAM Lparam) noexcept override;
 
 private:
+    void UpdateMaterial();
+    Value Palette() const;
+    bool Acrylic_ = false;
     HWND Owner;
     HWND Tool = nullptr;
     bool DarkTheme = false;
@@ -48,6 +52,7 @@ private:
     std::function<void(HWND, bool)> SetLocalPanel;
     std::unique_ptr<flutter::FlutterViewController> Controller;
     std::unique_ptr<flutter::MethodChannel<Value>> Commands;
+    std::unique_ptr<flutter::MethodChannel<Value>> Appearance_;
     std::unique_ptr<flutter::EventChannel<Value>> Events;
     std::unique_ptr<flutter::EventSink<Value>> Sink;
     std::optional<Value> LastSnapshot;

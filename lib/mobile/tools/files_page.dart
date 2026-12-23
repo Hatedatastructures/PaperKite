@@ -167,7 +167,7 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
           context: context,
           builder: (Context) => AlertDialog(
             title: Text('接收来自 ${widget.Peer.Name} 的文件？'),
-            content: Text('$Name\n$Size 字节\n保存至此设备的 LanRemote 收件箱。'),
+            content: Text('$Name\n$Size 字节\n保存至此设备的 PaperKite 收件箱。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(Context, false),

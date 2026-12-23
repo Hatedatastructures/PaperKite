@@ -1,5 +1,6 @@
 #include <platform/windows/Runtime.hpp>
 #include <platform/windows/Credentials.hpp>
+#include <platform/windows/detail/PreviewSnapshot.hpp>
 #include "PortMapping.hpp"
 
 #include <boost/asio.hpp>
@@ -144,8 +145,47 @@ namespace
             throw std::runtime_error("PCP mapping output does not match fixture");
     }
 
+    // 同样的分流配置还要保留同网配对和直连，不能仅凭代理隧道成功判断分流已生效。
+    void VerifySplitLan(const std::filesystem::path& Root, DesktopOptions Options, unsigned Socks)
+    {
+        Options.TestInternet = false;
+        Options.RequireLocalConsent = true;
+        DesktopService Host(Root / "local-host", "Local host", Options);
+        Options.Internet.Proxy = {ProxyType::Socks5, "127.0.0.1", Socks, "path-user", "path-secret"};
+        DesktopService Viewer(Root / "local-viewer", "Local viewer", Options);
+        Host.Listen(Loopback);
+        Until([&] { return Host.Snapshot().LanListening; }, "split proxy lost local reception");
+        Host.StartPairing(15s);
+        Until([&] { return Host.Snapshot().Pairing.has_value(); }, "split proxy lost local pairing");
+        Viewer.Pair(*Host.Snapshot().Pairing);
+        Approve(Host, false, true);
+        Until([&] { return Viewer.Snapshot().Peers.size() == 1; }, "local pairing did not complete");
+        const auto Image = Viewer.QueryDeviceWallpaper(Host.Fingerprint()).get();
+        if (!Image || Image->empty() || Host.Snapshot().Confirmation)
+            throw std::runtime_error("local wallpaper unavailable through split profile");
+        Viewer.ConnectFiles(Host.Fingerprint());
+        Approve(Host, false, true);
+        Until([&] { return Viewer.Snapshot().Session.File.Available; }, "local file channel unavailable");
+        const auto Info = Viewer.Snapshot().Session;
+        if (Info.Proxied || Info.SignalingViaHub || Info.Route != MediaRoute::Lan ||
+            Info.Tool != SessionTool::Files || Info.FilePeer != Host.Fingerprint())
+            throw std::runtime_error("local peer took the proxy path");
+        const auto Source = Root / "local-source.bin";
+        const auto Destination = Root / "local-received.bin";
+        const std::string Value(8192, 'S');
+        std::ofstream(Source, std::ios::binary) << Value;
+        Viewer.OfferFile(Source, Info.Generation);
+        PassFile(Viewer, Host, Destination);
+        if (ReadFile(Destination) != Value)
+            throw std::runtime_error("local file mismatch");
+        Viewer.Disconnect();
+        Until([&] { return Host.Snapshot().Session.Phase == Phase::Disconnected; },
+            "file session did not stop");
+        std::cout << "PASS split proxy kept local pairing and standalone file transfer direct" << std::endl;
+    }
+
     void Verify(const std::filesystem::path& Root, unsigned HubPort, Digest Pin, Digest Invite, unsigned Http,
-        unsigned Socks, unsigned Pcp, bool GuestOnly)
+        unsigned Socks, unsigned Pcp, bool GuestOnly, bool Split)
     {
         if (Pcp)
         {
@@ -157,15 +197,42 @@ namespace
         Options.Pair = FreePort();
         Options.TestInterface = Loopback;
         Options.TestPattern = true;
+        const auto Solid = PreviewSampler::SolidWallpaper(RGB(217, 126, 86));
+        if (!Solid) throw std::runtime_error("test wallpaper could not be encoded");
+        Options.TestWallpaper = [&Solid] { return EncodePreviewFrame(*Solid); };
         Options.TestInternet = true;
         Options.FileTransfer = true;
         Options.Internet.Enabled = Options.Internet.UseHub = true;
         Options.Internet.HubAddress = Loopback.Address;
         Options.Internet.HubPort = HubPort;
         Options.Internet.HubCertificate = Pin;
-        Options.Internet.RouteMode = RouteMode::Proxy;
+        Options.Internet.RouteMode = Split ? RouteMode::SplitProxy : RouteMode::Proxy;
+        std::cout << "Testing " << RouteModeName(Options.Internet.RouteMode) << std::endl;
         Options.Internet.Proxy = {ProxyType::HttpConnect, "127.0.0.1", Http, "path-user", "path-secret"};
+        if (Split)
+        {
+            VerifySplitLan(Root, Options, Socks);
+            Options.Control = FreePort();
+            Options.Pair = FreePort();
+        }
         std::atomic_uint InputCount = 0;
+        // 同一办公画面走 TURN/TLS。由测试代理在主控一侧计量实际双向隧道负载。
+        std::atomic_uint Scene = 0;
+        Options.TestPixels = [&](std::uint64_t Frame, unsigned W, unsigned H, std::span<std::uint32_t> Image)
+        {
+            const auto Mode = Scene.load();
+            std::fill(Image.begin(), Image.end(), 0xfff1f5f9u);
+            for (unsigned Y = 28; Y + 30 < H; Y += 18)
+                for (unsigned X = 20; X + 32 < W; X += 26)
+                    std::fill_n(Image.begin() + Y * W + X, 17, 0xff21304bu);
+            if (Mode == 1 && W > 180 && H > 160 && Frame / 6 % 2)
+                for (unsigned Y = 110; Y < 134; ++Y)
+                    std::fill_n(Image.begin() + Y * W + 140, 3, 0xff010203u);
+            if (Mode == 2)
+                for (unsigned Y = 0; Y < H; ++Y)
+                    std::fill_n(Image.begin() + Y * W, W,
+                        0xff000000u | ((static_cast<unsigned>(Frame * 5 + Y) & 255u) * 65793u));
+        };
         Options.TestInput = [&](Input Input)
         {
             if (Input.Kind == InputKind::Move)
@@ -173,10 +240,9 @@ namespace
         };
         Clipboard HostClipboard, ViewerClipboard;
         HostClipboard.Attach(Options);
-        Options.ManagedReceiver = true;
+        // 文件与剪贴板用可交互接收端，明确要求首次本地批准。
         Options.RequireLocalConsent = true;
         DesktopService Host(Root / "host", "Host test", Options);
-        Options.ManagedReceiver = false;
         Options.RequireLocalConsent = false;
         Options.TestInput = {};
         Options.Internet.Proxy = {ProxyType::Socks5, "127.0.0.1", Socks, "path-user", "path-secret"};
@@ -184,6 +250,8 @@ namespace
         auto Viewer = std::make_unique<DesktopService>(Root / "viewer", "Viewer test", Options);
         Host.Listen(Loopback);
         Until([&] { return Host.Snapshot().Accepting; }, "host failed to receive");
+        if (Host.Snapshot().LanListening != Split)
+            throw std::runtime_error("LAN listener did not match the proxy policy");
 
         const auto Connect = [&](std::optional<Digest> Key = {})
         { Viewer->ConnectWorkspace(Host.Fingerprint(), Balanced, nullptr, Clock::now(), {}, Key); };
@@ -196,13 +264,24 @@ namespace
             }
             catch (...)
             {
-                std::cerr << "host status " << Host.Snapshot().Status << " | viewer status "
-                          << Viewer->Snapshot().Status << '\n';
+                for (const auto& State : {Host.Snapshot(), Viewer->Snapshot()})
+                {
+                    std::cerr << "endpoint phase=" << static_cast<int>(State.Session.Phase)
+                              << " pending=" << State.Confirmation.has_value()
+                              << " frames=" << State.Session.Video.Frames
+                              << " status=" << State.Status << '\n';
+                }
                 throw;
             }
             const auto Info = Viewer->Snapshot().Session;
-            if (!Info.Proxied || !Info.SignalingViaHub || Info.Route != MediaRoute::TurnTls)
-                throw std::runtime_error("forced proxy chose a path outside TURN TLS");
+            if (Info.Route != MediaRoute::Lan && (!Info.Traffic.OtherBytes || Info.Traffic.Lan))
+                throw std::runtime_error("relay media does not appear in the non-LAN traffic bucket");
+            for (const auto& End : {Info, Host.Snapshot().Session})
+            {
+                if (!End.Proxied || !End.SignalingViaHub || End.Route != MediaRoute::TurnTls ||
+                    End.FastInputActive || End.TurnUdpPort != 0)
+                    throw std::runtime_error("proxied session chose a path outside TURN TLS");
+            }
             const auto Before = InputCount.load();
             Viewer->SendInputEvent({InputKind::Move, 1024, 2048}, Info.Generation);
             Until([&] { return InputCount > Before; }, "input did not reach isolated observer");
@@ -241,23 +320,71 @@ namespace
             if (Viewer->Fingerprint() != Controller)
                 throw std::runtime_error("restored device identity changed");
             Connect();
+            Until([&] { return Host.Snapshot().Confirmation.has_value(); },
+                "account request did not wait for local consent");
+            const auto Approval = Host.Snapshot().Confirmation;
+            if (!Approval || Approval->Origin != ConnectionOrigin::Account ||
+                Approval->Peer.Fingerprint != Controller || Host.Snapshot().Session.File.Available)
+                throw std::runtime_error("unexpected pre-consent account state");
+            Host.Confirm(Approval->Id, true);
             Ready();
             if (Host.Snapshot().Confirmation)
-                throw std::runtime_error("same-account connection unexpectedly required local confirmation");
+                throw std::runtime_error("account connection asked twice for local confirmation");
             const auto Generation = Viewer->Snapshot().Session.Generation;
-            Viewer->ChangeQuality(VideoConfig{960, 540, 30, 3000}, Generation);
+            QualityPolicy Metered;
+            const VideoConfig Selected{960, 540, 30, 3000};
+            Viewer->ChangeQuality(Selected, Generation, Metered);
             Until(
                 [&]
                 {
                     const auto State = Viewer->Snapshot();
                     return Streaming(State) && State.Session.Generation > Generation &&
-                        State.Session.Video.Width == 960;
+                        State.Session.Video.Width == 960 && State.Session.DamageSupported &&
+                        State.Session.TargetFps == 30 && State.Session.Requested.Kbps == 3000;
                 },
                 "authenticated media restart did not apply dimensions", 20s);
+            const auto ActiveVideo = Viewer->Snapshot().Session;
+            const auto EpochMs = []
+            { return std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::system_clock::now().time_since_epoch()).count(); };
+            std::ofstream Meter(Root / "samples.txt");
+            Meter.exceptions(std::ios::failbit | std::ios::badbit);
+            for (unsigned Pass : {0u, 1u})
+            {
+                if (Pass)
+                {
+                    Metered.DataSaver = true;
+                    Viewer->ChangeQuality(Selected, ActiveVideo.Generation, Metered);
+                    Until([&] { return Host.Snapshot().Session.Video.DynamicSaver; }, "no dynamic refresh over TURN");
+                }
+                for (unsigned Mode : {0u, 1u, 2u})
+                {
+                    Scene = Mode;
+                    std::this_thread::sleep_for(900ms);
+                    const auto Before = Viewer->Snapshot().Session.Video;
+                    const auto Stamp = EpochMs();
+                    std::this_thread::sleep_for(3s);
+                    Meter << Pass << ' ' << Mode << ' ' << Stamp << ' ' << EpochMs() << '\n';
+                    const auto End = Viewer->Snapshot().Session;
+                    const auto Updates = End.Video.Frames - Before.Frames;
+                    const auto Patches = End.Video.RegionFrames - Before.RegionFrames;
+                    std::cout << "TURN saver=" << Pass << " scene=" << Mode << " updates=" << Updates
+                              << " partial=" << Patches << " repairs=" << End.Video.RegionRepairs << std::endl;
+                    if (End.Phase != Phase::Streaming || End.Generation != ActiveVideo.Generation ||
+                        End.TargetFps != 30 || End.Requested != ActiveVideo.Requested || End.Video.Width != 960 ||
+                        End.Video.Height != 540 || (Mode == 2 && Updates < 72) ||
+                        (Pass && Mode == 1 && Patches < 5))
+                        throw std::runtime_error("TURN quality or region update mismatch");
+                }
+            }
+            Scene = 0;
+            const auto Moves = InputCount.load();
+            Viewer->SendInputEvent({InputKind::Move, 3045, 130}, ActiveVideo.Generation);
+            Until([&] { return InputCount > Moves; }, "input stalled during dynamic refresh");
             if (Host.Snapshot().Confirmation)
                 throw std::runtime_error("media restart requested another authorization");
             std::cout << "PASS certificate-bound account, directory, DPAPI restore, HTTP CONNECT and SOCKS5, "
-                         "TURN TLS, generation restart"
+                         "TURN TLS, generation restart, dynamic data saver retained 960x540 30 fps 3000 kbps"
                       << std::endl;
 
             Until(
@@ -409,8 +536,9 @@ namespace
 int main(int Count, char** Args)
 try
 {
-    if (Count != 2)
-        throw std::runtime_error("usage: lr_workspace_hub_probe fixture-directory");
+    const bool Split = Count == 3 && std::string_view(Args[2]) == "--split";
+    if (Count != 2 && !Split)
+        throw std::runtime_error("usage: lr_workspace_hub_probe fixture-directory [--split]");
     const auto Root = std::filesystem::path(Args[1]);
     std::ifstream Fixture(Root / "parameters");
     unsigned Hub{}, Http{}, Socks{}, Pcp{};
@@ -420,7 +548,7 @@ try
         !Unhex(Invite))
         throw std::runtime_error("invalid integration fixture");
     media::Initialize({});
-    Verify(Root, Hub, *Unhex(Pin), *Unhex(Invite), Http, Socks, Pcp, GuestOnly);
+    Verify(Root, Hub, *Unhex(Pin), *Unhex(Invite), Http, Socks, Pcp, GuestOnly, Split);
     return 0;
 }
 catch (const std::exception& Error)

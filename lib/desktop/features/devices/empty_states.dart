@@ -11,11 +11,34 @@ class FirstRunEmptyState extends StatelessWidget {
     required this.View,
     required this.PageHeight,
     required this.Add,
+    required this.Paste,
+    required this.Receive,
+    required this.OpenNetwork,
   });
 
   final WorkspaceSnapshot View;
   final double PageHeight;
-  final VoidCallback Add;
+  final VoidCallback Add, Paste, Receive, OpenNetwork;
+
+  String get _ReceiveHint {
+    if (!View.ReceiverStateAvailable) return '正在确认本机接收状态';
+    if (!View.CanManageReceiver) return '查看本机接收状态和管理权限';
+    if (View.PairingCode.isNotEmpty) return '添加码已生成，打开后复制或扫码';
+    return View.Accepting ? '已允许远控，生成添加码交给对方' : '在本机开启接收，生成添加码';
+  }
+
+  String get _NetworkHint {
+    final Net = View.Tailnet!;
+    if (View.RelayOnly) return '查看当前连接方式和限制';
+    if (!Net.Enabled) return '两台电脑不在同一网络时，设置异地访问';
+    if (Net.Connected) return '异地访问已开启，请在对方电脑上开启接收';
+    return switch (Net.State) {
+      'missing' => '还需安装 Tailscale，查看下载方式',
+      'signedOut' => '在 Tailscale 登录后即可查找电脑',
+      'checking' || 'starting' => '正在检查异地访问状态…',
+      _ => '异地访问暂不可用，查看解决方法',
+    };
+  }
 
   @override
   Widget build(BuildContext Context) {
@@ -23,8 +46,8 @@ class FirstRunEmptyState extends StatelessWidget {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
     final Start = Dark ? const Color(0xFF152942) : const Color(0xFFECF4FF);
     final End = Dark ? const Color(0xFF11233E) : const Color(0xFFD5E9FF);
-    final Height = (PageHeight - 110).clamp(204.0, 344.0);
-    return WinUiSurface(
+    final Height = (PageHeight - 286).clamp(190.0, 276.0);
+    final Hero = WinUiSurface(
       Radius: 12,
       BorderColor: T.LayerStroke,
       Background: Start,
@@ -32,7 +55,7 @@ class FirstRunEmptyState extends StatelessWidget {
         builder: (Context, Bounds) {
           final Compact =
               Bounds.maxWidth < 540 * MediaQuery.textScalerOf(Context).scale(1);
-          final Inset = Compact ? 20.0 : 36.0;
+          final Inset = Compact ? 18.0 : 30.0;
           return Stack(
             alignment: Alignment.centerLeft,
             children: [
@@ -40,7 +63,7 @@ class FirstRunEmptyState extends StatelessWidget {
                 child: FractionallySizedBox(
                   widthFactor: 0.78,
                   alignment: Alignment.centerRight,
-                  child: DesktopCoverWallpaper(),
+                  child: WelcomeWallpaper(),
                 ),
               ),
               Positioned.fill(
@@ -54,8 +77,8 @@ class FirstRunEmptyState extends StatelessWidget {
                         End.withValues(alpha: 0),
                       ],
                       stops: Compact
-                          ? const [0, 0.40, 0.65, 1]
-                          : const [0, 0.30, 0.5, 0.77],
+                          ? const [0, 0.55, 0.83, 1]
+                          : const [0, 0.38, 0.56, 0.81],
                     ),
                   ),
                 ),
@@ -65,7 +88,7 @@ class FirstRunEmptyState extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.all(Inset),
                   child: SizedBox(
-                    width: Compact ? Bounds.maxWidth * 0.64 : 250,
+                    width: Compact ? Bounds.maxWidth * 0.81 : 274,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -82,15 +105,30 @@ class FirstRunEmptyState extends StatelessWidget {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          '在对方电脑上打开「本机接收」，\n生成添加码后在这里输入。',
+                          View.RelayOnly
+                              ? '请对方在「本机接收」生成中继添加码，\n然后在这里添加设备。'
+                              : '请在另一台电脑上打开「本机接收」。\n同一网络下的电脑会自动出现在这里。',
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.65,
                             color: T.InkSecondary,
                           ),
                         ),
-                        SizedBox(height: Compact ? 18 : 28),
-                        WorkbenchAddDeviceButton(View: View, Add: Add),
+                        SizedBox(height: Compact ? 16 : 22),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            WorkbenchAddDeviceButton(View: View, Add: Add),
+                            Tooltip(
+                              message: '粘贴添加码 (Ctrl+V)',
+                              child: WinUiButton(
+                                Label: '粘贴添加码',
+                                OnPressed: View.CanConnect ? Paste : null,
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -100,6 +138,50 @@ class FirstRunEmptyState extends StatelessWidget {
           );
         },
       ),
+    );
+    if (!View.SupportsHosting && View.Tailnet == null) return Hero;
+    final Arrow = FluentLineIcon(
+      WorkspaceSymbols.ChevronRight,
+      SizeValue: 13,
+      ColorValue: T.InkSecondary,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Hero,
+        const SizedBox(height: 12),
+        WinUiSurface(
+          Child: Column(
+            children: [
+              if (View.SupportsHosting)
+                WinUiSettingsRow(
+                  key: const ValueKey('start-receive'),
+                  Title: '让别人连接这台电脑',
+                  Description: _ReceiveHint,
+                  IconValue: WorkspaceSymbols.Inbox,
+                  Trailing: Arrow,
+                  OnTap: Receive,
+                ),
+              if (View.SupportsHosting && View.Tailnet != null)
+                Divider(
+                  height: 1,
+                  indent: 53,
+                  endIndent: 18,
+                  color: T.DividerStroke,
+                ),
+              if (View.Tailnet != null)
+                WinUiSettingsRow(
+                  key: const ValueKey('start-network'),
+                  Title: '连接异地电脑',
+                  Description: _NetworkHint,
+                  IconValue: WorkspaceSymbols.Globe,
+                  Trailing: Arrow,
+                  OnTap: OpenNetwork,
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

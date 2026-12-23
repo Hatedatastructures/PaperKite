@@ -4,9 +4,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/core/task_center.dart';
-import 'package:lanremote_workspace/mobile/core/transfer_queue.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/core/task_center.dart';
+import 'package:paperkite_workspace/mobile/core/transfer_queue.dart';
 
 class _Store extends MobileStore {
   final Values = <String, String>{};

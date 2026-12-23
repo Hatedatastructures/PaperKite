@@ -42,9 +42,8 @@ class InlineNotice extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: Error
-                ? Color.alphaBlend(T.Danger.withValues(alpha: 0.055), T.CardBg)
-                : T.AccentSubtle,
+            color: T.CardFill(Context),
+            border: Border.all(color: T.CardStroke),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Padding(

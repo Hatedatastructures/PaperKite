@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/workspace_icons.dart';
+import 'icons.dart';
 import 'tokens.dart';
 
 /// 主题选择器以工作区的实际左右分栏展示浅色、深色和跟随系统。
@@ -111,13 +112,10 @@ class _ThemePreview extends CustomPainter {
   void paint(Canvas CanvasValue, Size SizeValue) {
     void Panel(FluentTokens T) {
       final Fill = Paint();
-      CanvasValue.drawRect(
-        Offset.zero & SizeValue,
-        Fill..color = T.LayerCanvas,
-      );
+      CanvasValue.drawRect(Offset.zero & SizeValue, Fill..color = T.MicaBase);
       CanvasValue.drawRect(
         const Rect.fromLTWH(0, 0, 19, 44),
-        Fill..color = T.MicaBase,
+        Fill..color = T.SubtleHover,
       );
       void Line(double X, double Y, double Width, double Height, Color Ink) {
         CanvasValue.drawRRect(
@@ -133,8 +131,8 @@ class _ThemePreview extends CustomPainter {
       Line(4, 15, 9, 2, T.InkTertiary.withValues(alpha: 0.48));
       Line(4, 21, 10, 2, T.InkTertiary.withValues(alpha: 0.48));
       Line(25, 8, 17, 3, T.InkSecondary);
-      Line(25, 15, 40, 9, T.DividerStroke);
-      Line(25, 28, 40, 9, T.DividerStroke);
+      Line(25, 15, 40, 9, T.CardBg);
+      Line(25, 28, 40, 9, T.CardBg);
     }
 
     if (Mode != ThemeMode.dark) Panel(FluentTokens.Light);
@@ -181,7 +179,7 @@ class WinUiSettingsRow extends StatelessWidget {
       children: [
         SizedBox(
           width: 22,
-          child: Icon(IconValue, size: 17, color: T.InkSecondary),
+          child: Center(child: FluentLineIcon(IconValue, SizeValue: 19)),
         ),
         const SizedBox(width: 13),
         Expanded(
@@ -401,10 +399,11 @@ class WinUiSettingsCard extends StatelessWidget {
       child: RowContent,
     );
 
+    final Fill = T.CardFill(Context);
     return Padding(
       padding: EdgeInsets.only(bottom: BottomSpacing),
       child: OnTap == null
-          ? BuildStaticSurface(T.CardBg)
+          ? BuildStaticSurface(Fill)
           : Semantics(
               button: true,
               label: Title,
@@ -414,9 +413,7 @@ class WinUiSettingsCard extends StatelessWidget {
                 semanticLabel: Title,
                 onPressed: OnTap,
                 builder: (Context, States) => BuildInteractiveSurface(
-                  States.isHovered || States.isPressed
-                      ? T.CardSecondary
-                      : T.CardBg,
+                  States.isHovered || States.isPressed ? T.CardSecondary : Fill,
                 ),
               ),
             ),

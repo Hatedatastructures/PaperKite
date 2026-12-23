@@ -36,7 +36,7 @@ function Write-Zip([string]$Suffix) {
         [ordered]@{ path=$_.FullName.Substring($script:Payload.Length+1).Replace('\','/'); sha256=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() }
     })
     ConvertTo-Json -InputObject $Inventory | Set-Content -LiteralPath "$script:Payload\sha256.json" -Encoding utf8
-    $File="LanRemote-Server-$Version-$Suffix.zip"
+    $File="PaperKite-Server-$Version-$Suffix.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($script:Payload,"$Temp\$File",[IO.Compression.CompressionLevel]::Optimal,$true)
     $Hash=(Get-FileHash -LiteralPath "$Temp\$File").Hash.ToLowerInvariant()
     "$Hash  $File" | Set-Content -LiteralPath "$Temp\$File.sha256" -Encoding ascii
@@ -45,7 +45,7 @@ function Write-Zip([string]$Suffix) {
 function Test-WindowsCandidate([string]$File) {
     $Extracted=Join-Path $Temp 'verify-windows'
     [IO.Compression.ZipFile]::ExtractToDirectory("$Temp\$File",$Extracted)
-    $Hub=Join-Path $Extracted 'LanRemote-Server-Windows\bin\lanremote-hub.exe'
+    $Hub=Join-Path $Extracted 'PaperKite-Server-Windows\bin\lanremote-hub.exe'
     $Openssl=(Get-Item -LiteralPath "$env:OPENSSL_ROOT_DIR\bin\openssl.exe").FullName
     Write-Host "Verifying eight-digit pairing codes in $File"
     & $Python -E -B "$Repo\cpp\tests\servers\hub\TestPairCodes.py" $Hub $Openssl
@@ -54,13 +54,13 @@ function Test-WindowsCandidate([string]$File) {
 try {
     $Candidates=@()
     if ($Platform -in 'Windows','Both') {
-        $script:Payload=(New-Item -ItemType Directory -Path "$Temp\LanRemote-Server-Windows").FullName
+        $script:Payload=(New-Item -ItemType Directory -Path "$Temp\PaperKite-Server-Windows").FullName
         foreach($Name in 'lanremote-hub.exe','lanremote-turn.exe') { Add-File "$WindowsBinaries\$Name" "bin\$Name" }
         foreach($Name in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Add-File "$env:OPENSSL_ROOT_DIR\bin\$Name" "bin\$Name" }
         foreach($Name in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') { Add-File "$VCRedistDirectory\$Name" "bin\$Name" }
-        Get-ChildItem -LiteralPath "$Repo\packaging\servers\Windows" -File | ForEach-Object { Add-File $_.FullName $_.Name }
-        Add-File "$Repo\packaging\servers\deployment.example.json" 'deployment.example.json'
-        Add-File "$Repo\packaging\servers\hub-v2-wire.md" 'hub-v2-wire.md'
+        Get-ChildItem -LiteralPath "$Repo\packaging\Servers\Windows" -File | ForEach-Object { Add-File $_.FullName $_.Name }
+        Add-File "$Repo\packaging\Servers\deployment.example.json" 'deployment.example.json'
+        Add-File "$Repo\packaging\Servers\hub-v2-wire.md" 'hub-v2-wire.md'
         Add-File "$env:OPENSSL_ROOT_DIR\LICENSE.txt" 'licenses\OpenSSL.txt'
         Add-File "$env:LR_BOOST_INCLUDE\LICENSE_1_0.txt" 'licenses\Boost.txt'
         $GoRoot=(& go env GOROOT).Trim(); Add-File "$GoRoot\LICENSE" 'licenses\Go.txt'
@@ -84,10 +84,10 @@ try {
         $Candidates+=$File
     }
     if ($Platform -in 'Linux','Both') {
-        $script:Payload=(New-Item -ItemType Directory -Path "$Temp\LanRemote-Server-Linux").FullName
-        Get-ChildItem -LiteralPath "$Repo\packaging\servers\Linux" -File -Force | ForEach-Object { Add-File $_.FullName $_.Name }
-        Add-File "$Repo\packaging\servers\deployment.example.json" 'deployment.example.json'
-        Add-File "$Repo\packaging\servers\hub-v2-wire.md" 'hub-v2-wire.md'
+        $script:Payload=(New-Item -ItemType Directory -Path "$Temp\PaperKite-Server-Linux").FullName
+        Get-ChildItem -LiteralPath "$Repo\packaging\Servers\Linux" -File -Force | ForEach-Object { Add-File $_.FullName $_.Name }
+        Add-File "$Repo\packaging\Servers\deployment.example.json" 'deployment.example.json'
+        Add-File "$Repo\packaging\Servers\hub-v2-wire.md" 'hub-v2-wire.md'
         foreach ($Directory in 'servers\Hub','cpp\tests\servers\hub') {
             Get-ChildItem -LiteralPath (Join-Path $Repo $Directory) -File | ForEach-Object {
                 Add-File $_.FullName (Join-Path $Directory $_.Name)

@@ -1,14 +1,20 @@
 import 'dart:async';
+import 'dart:convert' show base64Decode;
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart' show SvgAssetLoader, SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/desktop/features/devices/device_detail_pane.dart';
-import 'package:lanremote_workspace/main.dart' as Application;
-import 'package:lanremote_workspace/desktop/widgets/winui3/winui3_controls.dart' show FluentTokens;
-import 'package:lanremote_workspace/desktop/core/workspace.dart';
-import 'package:lanremote_workspace/desktop/widgets/workspace/workspace_widgets.dart';
+import 'package:paperkite_workspace/desktop/features/devices/device_detail_pane.dart';
+import 'package:paperkite_workspace/main.dart' as Application;
+import 'package:paperkite_workspace/desktop/widgets/winui3/winui3_controls.dart'
+    show FluentTokens;
+import 'package:paperkite_workspace/desktop/core/workspace.dart';
+import 'package:paperkite_workspace/desktop/core/connection_history.dart';
+import 'package:paperkite_workspace/desktop/core/device_hardware.dart';
+import 'package:paperkite_workspace/desktop/core/workspace_controller.dart';
+import 'package:paperkite_workspace/desktop/widgets/workspace/workspace_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'workspace_fixture.dart';
@@ -49,6 +55,8 @@ class Host {
   int Reads = 0, Listens = 0, Cancels = 0;
   late MockStreamHandlerEventSink Sink;
   Future<Snapshot> Function()? Read;
+  Future<String?> Function()? Hardware;
+  Future<Uint8List?> Function(String Id)? Wallpaper;
   void Function(MethodCall)? Command;
 
   Future<void> Start(
@@ -65,6 +73,9 @@ class Host {
       }
       Calls.add(Call);
       Command?.call(Call);
+      if (Call.method == 'deviceHardware') return Hardware?.call();
+      if (Call.method == 'deviceWallpaper')
+        return Wallpaper?.call((Call.arguments as Map)['id'] as String);
       return null;
     });
     Messenger.setMockStreamHandler(
@@ -86,7 +97,7 @@ class Host {
     addTearDown(Tester.view.resetDevicePixelRatio);
     if (LaunchArguments == null) {
       await Tester.pumpWidget(
-        Application.LanRemoteApp(ReceiverOnly: ReceiverOnly),
+        Application.PaperKiteApp(ReceiverOnly: ReceiverOnly),
       );
     } else {
       // 先进入当前测试的帧时钟，避免启动动画沿用上个变体的时间。
@@ -138,6 +149,431 @@ Future<void> Fill(WidgetTester Tester, String Label, String Value) async {
 }
 
 void main() {
+  test(
+    'diagnostic report is allow-listed and refuses insecure destinations',
+    () async {
+      final Records = ConnectionHistory({
+        'rows': List.generate(
+          16,
+          (I) => {
+            'started': 1730101111,
+            'device': 'private-host',
+            'path': 'confidential',
+            'otherMs': 9300,
+            'other': 10000000,
+            'network': 8,
+            'stalls': 2,
+            'lost': 3,
+            'events': [
+              {'kind': 1, 'second': 19, 'value': 975, 'source': 'sensitive'},
+            ],
+          },
+        ),
+      });
+      expect(Records.Reports, hasLength(12));
+      expect(Records.Reports.first, {
+        'network': 8,
+        'duration': 9,
+        'stalls': 2,
+        'lost': 3,
+        'dropped': 0,
+        'recoveries': 0,
+        'rtt': 0,
+        'jitter': 0,
+        'issue': 1,
+      });
+      for (final Word in [
+        '1730101111',
+        'sensitive',
+        'private-host',
+        'confidential',
+        '10000000',
+      ]) {
+        expect(Records.Payload, isNot(contains(Word)));
+      }
+      expect(ConnectionHistory.Endpoint('http://example.org'), isNull);
+      expect(
+        ConnectionHistory.Endpoint('https://demo:secret@example.org'),
+        isNull,
+      );
+      expect(
+        ConnectionHistory.Endpoint('https://example.org/?key=secret'),
+        isNull,
+      );
+      expect(
+        ConnectionHistory.Endpoint('https://example.org')?.path,
+        '/v1/diagnostics',
+      );
+      await expectLater(
+        Records.Upload('http://127.0.0.1:1', Allowed: () => false),
+        throwsFormatException,
+      );
+    },
+  );
+
+  testWidgets(
+    'tray pages, file permission and private reporting use independent switches',
+    (Tester) async {
+      final Data = Live({
+        'fileReceiving': true,
+        'reportAllowed': false,
+        'supportsConnectionHistory': true,
+      });
+      final State = Host(Data);
+      await State.Start(Tester);
+      await State.Push(Tester, {
+        ...Data,
+        'openPanel': 'settings',
+        'openPanelRevision': 1,
+      });
+      final Files = find.byKey(const ValueKey('desktop-file-receiving'));
+      expect(Tester.widget<fluent.ToggleSwitch>(Files).checked, isTrue);
+      await Tap(Tester, Files);
+      expect(State.Args('setFileReceiving'), [
+        {'enabled': false},
+      ]);
+      await Tap(Tester, find.text('本机与诊断'));
+      final Report = find.byKey(const ValueKey('desktop-allow-report'));
+      expect(Tester.widget<fluent.ToggleSwitch>(Report).checked, isFalse);
+      await Tap(Tester, Report);
+      expect(State.Args('setReportAllowed'), [
+        {'enabled': true},
+      ]);
+      expect(State.Args('connections'), isEmpty);
+      await State.Push(Tester, {
+        ...Data,
+        'openPanel': 'receiver',
+        'openPanelRevision': 2,
+      });
+      expect(find.text('允许远控'), findsWidgets);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+  test(
+    'hardware decoding ignores unrelated data and rejects unbounded inputs',
+    () {
+      expect(DeviceHardware.Parse('not json'), isNull);
+      expect(DeviceHardware.Parse('[]'), isNull);
+      expect(DeviceHardware.Parse('{"os":7,"raw":"secret"}'), isNull);
+      expect(DeviceHardware.Parse('{"cpu":"${'a' * 1025}"}'), isNull);
+      expect(
+        DeviceHardware.Parse('{"cpu":"ok","other":"${'a' * 16384}"}'),
+        isNull,
+      );
+      expect(
+        DeviceHardware.Parse(
+          r'{"gpu":"First\nSecond","secret":"hidden","cpu":null}',
+        )!.Rows,
+        {'显卡': 'First Second'},
+      );
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      expect(
+        RemoteDevice({
+          ...Peer,
+          'lastConnected': 9223372036854775807,
+        }).LastConnectionDate,
+        '时间未知',
+      );
+    },
+  );
+
+  testWidgets(
+    'a delayed Windows receiver recovers without replaying commands or switching identity',
+    (Tester) async {
+      final HostValue = Host(Live());
+      HostValue.Read = () async {
+        if (HostValue.Reads < 3)
+          throw PlatformException(code: 'receiverPending');
+        if (HostValue.Reads < 7)
+          throw PlatformException(code: 'receiverUnavailable');
+        return HostValue.StateValue;
+      };
+      await HostValue.Start(Tester);
+      if (HostValue.Reads < 7) await Tester.pump(const Duration(seconds: 3));
+      await Tester.pumpAndSettle();
+      expect(HostValue.Reads, 7);
+      expect(HostValue.Listens, 1);
+      expect(HostValue.Args('usePersonalWorkspace'), isEmpty);
+      expect(HostValue.Args('openInstalledReceiver'), isEmpty);
+      expect(find.text('书房工作站'), findsWidgets);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'corrupt status and missing snapshots leave working retry and never resubmit writes',
+    (Tester) async {
+      final Messenger = Tester.binding.defaultBinaryMessenger;
+      final Model = WorkspaceController(const Workspace());
+      final Hanging = Completer<Object?>();
+      var Reads = 0;
+      var Writes = 0;
+      Messenger.setMockMethodCallHandler(Workspace.Channel, (Call) async {
+        if (Call.method != 'snapshot') {
+          ++Writes;
+          return await Hanging.future;
+        }
+        return switch (++Reads) {
+          1 => null,
+          2 => {
+            ...SnapshotValue(),
+            'interfaces': [5],
+          },
+          3 => {
+            ...SnapshotValue(),
+            'devices': [
+              {'id': 42},
+            ],
+          },
+          _ => SnapshotValue(),
+        };
+      });
+      addTearDown(() {
+        Model.dispose();
+        Messenger.setMockMethodCallHandler(Workspace.Channel, null);
+      });
+      for (var I = 0; I < 3; ++I) {
+        await Model.Refresh();
+        expect(Model.View, isNull);
+        expect(Model.ConnectionIssue, contains('重试'));
+      }
+      await Model.Refresh();
+      expect(Model.ConnectionIssue, isNull);
+      expect(Model.View!.Devices, hasLength(1));
+      final Attempt = Model.Run('approval', 'confirm', {
+        'id': 1,
+        'allow': true,
+      });
+      await Tester.pump(const Duration(seconds: 21));
+      await Attempt;
+      expect(Model.Busy('approval'), isFalse);
+      expect(Model.Issue('approval'), contains('核对当前状态'));
+      Hanging.complete();
+      await Tester.pump();
+      expect(Writes, 1);
+    },
+  );
+
+  testWidgets(
+    'silent event activation recovers and idle workspaces stop polling',
+    (Tester) async {
+      final Messenger = Tester.binding.defaultBinaryMessenger;
+      var Listens = 0;
+      var Reads = 0;
+      final Model = WorkspaceController(const Workspace());
+      Messenger.setMockMethodCallHandler(Workspace.Channel, (Call) async {
+        ++Reads;
+        return Live();
+      });
+      Messenger.setMockStreamHandler(
+        Workspace.Events,
+        MockStreamHandler.inline(
+          onListen: (_, Sink) {
+            if (++Listens > 1) Sink.success(Live({'machine': '已恢复'}));
+          },
+          onCancel: (_) {},
+        ),
+      );
+      addTearDown(() {
+        Model.dispose();
+        Messenger.setMockMethodCallHandler(Workspace.Channel, null);
+        Messenger.setMockStreamHandler(Workspace.Events, null);
+      });
+      await Model.Refresh();
+      await Tester.pump(const Duration(seconds: 5));
+      expect(Model.ConnectionIssue, contains('正在重新连接'));
+      await Tester.pump(const Duration(seconds: 1));
+      await Tester.pump();
+      expect(Model.View?.Machine, '已恢复');
+      await Tester.pump(const Duration(seconds: 12));
+      expect((Reads, Listens), (2, 2));
+    },
+  );
+
+  testWidgets(
+    'Windows hardware is on demand, refresh keeps the last reading and revoke clears it',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Id = 'ab' * 32;
+      Snapshot Device(bool Nearby, bool Trusted) => Live({
+        'devices': [
+          {...Peer, 'nearby': Nearby, 'trusted': Trusted, 'id': Id},
+        ],
+      });
+      final HostValue = Host(Device(true, true));
+      HostValue.Hardware = () async =>
+          '{"ram":"48 GB","gpu":"${'Fixture Board / ' * 20}"}';
+      await HostValue.Start(Tester, SizeValue: const Size(920, 680));
+      expect(HostValue.Args('deviceHardware'), isEmpty);
+      Future<void> Open() async {
+        await Tap(Tester, find.byTooltip('管理 书房工作站'));
+        await Tap(Tester, find.text('设备详情'));
+      }
+
+      await Open();
+      expect(HostValue.Args('deviceHardware'), [
+        {'id': Id},
+      ]);
+      expect(InDialog('48 GB'), findsOneWidget);
+      HostValue.Hardware = () async => 'not available';
+      await Tap(Tester, InDialog('刷新'));
+      expect(find.textContaining('上次读取的信息'), findsOneWidget);
+      expect(InDialog('48 GB'), findsOneWidget);
+      await Tap(Tester, InDialog('关闭'));
+      await HostValue.Push(Tester, Device(false, true));
+      await Open();
+      expect(InDialog('48 GB'), findsOneWidget);
+      expect(HostValue.Args('deviceHardware'), hasLength(2));
+      await HostValue.Push(Tester, Device(true, false));
+      expect(
+        find.byKey(const ValueKey('windows-device-details')),
+        findsNothing,
+      );
+      await HostValue.Push(Tester, Device(false, true));
+      await Open();
+      expect(InDialog('48 GB'), findsNothing);
+      expect(find.textContaining('未在附近发现这台电脑'), findsOneWidget);
+      await Tap(Tester, InDialog('关闭'));
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets('Windows unpaired account devices cannot request hardware', (
+    Tester,
+  ) async {
+    final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+    final State = Host(
+      Live({
+        'devices': [
+          {
+            ...Peer,
+            'trusted': false,
+            'nearby': true,
+            'account': true,
+            'accountOnline': true,
+          },
+        ],
+        'account': {'user': 'fixture'},
+      }),
+    );
+    await State.Start(Tester, SizeValue: const Size(920, 680));
+    await Tap(Tester, find.byTooltip('管理 书房工作站'));
+    await Tap(Tester, find.text('设备详情'));
+    expect(InDialog('上次连接'), findsOneWidget);
+    expect(State.Args('deviceHardware'), isEmpty);
+    expect(InDialog('刷新'), findsNothing);
+    await State.Push(Tester, {
+      ...State.StateValue,
+      'account': {'user': ''},
+    });
+    expect(find.byType(AlertDialog), findsNothing);
+    await State.Stop(Tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+    'Windows pending service logout remains visible and assistance offers valid actions only',
+    (Tester) async {
+      final State = Host(
+        Live({
+          'accepting': true,
+          'receiverManaged': true,
+          'canManageReceiver': true,
+          'accountSyncPending': true,
+          'account': {'user': ''},
+          'assistance': {},
+          'hub': {...SnapshotValue()['hub'] as Snapshot, 'enabled': true},
+          'network': {'routeMode': 'relay'},
+        }),
+      );
+      await State.Start(Tester, SizeValue: const Size(920, 680));
+      expect(find.textContaining('旧账号可能仍可用'), findsOneWidget);
+      await Tap(Tester, find.text('查看本机接收'));
+      expect(find.text('允许远控'), findsOneWidget);
+      await Tap(Tester, find.byKey(const ValueKey(3)));
+      expect(find.text('开启协助'), findsNothing);
+      expect(find.textContaining('配对会保留'), findsOneWidget);
+      await Tap(Tester, find.text('协助别人'));
+      expect(find.text('请求协助连接'), findsOneWidget);
+      expect(State.Args('assistanceStart'), isEmpty);
+      expect(State.Args('makeCode'), isEmpty);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows closing a hardware query discards a late reply even in a small window',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Reply = Completer<String>();
+      final HostValue = Host(
+        Live({
+          'devices': [
+            {...Peer, 'nearby': true},
+          ],
+        }),
+      );
+      HostValue.Hardware = () => Reply.future;
+      await HostValue.Start(Tester, SizeValue: const Size(920, 680));
+      await Tap(Tester, find.byTooltip('管理 书房工作站'));
+      await Tap(Tester, find.text('设备详情'));
+      expect(InDialog('读取中…'), findsOneWidget);
+      Tester.view.physicalSize = const Size(500, 410);
+      Tester.binding.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(
+        Tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      await Tester.pumpAndSettle();
+      expect(Tester.takeException(), isNull);
+      expect(InDialog('读取中…'), findsOneWidget, reason: '切换工作区尺寸后详情应保持打开');
+      final Close = find.byKey(const ValueKey('device-details-close'));
+      expect(Close.hitTestable(), findsOneWidget);
+      await Tap(Tester, Close);
+      expect(HostValue.Args('cancelDeviceHardware'), [
+        {'id': Peer['id']},
+      ]);
+      Reply.complete('{"gpu":"Late result"}');
+      await Tester.pumpAndSettle();
+      expect(find.text('Late result'), findsNothing);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows reopens a locked network preference without saving temporary defaults',
+    (Tester) async {
+      final HostValue = Host(
+        Live({
+          'networkUnavailable': true,
+          'networkReadOnly': true,
+          'preferencesLocked': true,
+          'network': {'routeMode': 'lan'},
+        }),
+      );
+      HostValue.Command = (Call) {
+        if (Call.method == 'reloadPreferences')
+          HostValue.StateValue = Live({
+            'network': {'routeMode': 'relay'},
+          });
+      };
+      await HostValue.Start(Tester, SizeValue: const Size(920, 680));
+      await Tap(Tester, find.text('检查网络设置'));
+      expect(find.text('网络与服务'), findsOneWidget);
+      expect(find.text('网络偏好'), findsNothing);
+      await Tap(Tester, find.text('重新读取').hitTestable());
+      expect(HostValue.Args('reloadPreferences'), hasLength(1));
+      expect(HostValue.Args('network'), isEmpty);
+      expect(HostValue.Args('accept'), isEmpty);
+      expect(find.text('网络偏好'), findsOneWidget);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   test('brightness and accent select independent immutable palettes', () {
     for (var I = 0; I < 256; ++I) {
       final Accent = Color.fromARGB(255, I, 255 - I, (I * 37) % 256);
@@ -157,11 +593,13 @@ void main() {
       expect(Night.Ink, FluentTokens.Dark.Ink);
       expect(Day.Accent, isNot(Night.Accent));
       for (final T in [Day, Night]) {
+        expect(T.OnAccent, T.Night ? Colors.black : Colors.white);
+        final Luma = T.Accent.computeLuminance() + 0.05;
+        final Background =
+            (T.Night ? T.CardBg : T.MicaBase).computeLuminance() + 0.05;
         expect(
-          T.OnAccent,
-          T.Accent.computeLuminance() > 0.19
-              ? const Color(0xFF061325)
-              : const Color(0xFFFFFFFF),
+          T.Night ? Luma / Background : Background / Luma,
+          greaterThanOrEqualTo(4.5),
         );
       }
     }
@@ -887,6 +1325,31 @@ void main() {
   );
 
   testWidgets(
+    'Windows saves the displayed route only when recovery needs confirmation',
+    (Tester) async {
+      for (final Damaged in [false, true]) {
+        final HostValue = Host(
+          Live({
+            'accepting': false,
+            'networkUnavailable': Damaged,
+            'network': {'routeMode': 'lan'},
+          }),
+        );
+        await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+        await Tap(Tester, find.byKey(const ValueKey(2)));
+        await Tap(Tester, find.text('网络与服务'));
+        await Tap(Tester, find.text('网络偏好'));
+        await Tap(Tester, find.text('保存网络偏好'));
+        expect(HostValue.Args('network'), [
+          if (Damaged) {'routeMode': 'lan'},
+        ]);
+        await HostValue.Stop(Tester);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
     'Windows fixed workspace adapts to a small work area and enlarged text',
     (Tester) async {
       final Ready = Live({
@@ -904,6 +1367,8 @@ void main() {
         Tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
       );
       for (final (Width, Height, Scale) in [
+        (1104.0, 816.0, 1.0),
+        (920.0, 680.0, 1.0),
         (848.0, 584.0, 1.0),
         (720.0, 445.0, 1.0),
         (500.0, 410.0, 1.5),
@@ -1772,7 +2237,7 @@ void main() {
         }),
       );
       await HostValue.Start(Tester, SizeValue: const Size(848, 584));
-      expect(find.text('在线'), findsNothing);
+      expect(find.text('在线'), findsOneWidget);
       expect(find.bySemanticsLabel('刷新设备'), findsNothing);
       expect(find.text('添加设备'), findsNothing);
       await Tap(Tester, find.bySemanticsLabel('账号'));
@@ -2087,6 +2552,12 @@ void main() {
         await Tester.pumpAndSettle();
         final Box = Tester.getRect(Cover);
         final Hint = Tester.getRect(Label);
+        expect(
+          Tester.widget<Text>(
+            find.descendant(of: Label, matching: find.byType(Text)),
+          ).style?.shadows,
+          isNull,
+        );
         expect(Hint.center.dx, closeTo(Box.center.dx, 0.5));
         expect(Box.bottom - Hint.bottom, closeTo(20, 0.5));
         expect(find.text('连接手机'), findsOneWidget);
@@ -2117,6 +2588,493 @@ void main() {
   );
 
   testWidgets(
+    'Windows Clash preset edits only the draft, forgets previous credentials and validates the port',
+    (Tester) async {
+      final State = Host(
+        Live({
+          'hub': {'enabled': true, 'online': true},
+          'network': {
+            'routeMode': 'auto',
+            'proxyKind': 'socks5',
+            'proxyHost': 'proxy.invalid',
+            'proxyPort': 1080,
+            'proxyUser': 'old',
+            'proxyHasPassword': true,
+            'portMapping': 'auto',
+            'mappedAddress': '',
+          },
+        }),
+      );
+      await State.Start(Tester, SizeValue: const Size(920, 680));
+      await Tap(Tester, find.byKey(const ValueKey('desktop-network')));
+      await Tap(Tester, find.text('网络偏好'));
+      await Tap(Tester, find.text('填入本机 Clash / Mihomo'));
+      expect(find.text('同网直连 · 跨网代理'), findsOneWidget);
+      expect(find.text('127.0.0.1'), findsOneWidget);
+      expect(find.text('7890'), findsOneWidget);
+      expect(find.text('old'), findsNothing);
+      expect(State.Args('network'), isEmpty);
+      await Tap(Tester, find.text('取消'));
+      expect(State.Args('network'), isEmpty);
+      await Tap(Tester, find.text('网络偏好'));
+      expect(find.text('proxy.invalid'), findsOneWidget);
+      await Tap(Tester, find.text('填入本机 Clash / Mihomo'));
+      await Fill(Tester, '代理端口', '65536');
+      await Tap(Tester, find.text('保存网络偏好'));
+      expect(find.textContaining('代理端口应为'), findsOneWidget);
+      expect(State.Args('network'), isEmpty);
+      await Fill(Tester, '代理端口', '7899');
+      await Tap(Tester, find.text('保存网络偏好'));
+      expect(State.Args('network'), [
+        {
+          'routeMode': 'splitProxy',
+          'proxyKind': 'http',
+          'proxyHost': '127.0.0.1',
+          'proxyPort': 7899,
+          'proxyUser': '',
+          'proxyPassword': '',
+        },
+      ]);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows independent file request stays on the paired device and never starts the desktop',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Initial = Live({'supportsFileSessions': true});
+      final State = Host(Initial);
+      await State.Start(Tester, SizeValue: const Size(848, 584));
+      final Files = find.byKey(const ValueKey('desktop-files'));
+      expect(find.text('离线'), findsOneWidget);
+      expect(find.text('文件传输').hitTestable(), findsOneWidget);
+      expect(
+        Tester.getTopLeft(Files).dy,
+        greaterThan(
+          Tester.getBottomLeft(
+            find.byKey(const ValueKey('device-cover-action')),
+          ).dy,
+        ),
+      );
+      await Tap(Tester, Files);
+      expect(State.Args('openFiles'), [
+        {'id': Peer['id']},
+      ]);
+      expect(State.Args('connect'), isEmpty);
+      await State.Push(Tester, {
+        ...Initial,
+        ...Session,
+        'filesOnly': true,
+        'viewerLink': {'id': Peer['id'], 'route': '局域网直连'},
+      });
+      expect(find.text('文件会话已连接'), findsOneWidget);
+      expect(find.text('正在远控'), findsNothing);
+      expect(find.text('在线'), findsOneWidget);
+      expect(find.text('标准输入'), findsNothing);
+      expect(find.text('媒体连接已建立'), findsNothing);
+      await Tap(Tester, Files);
+      expect(InDialog('会话文件传输'), findsOneWidget);
+      expect(State.Args('sendFile'), isEmpty);
+      await Tap(Tester, InDialog('关闭'));
+      await State.Push(Tester, {...Initial, ...Session, 'fileEnabled': false});
+      expect(find.text('当前会话未开放文件传输'), findsOneWidget);
+      await State.Push(Tester, {
+        ...Initial,
+        'devices': [
+          {...Peer, 'trusted': false, 'nearby': true},
+        ],
+      });
+      expect(Files, findsNothing);
+      expect(State.Args('connect'), isEmpty);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows shows connection options before connecting and live measurements only for the selected id',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final SnapshotData = Live({
+        'network': {'routeMode': 'auto'},
+        'devices': [
+          {...Peer, 'nearby': true, 'hub': true, 'lastConnected': 1797479100},
+          {...Peer, 'id': 'different-id', 'address': '192.0.2.14'},
+        ],
+        'quality': {'mode': 'performance'},
+      });
+      final State = Host(SnapshotData);
+      await State.Start(Tester, SizeValue: const Size(920, 680));
+      expect(find.text('局域网优先'), findsOneWidget);
+      expect(find.text('192.0.2.11'), findsOneWidget);
+      expect(find.textContaining('上次连接  2026/'), findsOneWidget);
+      expect(find.textContaining('往返'), findsNothing);
+      expect(State.Args('deviceHardware'), isEmpty);
+      expect(find.text('下次连接画质'), findsNothing);
+      expect(find.text('兼容模式'), findsNothing);
+      expect(find.text('高性能'), findsNothing);
+      expect(find.text('在线'), findsOneWidget);
+      expect(State.Args('quality'), isEmpty);
+      await Tap(Tester, find.byKey(const ValueKey('desktop-about')));
+      expect(
+        find.byKey(const ValueKey('device-details-close')),
+        findsOneWidget,
+      );
+      await Tap(Tester, find.byKey(const ValueKey('device-details-close')));
+      await Tap(Tester, find.byKey(const ValueKey('desktop-network')));
+      expect(find.text('网络偏好'), findsOneWidget);
+      await Tap(Tester, find.byKey(const ValueKey(0)));
+      expect(State.Args('connect'), isEmpty);
+      const Link = {
+        'id': 'trusted-peer',
+        'route': '局域网直连',
+        'mediaRttMs': 1.26,
+        'fastInput': true,
+        'inputRttMs': 0.45,
+        'width': 2560,
+        'height': 1440,
+        'fps': 120,
+      };
+      final LiveSession = {
+        ...SnapshotData,
+        ...Session,
+        'session': '正在远控 · 名称被修改',
+        'viewerLink': Link,
+      };
+      await State.Push(Tester, LiveSession);
+      expect(find.text('局域网直连'), findsOneWidget);
+      expect(find.text('媒体往返 1.26 ms'), findsOneWidget);
+      expect(find.text('输入往返 0.45 ms'), findsOneWidget);
+      expect(find.text('2560 × 1440 · 120 FPS'), findsOneWidget);
+      expect(find.text('下次连接画质'), findsNothing);
+      await State.Push(Tester, {
+        ...LiveSession,
+        'viewerLink': {...Link, 'fastInput': false, 'mediaRttMs': -1},
+      });
+      expect(find.text('标准输入'), findsOneWidget);
+      expect(find.textContaining('往返'), findsNothing);
+      await State.Push(Tester, {
+        ...LiveSession,
+        'viewerLink': {...Link, 'id': 'different-id'},
+      });
+      expect(find.textContaining('往返'), findsNothing);
+      await State.Push(Tester, {...LiveSession, 'phase': 'reconnecting'});
+      expect(find.text('局域网直连'), findsNothing);
+      expect(find.textContaining('往返'), findsNothing);
+      final WithoutTarget = WorkspaceSnapshot({
+        ...LiveSession,
+        'devices': [Peer],
+        'session': '正在远控 · ${Peer['name']}',
+        'viewerLink': null,
+      });
+      expect(
+        WithoutTarget.Viewing(WithoutTarget.DesktopDevices.single),
+        isFalse,
+      );
+      await State.Push(Tester, {
+        ...SnapshotData,
+        'network': {'routeMode': 'relay'},
+      });
+      expect(find.text('仅中继'), findsOneWidget);
+      expect(find.text('局域网优先'), findsNothing);
+      await State.Push(
+        Tester,
+        Live({
+          'devices': [
+            {...Peer, 'hub': true},
+          ],
+        }),
+      );
+      expect(find.textContaining('192.0.2.11'), findsNothing);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  // 通道替身只传两份不同的内存图片，原生测试另行检查 JPEG 类型、尺寸和重编码。
+  final PictureA = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  );
+  final PictureB = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+  );
+  final PeerA = {
+    ...(SnapshotValue()['devices'] as List<Snapshot>).single,
+    'nearby': true,
+  };
+  final PeerB = {...PeerA, 'id': 'other-peer', 'address': '192.0.2.12'};
+  Snapshot WithWallpapers(List<Snapshot> Devices) =>
+      Live({'supportsDeviceWallpaper': true, 'devices': Devices});
+  Finder Picture(String Id) => find.byKey(ValueKey('remote-wallpaper-$Id'));
+  Uint8List Shown(WidgetTester Tester, String Id) =>
+      (Tester.widget<Image>(Picture(Id)).image as MemoryImage).bytes;
+  Future<void> WaitForCover(WidgetTester Tester) async {
+    await Tester.pump(const Duration(milliseconds: 200));
+    await Tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Data saver remembers the default tier, limits refresh and keeps the receive rail unmarked',
+    (Tester) async {
+      final SnapshotData = {
+        ...WithWallpapers([PeerA]),
+        'accepting': true,
+        'quality': {'mode': 'compatibility', 'dataSaver': false},
+      };
+      final State = Host(SnapshotData);
+      State.Wallpaper = (_) async => PictureA;
+      await State.Start(Tester, SizeValue: const Size(920, 680));
+      await WaitForCover(Tester);
+      final Receive = find.byKey(const ValueKey(1));
+      expect(
+        find.descendant(
+          of: Receive,
+          matching: find.byWidgetPredicate(
+            (W) =>
+                W is Container &&
+                W.decoration is BoxDecoration &&
+                (W.decoration as BoxDecoration).shape == BoxShape.circle,
+          ),
+        ),
+        findsNothing,
+      );
+      expect(find.text('在线'), findsOneWidget);
+      await Tap(Tester, find.byKey(const ValueKey(2)));
+      final Switch = find.byKey(const ValueKey('desktop-data-saver'));
+      expect(Tester.widget<fluent.ToggleSwitch>(Switch).checked, isFalse);
+      expect(find.textContaining('优先局部刷新'), findsOneWidget);
+      expect(find.textContaining('2 Mbps'), findsNothing);
+      await Tap(Tester, Switch);
+      expect(State.Args('quality'), [
+        {'dataSaver': true},
+      ]);
+      final Enabled = {
+        ...SnapshotData,
+        'quality': {'mode': 'compatibility', 'dataSaver': true},
+      };
+      await State.Push(Tester, Enabled);
+      expect(Tester.widget<fluent.ToggleSwitch>(Switch).checked, isTrue);
+      await Tap(Tester, find.byKey(const ValueKey('device-row-trusted-peer')));
+      State.Wallpaper = (_) async => Uint8List.fromList([1]);
+      await WaitForCover(Tester);
+      final Queries = State.Args('deviceWallpaper');
+      expect(
+        (Queries.last as Map)['cached'],
+        matches(RegExp(r'^[0-9a-f]{64}$')),
+      );
+      final Count = Queries.length;
+      expect(Shown(Tester, 'trusted-peer'), PictureA);
+      await Tester.pump(const Duration(seconds: 92));
+      expect(State.Args('deviceWallpaper'), hasLength(Count));
+      await Tester.pump(const Duration(seconds: 90));
+      expect(State.Args('deviceWallpaper'), hasLength(Count + 1));
+      State.Wallpaper = (_) async => PictureB;
+      await Tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await Tester.pumpAndSettle();
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'trusted-peer'), PictureB);
+      await Tap(Tester, find.byKey(const ValueKey(2)));
+      await Tap(Tester, Switch);
+      expect(State.Args('quality').last, {'dataSaver': false});
+      expect(State.Args('connect'), isEmpty);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Data saver reports failures and will not interrupt a file transfer or video change',
+    (Tester) async {
+      final Current = Live({
+        ...Session,
+        'quality': {'mode': 'performance', 'dataSaver': false},
+        'sessionQuality': {'mode': 'performance', 'dataSaver': false},
+      });
+      final State = Host(Current);
+      await State.Start(Tester, SizeValue: const Size(920, 680));
+      await Tap(Tester, find.byKey(const ValueKey(2)));
+      final Switch = find.byKey(const ValueKey('desktop-data-saver'));
+      for (final Update in [
+        {...Current, 'file': Transfer('sending')},
+        {...Current, 'videoTransition': '正在切换画面…'},
+      ]) {
+        await State.Push(Tester, Update);
+        expect(Tester.widget<fluent.ToggleSwitch>(Switch).onChanged, isNull);
+      }
+      await State.Push(Tester, Current);
+      await State.Push(Tester, {
+        ...Current,
+        'quality': {'mode': 'performance', 'dataSaver': true},
+        'sessionQuality': {'mode': 'performance', 'dataSaver': true},
+        'damageSupported': false,
+      });
+      expect(find.textContaining('请更新被控端'), findsOneWidget);
+      await State.Push(Tester, Current);
+      State.Command = (Call) {
+        if (Call.method == 'quality') {
+          throw PlatformException(code: 'settings', message: '画质设置保存失败');
+        }
+      };
+      await Tap(Tester, Switch);
+      expect(find.textContaining('画质设置保存失败'), findsOneWidget);
+      expect(Tester.widget<fluent.ToggleSwitch>(Switch).checked, isFalse);
+      expect(State.Args('quality'), [
+        {'dataSaver': true},
+      ]);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows wallpaper refreshes by identity and ignores a late reply for a same-name computer',
+    (Tester) async {
+      final Late = Completer<Uint8List?>();
+      final State = Host(WithWallpapers([PeerA, PeerB]));
+      State.Wallpaper = (Id) async =>
+          Id == 'other-peer' ? PictureB : Late.future;
+      await State.Start(Tester);
+      await WaitForCover(Tester);
+      expect(State.Args('deviceWallpaper'), [
+        {'id': 'trusted-peer'},
+      ]);
+      await Tap(Tester, find.byKey(const ValueKey('device-row-other-peer')));
+      await WaitForCover(Tester);
+      expect(State.Args('cancelDeviceWallpaper'), [
+        {'id': 'trusted-peer'},
+      ]);
+      expect(Shown(Tester, 'other-peer'), PictureB);
+      Late.complete(PictureA);
+      await Tester.pumpAndSettle();
+      expect(Picture('trusted-peer'), findsNothing);
+      expect(Shown(Tester, 'other-peer'), PictureB);
+      State.Wallpaper = (_) async => PictureA;
+      await Tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await Tester.pumpAndSettle();
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'other-peer'), PictureA);
+      expect(State.Args('deviceWallpaper'), hasLength(3));
+      final Same = Shown(Tester, 'other-peer');
+      await Tester.pump(const Duration(seconds: 31));
+      expect(Shown(Tester, 'other-peer'), same(Same));
+      expect(State.Args('deviceWallpaper'), hasLength(4));
+      await Tap(Tester, find.byKey(const ValueKey(1)));
+      await Tester.pump(const Duration(minutes: 2));
+      expect(State.Args('deviceWallpaper'), hasLength(4));
+      for (final Name in ['connect', 'deviceHardware', 'pair', 'accept']) {
+        expect(State.Args(Name), isEmpty);
+      }
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Wallpaper keeps the last image offline, clears on denial, reset or peer removal',
+    (Tester) async {
+      final State = Host(WithWallpapers([PeerA]));
+      State.Wallpaper = (_) async => PictureA;
+      await State.Start(Tester);
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'trusted-peer'), PictureA);
+      State.Wallpaper = (_) async => null;
+      await State.Push(
+        Tester,
+        WithWallpapers([
+          {...PeerA, 'nearby': false},
+        ]),
+      );
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'trusted-peer'), PictureA);
+      State.Wallpaper = (_) async => Uint8List(0);
+      await State.Push(Tester, WithWallpapers([PeerA]));
+      await WaitForCover(Tester);
+      expect(Picture('trusted-peer'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('wallpaper-placeholder')),
+        findsOneWidget,
+      );
+      State.Wallpaper = (_) async => PictureB;
+      await Tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await Tester.pumpAndSettle();
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'trusted-peer'), PictureB);
+      State.Wallpaper = (_) async => null;
+      await State.Push(Tester, {
+        ...WithWallpapers([PeerA]),
+        'account': {'user': 'different'},
+      });
+      expect(Picture('trusted-peer'), findsNothing);
+      await State.Push(
+        Tester,
+        WithWallpapers([
+          {...PeerA, 'trusted': false},
+        ]),
+      );
+      final Count = State.Args('deviceWallpaper').length;
+      await Tester.pump(const Duration(seconds: 120));
+      expect(State.Args('deviceWallpaper'), hasLength(Count));
+      expect(find.byKey(const ValueKey('win-wallpaper-false')), findsNothing);
+      expect(find.byKey(const ValueKey('win-wallpaper-true')), findsNothing);
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Old hosts, phones, network recovery and unauthenticated peers never fetch a wallpaper',
+    (Tester) async {
+      final State = Host(Live());
+      await State.Start(Tester);
+      for (final Snapshot in [
+        WithWallpapers([
+          {...PeerA, 'trusted': false},
+        ]),
+        WithWallpapers([
+          {...PeerA, 'trusted': false, 'trustedLanDirect': true},
+        ]),
+        WithWallpapers([
+          {...PeerA, 'trusted': false, 'tailnet': true, 'account': true},
+        ]),
+        {
+          ...WithWallpapers([PeerA]),
+          'networkUnavailable': true,
+        },
+        WithWallpapers([
+          {...PeerA, 'system': 'Android', 'phoneHost': true},
+        ]),
+        Live(),
+      ]) {
+        await State.Push(Tester, Snapshot);
+        await WaitForCover(Tester);
+      }
+      expect(State.Args('deviceWallpaper'), isEmpty);
+      expect(State.Args('connect'), isEmpty);
+      State.Wallpaper = (_) async => PictureB;
+      await State.Push(
+        Tester,
+        WithWallpapers([
+          {...PeerA, 'trusted': false, 'account': true},
+        ]),
+      );
+      await WaitForCover(Tester);
+      expect(Shown(Tester, 'trusted-peer'), PictureB);
+      await State.Push(
+        Tester,
+        WithWallpapers([
+          {...PeerA, 'trusted': false, 'account': true, 'nearby': false},
+        ]),
+      );
+      expect(Picture('trusted-peer'), findsNothing);
+      expect(State.Args('deviceWallpaper'), hasLength(1));
+      await State.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
     'Windows cover activates across the image and keeps pairing and disabled states',
     (Tester) async {
       final HostValue = Host(Live());
@@ -2130,6 +3088,30 @@ void main() {
       expect(Bounds.height, greaterThan(300));
       final Label = find.byKey(const ValueKey('cover-connect-label'));
       expect(Tester.widget(Label), isA<Row>());
+      expect(find.text('离线'), findsOneWidget);
+      expect(find.text('暂未发现'), findsNothing);
+      final Fade = find.descendant(
+        of: Cover,
+        matching: find.byType(AnimatedOpacity),
+      );
+      expect(Tester.widget<AnimatedOpacity>(Fade).opacity, 0);
+      final Mouse = await Tester.createGesture(kind: PointerDeviceKind.mouse);
+      await Mouse.addPointer(location: Bounds.center);
+      await Tester.pumpAndSettle();
+      expect(Tester.widget<AnimatedOpacity>(Fade).opacity, 1);
+      expect(Tester.widget<Text>(find.text('进入桌面')).style!.color, Colors.white);
+      expect(Tester.widget<Text>(find.text('进入桌面')).style!.shadows, isNull);
+      expect(
+        find.descendant(of: Fade, matching: find.byType(DecoratedBox)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: Fade, matching: find.byType(ColoredBox)),
+        findsNothing,
+      );
+      await Mouse.removePointer();
+      await Tester.pumpAndSettle();
+      expect(Tester.widget<AnimatedOpacity>(Fade).opacity, 0);
       expect(Tester.getCenter(Label).dx, closeTo(Bounds.center.dx, 0.5));
       expect(Bounds.bottom - Tester.getRect(Label).bottom, closeTo(20, 0.5));
       await Tester.tapAt(Bounds.bottomRight - const Offset(24, 24));
@@ -2188,6 +3170,12 @@ void main() {
         FocusTarget,
       ).focusNode!.requestFocus();
       await Tester.pumpAndSettle();
+      expect(
+        Tester.widget<AnimatedOpacity>(
+          find.descendant(of: Cover, matching: find.byType(AnimatedOpacity)),
+        ).opacity,
+        1,
+      );
       await Tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await Tester.pumpAndSettle();
       expect(HostValue.Args('connect'), [
@@ -2387,7 +3375,7 @@ void main() {
       final Disconnect = find.text('断开').hitTestable();
       expect(
         Tester.getCenter(Files).dy,
-        closeTo(Tester.getCenter(Disconnect).dy, 2),
+        greaterThan(Tester.getBottomLeft(Disconnect).dy),
       );
       await Tap(Tester, Files);
       expect(InDialog('会话文件传输'), findsOneWidget);

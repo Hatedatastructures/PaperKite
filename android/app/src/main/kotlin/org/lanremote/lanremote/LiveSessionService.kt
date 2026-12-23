@@ -129,7 +129,7 @@ class LiveSessionService : Service() {
     private fun ReadPayload(Source: Intent): LivePayload = LivePayload(
         Id = Source.getStringExtra(ExtraId) ?: "live",
         Kind = Source.getStringExtra(ExtraKind) ?: "session",
-        Title = Source.getStringExtra(ExtraTitle) ?: "LanRemote",
+        Title = Source.getStringExtra(ExtraTitle) ?: getString(R.string.app_name),
         Body = Source.getStringExtra(ExtraBody) ?: "",
         ShortText = Source.getStringExtra(ExtraShortText) ?: "远控中",
         Progress = Source.getIntExtra(ExtraProgress, -1),

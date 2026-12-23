@@ -2,20 +2,22 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <objbase.h>
-#include <shlobj.h>
-#include <wtsapi32.h>
 
 #include <platform/windows/Credentials.hpp>
-#include <platform/windows/detail/ReceiverInterface.hpp>
+#include <platform/windows/detail/ReceiverPreferences.hpp>
 #include <platform/windows/detail/ReceiverProfile.hpp>
 #include <platform/windows/Discovery.hpp>
 #include <platform/windows/InstalledReceiver.hpp>
 #include <platform/windows/ReceiverPipe.hpp>
+#include <platform/windows/ReceiverFiles.hpp>
 #include <platform/windows/Runtime.hpp>
+#include <platform/windows/TailnetDiscovery.hpp>
+#include <platform/windows/detail/runtime/LanRoute.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -41,71 +43,19 @@ namespace
         return Win::Utf8(Name);
     }
 
-    auto AutoReceiveDirectory() -> std::filesystem::path
-    {
-        std::filesystem::path Base;
-        HANDLE UserToken = nullptr;
-        const DWORD SessionId = WTSGetActiveConsoleSessionId();
-        if (SessionId != 0xFFFFFFFFu && WTSQueryUserToken(SessionId, &UserToken))
-        {
-            PWSTR Known = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, UserToken, &Known)) && Known)
-            {
-                Base = std::filesystem::path(Known) / L"LanRemote";
-                CoTaskMemFree(Known);
-            }
-            CloseHandle(UserToken);
-        }
-        if (Base.empty())
-        {
-            PWSTR PublicDl = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDownloads, 0, nullptr, &PublicDl)) && PublicDl)
-            {
-                Base = std::filesystem::path(PublicDl) / L"LanRemote";
-                CoTaskMemFree(PublicDl);
-            }
-            else
-            {
-                Base = L"C:\\Users\\Public\\Downloads\\LanRemote";
-            }
-        }
-        std::error_code Err;
-        std::filesystem::create_directories(Base, Err);
-        return Base;
-    }
-
-    auto UniqueReceivePath(const std::filesystem::path& Folder, std::string_view Utf8Name) -> std::filesystem::path
-    {
-        const auto FileName = std::filesystem::path(Win::Wide(Utf8Name)).filename();
-        auto Target = Folder / FileName;
-        // 若存在断点续传的未完成临时文件，保持原始目标路径以便无缝续传。
-        const auto Partial = Folder / (std::wstring(L".lanremote-resume-") + FileName.wstring() + L".partial");
-        std::error_code Err;
-        if (std::filesystem::exists(Partial, Err))
-            return Target;
-        if (!std::filesystem::exists(Target, Err))
-            return Target;
-        const auto Stem = FileName.stem().wstring();
-        const auto Ext = FileName.extension().wstring();
-        for (int Index = 1; Index < 1000; ++Index)
-        {
-            auto Candidate = Folder / (Stem + L" (" + std::to_wstring(Index) + L")" + Ext);
-            if (!std::filesystem::exists(Candidate, Err))
-                return Candidate;
-        }
-        return Target;
-    }
-
-    auto Options(const std::filesystem::path& Profile, HANDLE Sas, HWND Clipboard) -> Win::DesktopOptions
+    auto Options(const std::filesystem::path& Profile, const Win::InternetSettings& Network,
+        HANDLE Sas, HWND Clipboard, const std::shared_ptr<Win::ReceiverFiles>& Files) -> Win::DesktopOptions
     {
         Win::DesktopOptions Result;
-        Result.Internet = Win::LoadInternet(Profile / L"internet.bin");
+        Result.Internet = Network;
         Result.ManagedReceiver = true;
-        Result.RequireLocalConsent = false;
-        Result.AutoApproveDirectSessions = true;
+        Result.RequireLocalConsent = true;
+        Result.AutoApproveDirectSessions = false;
         Result.PreferUnifiedNvenc = true;
         Result.ListDisplays = true;
+        // 服务不接触用户路径。收件必须有当前用户界面续租和逐件确认。
         Result.FileTransfer = true;
+        Result.FileRelay = Files;
         Result.AllowVirtualDisplay = true;
         Result.AllowScreenModes = true;
         Result.AllowScreenScaling = true;
@@ -113,8 +63,8 @@ namespace
         Result.DefaultClipboardShare = true;
         Result.AdaptiveFallback = true;
         Result.ClipboardOwner = Clipboard;
-        // 远控默认始终以管理员/系统服务权限支持控制管理员应用与安全桌面（UAC/锁屏），无需额外开关。
-        Result.SecureDesktop = true;
+        Result.SecureDesktop = lr::LoadPermission(Profile / L"unattended.bin") &&
+            lr::LoadPermission(Profile / L"secure-desktop.bin");
         Result.SendSas = [Sas] { SetEvent(Sas); };
         return Result;
     }
@@ -125,29 +75,42 @@ namespace
         Agent(std::filesystem::path Profile, HANDLE Sas, HWND Clipboard)
             : Profile_(std::move(Profile)), Name_(Win::ComputerName()),
               Identity_(lr::IdentityStore(Profile_).LoadOrCreate("LanRemote Device")),
-              Service_(Profile_, Name_, Options(Profile_, Sas, Clipboard)), Advertise_()
+              Preferences_(Profile_, Win::CheckReceiverPreferencePaths),
+              Service_(Profile_, Name_, Options(Profile_, Preferences_.Network(), Sas, Clipboard, Files_)), Advertise_()
         {
-            const auto SavedInterface = lr::String(lr::LoadUserSettings(Profile_ / L"receiver-interface.bin"));
-            ExplicitlyStopped_ = SavedInterface == "stopped";
-            if (!ExplicitlyStopped_)
-            {
-                Preference_ = Win::ReceiverInterfacePreference::Decode(SavedInterface);
-            }
-            // 远控默认始终直连免审批，避免异地无人值守时被确认弹窗阻断。
-            Service_.SetUnattendedAccess(true);
-            // 局域网直连默认开启，除非用户显式关闭。
-            const auto TrustedLanFlag = lr::String(lr::LoadUserSettings(Profile_ / L"trusted-lan-direct.bin"));
-            Service_.SetTrustedLanDirect(TrustedLanFlag != "disabled");
+            Service_.SetUnattendedAccess(lr::LoadPermission(Profile_ / L"unattended.bin"));
+            Service_.SetTrustedLanDirect(lr::LoadPermission(Profile_ / L"trusted-lan-direct.bin"));
         }
 
         auto Refresh(bool NetworkChanged) -> void
         {
             std::scoped_lock Lock(Mutex_);
             const auto State = Service_.Snapshot();
-            if (!ExplicitlyStopped_ && (NetworkChanged || !State.Accepting))
+            const bool CanListen = Preferences_.CanListen();
+            const auto& Settings = Preferences_.Network();
+            const bool EnableTailnet = CanListen && Settings.TailnetEnabled &&
+                Win::runtime::AllowsLan(Settings.RouteMode);
+            const bool RefreshTailnet = EnableTailnet && (NetworkChanged || lr::Clock::now() >= NextTailnet_);
+            std::vector<Win::Interface> Networks;
+            if (CanListen && (RefreshTailnet || NetworkChanged || !State.Accepting))
             {
-                const auto Networks = Win::LanInterfaces();
-                const Win::Interface* Selected = Preference_ ? Preference_->Find(Networks, AdapterId) : nullptr;
+                Networks = Win::LanInterfaces();
+            }
+            if (RefreshTailnet || (!EnableTailnet && TailnetRequested_))
+            {
+                // 受管代理是系统进程，只读取 IP Helper 的活动网卡，永不执行用户侧的 CLI。
+                Service_.SetTailnetInterface(EnableTailnet ? Win::TailnetInterface(Networks) : std::nullopt);
+                TailnetRequested_ = EnableTailnet;
+                NextTailnet_ = EnableTailnet ? lr::Clock::now() + 10s : lr::Clock::time_point{};
+            }
+            if (!CanListen && State.Accepting)
+            {
+                Service_.Listen(std::nullopt);
+            }
+            else if (CanListen && (NetworkChanged || !State.Accepting))
+            {
+                const auto& Preference = Preferences_.Selected();
+                const Win::Interface* Selected = Preference ? Preference->Find(Networks, AdapterId) : nullptr;
                 if (!Selected && !Networks.empty())
                 {
                     Selected = &Networks.front();
@@ -170,7 +133,9 @@ namespace
                     Service_.Listen(std::nullopt);
                 }
             }
-            const auto Network = State.LanListening ? State.Network : std::nullopt;
+            TailnetResponder_.Advertise(EnableTailnet ? State.TailnetNetwork : std::nullopt,
+                Name_, Service_.Fingerprint());
+            const auto Network = CanListen && State.LanListening ? State.Network : std::nullopt;
             const auto Address = Network ? std::optional(Network->Address) : std::nullopt;
             if (Address != Advertised_ || State.Account.LanTag != AdvertisedAccountTag_ ||
                 State.TrustedLanDirectEnabled != AdvertisedTrustedLanDirect_)
@@ -182,7 +147,7 @@ namespace
                 AdvertisedTrustedLanDirect_ = State.TrustedLanDirectEnabled;
             }
 
-            const bool KeepAwake = !ExplicitlyStopped_ && State.Accepting && State.UnattendedAccessEnabled;
+            const bool KeepAwake = CanListen && State.Accepting && State.UnattendedAccessEnabled;
             if (KeepAwake != KeepAwake_)
             {
                 const auto Flags = KeepAwake ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
@@ -190,19 +155,6 @@ namespace
                 {
                     KeepAwake_ = KeepAwake;
                 }
-            }
-
-            // 后台托管接收服务在已授权远控会话中收到拖放/发送的文件时，自动落盘至当前桌面用户的 Downloads\LanRemote（支持断点续传）。
-            if (State.Session.Hosting && State.Session.File.Phase == lr::FilePhase::Incoming &&
-                State.Session.File.Id != AutoApprovedFileId_)
-            {
-                AutoApprovedFileId_ = State.Session.File.Id;
-                const auto Dest = UniqueReceivePath(AutoReceiveDirectory(), State.Session.File.Name);
-                Service_.ApproveFile(Dest, State.Session.Generation, State.Session.File.Id);
-            }
-            else if (!State.Session.Hosting)
-            {
-                AutoApprovedFileId_ = 0;
             }
         }
 
@@ -216,7 +168,12 @@ namespace
 
         auto Dispatch(Win::ReceiverCaller Caller, std::string_view Command) -> std::string
         {
-            std::scoped_lock Lock(Mutex_);
+            if (Command.starts_with("FILE "))
+            {
+                if (Caller == Win::ReceiverCaller::ConsoleUser || !Win::InputDesktopIsDefault()) return "ERR permission";
+                return Files_->Handle(Command.substr(5));
+            }
+            std::unique_lock Lock(Mutex_);
             const auto State = Service_.Snapshot();
             const bool CanManage = Caller != Win::ReceiverCaller::ConsoleUser;
             if (Command == "STATUS")
@@ -240,16 +197,21 @@ namespace
             {
                 return "ERR permission";
             }
-            if (Command == "NETWORK")
+            if (Command == "FILES 0" || Command == "FILES 1")
             {
-                return "OK " + lr::String(Win::EncodeInternet(Win::LoadInternet(Profile_ / L"internet.bin")));
+                Files_->Enable(Command.ends_with('1'));
+                const auto& File = State.Session.File;
+                std::ostringstream Reply;
+                const auto Pending = State.Confirmation && State.Confirmation->Tool == Win::SessionTool::Files
+                    ? State.Confirmation->Id : 0;
+                Reply << "OK " << Pending << ' ' << State.Session.Generation << ' ' << (State.Session.Tool == Win::SessionTool::Files)
+                      << ' ' << File.Available << ' ' << static_cast<unsigned>(File.Phase) << ' ' << File.Id << ' '
+                      << File.Total << ' ' << File.Transferred << ' ' << File.Kbps << ' ' << File.Name;
+                return Reply.str();
             }
-            if (Command.starts_with("NETWORK "))
+            if (Command == "NETWORK" || Command.starts_with("NETWORK ") || Command == "PREFERENCES-RELOAD")
             {
-                const auto Settings = Win::DecodeInternet(lr::ToBytes(Command.substr(8)));
-                Win::SaveInternet(Profile_ / L"internet.bin", Settings);
-                Service_.ConfigureInternet(Settings);
-                return "OK";
+                return ConfigureNetwork(Command);
             }
             if (Command.starts_with("REMEMBER "))
             {
@@ -258,8 +220,9 @@ namespace
                 {
                     return "ERR peer";
                 }
-                Service_.RememberMachinePeer(std::move(Peers.front()));
-                return "OK";
+                auto Change = Service_.RememberMachinePeer(std::move(Peers.front()));
+                Lock.unlock();
+                return Service_.AwaitReceiverChange(std::move(Change)) ? "OK" : "ERR trust-not-saved";
             }
             if (Command == "DISCONNECT")
             {
@@ -271,7 +234,7 @@ namespace
             }
             else if (Command == "PAIR LAN" || Command == "PAIR RELAY")
             {
-                if (!State.Accepting)
+                if (!Preferences_.CanListen() || !State.Accepting)
                 {
                     return "ERR not-listening";
                 }
@@ -292,13 +255,30 @@ namespace
                     return "ERR busy";
                 }
                 const bool Enabled = Command.ends_with('1');
-                lr::SaveUserSettings(Profile_ / L"unattended.bin",
-                    lr::ToBytes(Enabled ? "enabled" : "disabled"));
-                Service_.SetUnattendedAccess(Enabled);
+                if (!Enabled)
+                {
+                    Service_.AllowSecureDesktop(false);
+                    Service_.SetUnattendedAccess(false);
+                    Win::CheckReceiverSettingUpdate(Profile_ / L"unattended.bin");
+                    lr::SaveUserSettings(Profile_ / L"unattended.bin", lr::ToBytes("disabled"));
+                    Win::CheckReceiverSettingUpdate(Profile_ / L"secure-desktop.bin");
+                    lr::SaveUserSettings(Profile_ / L"secure-desktop.bin", lr::ToBytes("disabled"));
+                }
+                else
+                {
+                    Win::CheckReceiverSettingUpdate(Profile_ / L"unattended.bin");
+                    lr::SaveUserSettings(Profile_ / L"unattended.bin", lr::ToBytes("enabled"));
+                    Service_.SetUnattendedAccess(true);
+                }
             }
             else if (Command == "TRUSTED-LAN 0" || Command == "TRUSTED-LAN 1")
             {
                 const bool Enabled = Command.ends_with('1');
+                if (Enabled && Preferences_.NetworkFile().NeedsSetup())
+                {
+                    return "ERR network-setup";
+                }
+                Win::CheckReceiverSettingUpdate(Profile_ / L"trusted-lan-direct.bin");
                 lr::SaveUserSettings(Profile_ / L"trusted-lan-direct.bin",
                     lr::ToBytes(Enabled ? "enabled" : "disabled"));
                 Service_.SetTrustedLanDirect(Enabled);
@@ -310,17 +290,22 @@ namespace
                 {
                     return "ERR permission";
                 }
+                Win::CheckReceiverSettingUpdate(Profile_ / L"secure-desktop.bin");
                 lr::SaveUserSettings(Profile_ / L"secure-desktop.bin",
                     lr::ToBytes(Enabled ? "enabled" : "disabled"));
                 Service_.AllowSecureDesktop(Enabled);
             }
             else if (Command == "ACCOUNT-CLEAR")
             {
-                Service_.SetAccountLanCredentials({}, std::nullopt);
+                Win::CheckReceiverSettingUpdate(Profile_ / L"account-lan.bin");
+                auto Change = Service_.SetAccountLanCredentials({}, std::nullopt);
+                Lock.unlock();
+                return Service_.AwaitReceiverChange(std::move(Change)) ? "OK" : "ERR account-not-saved";
             }
-            else if (Command.starts_with("ACCOUNT-SET "))
+            else if (Command.starts_with("ACCOUNT-SET ") || Command.starts_with("ACCOUNT-LOGIN "))
             {
-                std::istringstream Input{std::string(Command.substr(12))};
+                const bool ExplicitLogin = Command.starts_with("ACCOUNT-LOGIN ");
+                std::istringstream Input{std::string(Command.substr(Command.find(' ') + 1))};
                 std::string User, SecretHex, Extra;
                 if (!(Input >> User >> SecretHex) || Input >> Extra || !lr::ValidAccountName(User))
                 {
@@ -331,12 +316,15 @@ namespace
                 {
                     return "ERR account";
                 }
-                Service_.SetAccountLanCredentials(std::move(User), *Secret);
+                Win::CheckReceiverSettingUpdate(Profile_ / L"account-lan.bin");
+                auto Change = Service_.SetAccountLanCredentials(std::move(User), *Secret, ExplicitLogin);
+                Lock.unlock();
+                return Service_.AwaitReceiverChange(std::move(Change)) ? "OK" : "ERR account-not-saved";
             }
             else if (Command.starts_with("CONFIRM ") || Command.starts_with("DIRECT ") ||
                 Command.starts_with("REVOKE "))
             {
-                return Authorize(Command, State);
+                return Authorize(Command, State, Lock);
             }
             else
             {
@@ -348,6 +336,8 @@ namespace
     private:
         auto Status(const Win::DesktopState& State, bool CanManage) const -> std::string
         {
+            const auto& Network = Preferences_.NetworkFile();
+            const auto& Interface = Preferences_.InterfaceFile();
             std::ostringstream Reply;
             Reply << "OK " << lr::Hex(Service_.Fingerprint()) << ' ' << State.Accepting << ' '
                   << State.LanListening << ' ' << State.HubOnline << ' ' << State.UnattendedAccessEnabled
@@ -359,7 +349,14 @@ namespace
                   << std::max<std::int64_t>(0,
                          std::chrono::ceil<std::chrono::seconds>(State.PairUntil - lr::Clock::now()).count())
                   << ' ' << State.TrustedLanDirectEnabled << ' ' << State.Session.WirelessDisplay
-                  << '\n';
+                  << ' ' << Network.NeedsSetup() << ' ' << Interface.NeedsSetup()
+                  << ' ' << Network.ReadOnly() << ' ' << Interface.ReadOnly()
+                  << ' ' << Network.Retryable() << ' ' << Interface.Retryable();
+            if (CanManage && State.TailnetNetwork)
+            {
+                Reply << " ts=" << State.TailnetNetwork->Address.Str();
+            }
+            Reply << '\n';
             if (CanManage)
             {
                 const auto Code = State.ShortPairingCode.empty()
@@ -382,15 +379,61 @@ namespace
             return Reply.str();
         }
 
+        auto ConfigureNetwork(std::string_view Command)
+            -> std::string
+        {
+            if (Command == "NETWORK")
+            {
+                if (Preferences_.NetworkFile().NeedsSetup())
+                {
+                    return "ERR network-setup";
+                }
+                return "OK " + lr::String(Win::EncodeInternet(Preferences_.Network()));
+            }
+            if (Command == "PREFERENCES-RELOAD")
+            {
+                if (Preferences_.ReloadUnavailable())
+                {
+                    Service_.ConfigureInternet(Preferences_.Network());
+                }
+                return "OK";
+            }
+            if (Command.size() <= 8)
+            {
+                return "ERR command";
+            }
+            const auto Settings = Win::DecodeInternet(lr::ToBytes(Command.substr(8)));
+            try
+            {
+                Preferences_.SaveNetwork(Settings);
+            }
+            catch (const std::exception&)
+            {
+                return "ERR preference-not-saved";
+            }
+            Service_.ConfigureInternet(Settings);
+            NextTailnet_ = {};
+            return "OK";
+        }
+
         auto ConfigureListener(std::string_view Command) -> std::string
         {
             if (Command == "STOP")
             {
-                lr::SaveUserSettings(Profile_ / L"receiver-interface.bin", lr::ToBytes("stopped"));
-                ExplicitlyStopped_ = true;
-                Preference_.reset();
                 Service_.Listen(std::nullopt);
+                try
+                {
+                    Preferences_.SaveInterface(std::nullopt);
+                }
+                catch (const std::exception&)
+                {
+                    return "ERR stop-not-saved";
+                }
                 return "OK";
+            }
+            if (Preferences_.NetworkFile().NeedsSetup())
+            {
+                return "ERR network-setup";
             }
             const auto Address = lr::IPv4::Parse(Command.substr(7));
             const auto Networks = Win::LanInterfaces();
@@ -405,15 +448,20 @@ namespace
             {
                 return "ERR interface";
             }
-            Win::ReceiverInterfacePreference Preference{std::move(Id), Selected->Address};
-            lr::SaveUserSettings(Profile_ / L"receiver-interface.bin", lr::ToBytes(Preference.Encode()));
-            ExplicitlyStopped_ = false;
-            Preference_ = std::move(Preference);
+            try
+            {
+                Preferences_.SaveInterface(Win::ReceiverInterfacePreference{std::move(Id), Selected->Address});
+            }
+            catch (const std::exception&)
+            {
+                return "ERR preference-not-saved";
+            }
             Service_.Listen(*Selected);
             return "OK";
         }
 
-        auto Authorize(std::string_view Command, const Win::DesktopState& State) -> std::string
+        auto Authorize(std::string_view Command, const Win::DesktopState& State, std::unique_lock<std::mutex>& Lock)
+            -> std::string
         {
             std::istringstream Input{std::string(Command)};
             std::string Action, Extra;
@@ -440,6 +488,7 @@ namespace
             {
                 return "ERR peer";
             }
+            std::future<bool> Change;
             if (Action == "DIRECT")
             {
                 unsigned Allow = 0;
@@ -447,32 +496,35 @@ namespace
                 {
                     return "ERR permission";
                 }
-                Service_.SetDirect(*Peer, Allow != 0);
+                Change = Service_.SetDirect(*Peer, Allow != 0);
             }
             else if (!(Input >> Extra))
             {
-                Service_.Revoke(*Peer);
+                Change = Service_.Revoke(*Peer);
             }
             else
             {
                 return "ERR command";
             }
-            return "OK";
+            Lock.unlock();
+            return Service_.AwaitReceiverChange(std::move(Change)) ? "OK" : "ERR trust-not-saved";
         }
 
         const std::filesystem::path Profile_;
         const std::string Name_;
         const lr::Identity Identity_;
+        Win::ReceiverPreferences Preferences_;
+        std::shared_ptr<Win::ReceiverFiles> Files_ = std::make_shared<Win::ReceiverFiles>();
         Win::DesktopService Service_;
         Win::DiscoveryService Advertise_;
+        Win::TailnetResponder TailnetResponder_;
+        lr::Clock::time_point NextTailnet_{};
+        bool TailnetRequested_ = false;
         std::mutex Mutex_;
-        std::optional<Win::ReceiverInterfacePreference> Preference_;
         std::optional<lr::IPv4> Advertised_;
         std::optional<Win::AccountTagDigest> AdvertisedAccountTag_;
         bool AdvertisedTrustedLanDirect_ = false;
-        bool ExplicitlyStopped_ = false;
         bool KeepAwake_ = false;
-        std::uint64_t AutoApprovedFileId_ = 0;
     };
 
     auto Run(const std::filesystem::path& Directory, const std::wstring& Event) -> DWORD

@@ -20,12 +20,8 @@ export 'desktop/features/workspace/workspace_shell.dart' show WorkspaceScreen;
 void main(List<String> Arguments) {
   final Mode = Arguments.contains('--theme=light')
       ? ThemeMode.light
-      : Arguments.contains('--theme=system')
-      ? ThemeMode.system
       : Arguments.contains('--theme=dark')
       ? ThemeMode.dark
-      : Platform.isWindows
-      ? ThemeMode.light
       : ThemeMode.system;
   for (final Argument in Arguments) {
     final Displays = Argument.startsWith('--display-window=');
@@ -48,7 +44,7 @@ void main(List<String> Arguments) {
       ValueListenableBuilder<ThemeMode>(
         valueListenable: MobileThemeMode,
         builder: (_, ActiveMode, _) => MaterialApp(
-          title: 'LanRemote',
+          title: 'PaperKite',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const ColorOsScrollBehavior(),
           theme: BuildColorOsTheme(Brightness.light),
@@ -61,15 +57,15 @@ void main(List<String> Arguments) {
     return;
   }
   runApp(
-    LanRemoteApp(
+    PaperKiteApp(
       ThemeModeValue: Mode,
       ReceiverOnly: Arguments.contains('--installed-receiver'),
     ),
   );
 }
 
-class LanRemoteApp extends StatefulWidget {
-  const LanRemoteApp({
+class PaperKiteApp extends StatefulWidget {
+  const PaperKiteApp({
     super.key,
     this.WorkspaceValue = const Workspace(),
     this.ThemeModeValue = ThemeMode.system,
@@ -80,14 +76,14 @@ class LanRemoteApp extends StatefulWidget {
   final bool ReceiverOnly;
 
   @override
-  State<LanRemoteApp> createState() => _LanRemoteAppState();
+  State<PaperKiteApp> createState() => _PaperKiteAppState();
 }
 
-class _LanRemoteAppState extends State<LanRemoteApp> {
+class _PaperKiteAppState extends State<PaperKiteApp> {
   static const _Channel = MethodChannel('lanremote/appearance');
   late ThemeMode _Mode = widget.ThemeModeValue;
-  Color? _SystemAccent;
-  Color? _CachedThemeAccent;
+  WinUiAccents? _SystemAccent;
+  WinUiAccents? _CachedThemeAccent;
   bool _ThemesBuilt = false;
   late ThemeData _CachedLightTheme;
   late ThemeData _CachedDarkTheme;
@@ -103,19 +99,19 @@ class _LanRemoteAppState extends State<LanRemoteApp> {
     _CachedThemeAccent = _SystemAccent;
     _CachedLightTheme = BuildWorkspaceTheme(
       Brightness.light,
-      SystemAccent: _SystemAccent,
+      SystemAccent: _SystemAccent?.Light,
     );
     _CachedDarkTheme = BuildWorkspaceTheme(
       Brightness.dark,
-      SystemAccent: _SystemAccent,
+      SystemAccent: _SystemAccent?.Dark,
     );
     _CachedLightTokens = FluentTokens.Of(
       Brightness.light,
-      SystemAccent: _SystemAccent,
+      SystemAccent: _SystemAccent?.Light,
     );
     _CachedDarkTokens = FluentTokens.Of(
       Brightness.dark,
-      SystemAccent: _SystemAccent,
+      SystemAccent: _SystemAccent?.Dark,
     );
     _ThemesBuilt = true;
   }
@@ -126,59 +122,12 @@ class _LanRemoteAppState extends State<LanRemoteApp> {
   void initState() {
     super.initState();
     if (_Windows) {
-      _Channel.setMethodCallHandler(_HandleAppearancePush);
       unawaited(_LoadAppearance());
-      unawaited(_LoadAccent());
-      unawaited(_LoadTransparency());
     }
   }
 
-  @override
-  void dispose() {
-    if (_Windows) {
-      _Channel.setMethodCallHandler(null);
-    }
-    super.dispose();
-  }
-
-  Future<void> _HandleAppearancePush(MethodCall Call) async {
-    if (Call.method != 'systemChanged' || !mounted) return;
-    final Args = Call.arguments;
-    if (Args is Map) {
-      final Transparent = Args['transparency'];
-      if (Transparent is bool && WinUiSystemTransparency.value != Transparent) {
-        WinUiSystemTransparency.value = Transparent;
-      }
-      final AccentVal = Args['accent'];
-      if (AccentVal is int) {
-        final NextColor = Color(AccentVal);
-        if (_SystemAccent != NextColor) {
-          setState(() => _SystemAccent = NextColor);
-        }
-      }
-    }
-  }
-
-  Future<void> _LoadTransparency() async {
-    try {
-      final Value = await _Channel.invokeMethod<bool>('transparency');
-      if (mounted && Value != null) {
-        WinUiSystemTransparency.value = Value;
-      }
-    } on Exception {
-      // Fallback to opaque surface when runner doesn't support transparency.
-    }
-  }
-
-  Future<void> _LoadAccent() async {
-    try {
-      final Value = await _Channel.invokeMethod<int>('accent');
-      if (mounted && Value != null) {
-        setState(() => _SystemAccent = Color(Value));
-      }
-    } on Exception {
-      // Fallback to default Windows 11 blue accent.
-    }
+  void _SetAccent(WinUiAccents Next) {
+    if (mounted && _SystemAccent != Next) setState(() => _SystemAccent = Next);
   }
 
   Future<void> _LoadAppearance() async {
@@ -229,7 +178,7 @@ class _LanRemoteAppState extends State<LanRemoteApp> {
     _EnsureThemeCache();
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'LanRemote',
+      title: 'PaperKite',
       localizationsDelegates: const [
         fluent.FluentLocalizations.delegate,
         DefaultMaterialLocalizations.delegate,
@@ -238,7 +187,9 @@ class _LanRemoteAppState extends State<LanRemoteApp> {
       theme: _CachedLightTheme,
       darkTheme: _CachedDarkTheme,
       themeMode: _Mode,
-      themeAnimationDuration: _Windows ? Duration.zero : kThemeAnimationDuration,
+      themeAnimationDuration: _Windows
+          ? Duration.zero
+          : kThemeAnimationDuration,
       builder: (Context, Child) {
         final BrightnessValue = Theme.of(Context).brightness;
         final Dark = BrightnessValue == Brightness.dark;
@@ -251,20 +202,23 @@ class _LanRemoteAppState extends State<LanRemoteApp> {
             }
           });
         }
-        return ValueListenableBuilder<bool>(
-          valueListenable: WinUiSystemTransparency,
-          builder: (Context, Transparent, _) => FluentTokensScope(
-            Tokens: Tokens,
-            TransparentBackdrop: Transparent,
-            child: fluent.FluentTheme(
-              data: BuildFluentTheme(
-                BrightnessValue,
-                SystemAccent: _SystemAccent,
-                TransparentBackdrop: Transparent,
-              ),
-              child: Child!,
-            ),
-          ),
+        return WinUiWindowMaterial(
+          Tokens: Tokens,
+          SystemAccent: Dark ? _SystemAccent?.Dark : _SystemAccent?.Light,
+          OnAccent: _SetAccent,
+          OnReload: (Name) {
+            if (!mounted || _Saving) return;
+            ++_Revision;
+            setState(() {
+              _Issue = null;
+              _Mode = switch (Name) {
+                'dark' => ThemeMode.dark,
+                'light' => ThemeMode.light,
+                _ => ThemeMode.system,
+              };
+            });
+          },
+          Child: Child!,
         );
       },
       home: WorkspaceScreen(

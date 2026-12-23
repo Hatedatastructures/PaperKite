@@ -1,9 +1,9 @@
-﻿<#
+<#
 .SYNOPSIS
-    安装、校验或卸载 LanRemote 所需的 SudoVDA 0.2 虚拟屏幕驱动（IddCx UMDF2）。
+    安装、校验或卸载 PaperKite 所需的 SudoVDA 0.2 虚拟屏幕驱动（IddCx UMDF2）。
 .DESCRIPTION
     需要管理员权限。兼容 Windows 内置 PowerShell 5.1 与 PowerShell 7+，零第三方工具依赖：
-    1. 导入驱动证书（如有）至 LocalMachine\TrustedPublisher 与 LocalMachine\Root；
+    1. 核对指定目录的驱动文件和 Windows 对目录签名的信任状态；
     2. 通过 pnputil 注册驱动包至 DriverStore；
     3. 如尚未创建根枚举设备节点，则通过 Win32 SetupAPI + NewDev 创建
        ROOT\SUDOMAKER\SUDOVDA 设备并绑定驱动，实现即装即用、无需重启。
@@ -30,19 +30,17 @@ function Find-SudoVdaDevice {
 }
 
 function Resolve-DriverDirectory([string]$Explicit) {
-    $Candidates = @()
-    if ($Explicit) { $Candidates += $Explicit }
-    $Candidates += @(
-        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'drivers\SudoVDA'),
-        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'drivers\sudovda'),
-        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'out\driver-review\apollo-0.4.6\drivers\sudovda')
-    )
-    foreach ($Path in $Candidates) {
-        if ($Path -and (Test-Path -LiteralPath (Join-Path $Path 'SudoVDA.inf') -PathType Leaf)) {
-            return (Resolve-Path -LiteralPath $Path).Path
+    $Path = if ($Explicit) { $Explicit } else { Join-Path $PSScriptRoot 'drivers\SudoVDA' }
+    foreach ($Name in 'SudoVDA.inf','SudoVDA.dll','sudovda.cat') {
+        if (!(Test-Path -LiteralPath (Join-Path $Path $Name) -PathType Leaf)) {
+            throw "指定的 SudoVDA 驱动目录缺少 $Name。请用 -DriverDir 指定完整目录。"
         }
     }
-    throw '未找到 SudoVDA 驱动目录（缺少 SudoVDA.inf）。请传入 -DriverDir 参数或确认 drivers\SudoVDA 目录完整。'
+    $Signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $Path 'sudovda.cat')
+    if ($Signature.Status -ne 'Valid') {
+        throw 'Windows 不信任此驱动目录的签名。请获取受信任的签名驱动。'
+    }
+    return (Resolve-Path -LiteralPath $Path).Path
 }
 
 function Ensure-Admin {
@@ -50,16 +48,6 @@ function Ensure-Admin {
     $Principal = New-Object Security.Principal.WindowsPrincipal($Identity)
     if (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw '安装或卸载虚拟屏幕驱动需要管理员权限。请以管理员身份运行此脚本。'
-    }
-}
-
-function Import-CertIfNeeded([string]$CerPath, [string]$StoreLocation) {
-    $Cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CerPath)
-    $Thumb = $Cert.Thumbprint
-    $Existing = Get-ChildItem -Path $StoreLocation -ErrorAction SilentlyContinue |
-        Where-Object { $_.Thumbprint -eq $Thumb }
-    if (-not $Existing) {
-        Import-Certificate -FilePath $CerPath -CertStoreLocation $StoreLocation | Out-Null
     }
 }
 
@@ -107,13 +95,6 @@ if ($ExistingHealthy.Count -gt 0) {
 
 $ResolvedDir = Resolve-DriverDirectory $DriverDir
 $InfPath = Join-Path $ResolvedDir 'SudoVDA.inf'
-$CerPath = Join-Path $ResolvedDir 'sudovda.cer'
-
-if (Test-Path -LiteralPath $CerPath -PathType Leaf) {
-    Write-Host '导入 SudoVDA 驱动签名证书至 TrustedPublisher 与 Root...'
-    Import-CertIfNeeded $CerPath 'Cert:\LocalMachine\TrustedPublisher'
-    Import-CertIfNeeded $CerPath 'Cert:\LocalMachine\Root'
-}
 
 Write-Host "注册 SudoVDA 驱动包: $InfPath"
 & pnputil.exe /add-driver $InfPath /install | Out-Host

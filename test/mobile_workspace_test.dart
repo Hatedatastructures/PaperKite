@@ -3,14 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
-import 'package:lanremote_workspace/mobile/home/mobile_home.dart';
-import 'package:lanremote_workspace/mobile/home/security_gate.dart';
-import 'package:lanremote_workspace/mobile/settings/settings_page.dart';
-import 'package:lanremote_workspace/mobile/phone_host/phone_host_page.dart';
-import 'package:lanremote_workspace/mobile/theme/coloros_style.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/core/relay.dart';
-import 'package:lanremote_workspace/mobile/terminal/terminal_projects.dart';
+import 'package:paperkite_workspace/mobile/home/mobile_home.dart';
+import 'package:paperkite_workspace/mobile/home/security_gate.dart';
+import 'package:paperkite_workspace/mobile/settings/settings_page.dart';
+import 'package:paperkite_workspace/mobile/phone_host/phone_host_page.dart';
+import 'package:paperkite_workspace/mobile/theme/coloros_style.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/relay.dart';
+import 'package:paperkite_workspace/mobile/terminal/terminal_projects.dart';
 
 class _Auth extends LocalAuthPlatform {
   bool Allowed = false;

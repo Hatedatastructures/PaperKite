@@ -54,7 +54,7 @@ class _MobileSecurityGateState extends State<MobileSecurityGate>
       if (!await Auth.isDeviceSupported())
         throw StateError('device credential unavailable');
       return await Auth.authenticate(
-        localizedReason: '解锁 LanRemote 设备与会话',
+        localizedReason: '解锁 PaperKite 中的设备与会话',
         authMessages: const [AndroidAuthMessages(), IOSAuthMessages()],
         options: const AuthenticationOptions(
           biometricOnly: false,

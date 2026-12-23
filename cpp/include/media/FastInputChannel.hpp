@@ -68,7 +68,7 @@ namespace lr::media
         using CursorCallback = std::function<void(CursorShapeId)>;
 
         FastInputSender(boost::asio::io_context& Io, const FastInputOfferInfo& Offer,
-            std::vector<Address> HostCandidates);
+            std::vector<Address> HostCandidates, IPv4 Local = {});
         ~FastInputSender();
 
         FastInputSender(const FastInputSender&) = delete;
@@ -82,6 +82,8 @@ namespace lr::media
         [[nodiscard]] auto InputRttMs() const noexcept -> double;
         /** @brief 返回已通过 UDP 快通道发送的输入包计数。 */
         [[nodiscard]] auto PacketsSent() const noexcept -> std::uint64_t;
+        /** @brief 取走上次采样后已发出和已校验的 UDP 数据长度，含探针和重传。 */
+        [[nodiscard]] auto TakeTraffic() noexcept -> std::uint64_t;
         /** @brief 返回最近同步到的远端硬件光标形状。 */
         [[nodiscard]] auto RemoteCursorShape() const noexcept -> CursorShapeId;
         /** @brief 工作线程通知光标变化，调用方应轻量投递至 UI。关闭后不再保留新回调。 */

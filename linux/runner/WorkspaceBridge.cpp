@@ -296,7 +296,7 @@ namespace lanremote
                         Publish();
                     });
                 gtk_window_set_title(Workspace,
-                    Local.Persistent ? "LanRemote" : "LanRemote · 临时身份和配对仅本次有效");
+                    Local.Persistent ? "PaperKite" : "PaperKite · 临时身份和配对仅本次有效");
             }
             catch (const std::exception& E)
             {

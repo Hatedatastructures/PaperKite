@@ -181,7 +181,7 @@ class LiveIslandController extends ChangeNotifier {
           LiveIslandItem(
             Id: 'live_test',
             Kind: LiveIslandKind.Transfer,
-            Title: '正在传输 LanRemote-0.6.50.zip',
+            Title: '正在传输 PaperKite.zip',
             Body: '局域网直传 · $Pct%',
             ShortText: '↓ $Pct%',
             Progress: Pct,

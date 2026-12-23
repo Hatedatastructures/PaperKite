@@ -39,7 +39,7 @@ namespace lr::windows
             : 0;
     }
 
-    auto SessionWindow::State::ApplyCaptionFrame() const
+    auto SessionWindow::State::ApplyCaptionFrame()
         -> void
     {
         // 仅将 DWM 透明玻璃帧延展至顶栏区域，视频区保持纯不透明：
@@ -47,7 +47,10 @@ namespace lr::windows
         const MARGINS Margins = IntegratedFrame && !Fullscreen
             ? (MicaActive ? MARGINS{0, 0, Scaled(detail::CaptionHeight), 0} : MARGINS{0, 0, 1, 0})
             : MARGINS{0, 0, 0, 0};
-        DwmExtendFrameIntoClientArea(Window, &Margins);
+        if (FAILED(DwmExtendFrameIntoClientArea(Window, &Margins)))
+        {
+            MicaActive = false;
+        }
     }
 
     auto SessionWindow::State::CaptionButton(LRESULT Hit) const
@@ -390,14 +393,13 @@ namespace lr::windows
             return CreateFontW(-Scaled(Size), 0, 0, 0, Weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, Face);
         };
-        // 1/2/3 级菜单与顶栏统一使用中等字重（FW_MEDIUM），显眼清晰、不偏细也不臃肿。
-        const auto Replacement = Make(14, FW_MEDIUM, L"Microsoft YaHei UI");
+        const auto Replacement = Make(14, FW_NORMAL, L"Microsoft YaHei UI");
         if (!Replacement)
         {
             return;
         }
         const auto Caption = Make(13, FW_MEDIUM, L"Segoe UI");
-        const auto Small = Make(12, FW_MEDIUM, L"Microsoft YaHei UI");
+        const auto Small = Make(12, FW_NORMAL, L"Microsoft YaHei UI");
         const auto Heading = Make(15, FW_SEMIBOLD, L"Microsoft YaHei UI");
         const auto Metric = Make(20, FW_SEMIBOLD, L"Segoe UI");
         const auto Glyphs = HasBundledIcons() ? Make(16, FW_NORMAL, L"lucide")
@@ -469,17 +471,17 @@ namespace lr::windows
     {
         const bool Contrast = detail::HighContrast();
         Colors = detail::SelectSessionPalette(DarkTheme, Contrast);
-        if (!Contrast)
-        {
-            Colors.Chrome = DarkTheme ? detail::Tint(0x1C1F26) : detail::Tint(0xEDF2FA);
-        }
         if (!Window)
         {
             return;
         }
         const BOOL Dark = DarkTheme && !Contrast;
         const bool UseCaption = !Contrast;
-        const bool UseMica = UseCaption && !Fullscreen && detail::SystemTransparencyEnabled();
+        const bool Transparent = UseCaption && detail::SystemTransparencyEnabled();
+        const DWORD Backdrop = Transparent && !Fullscreen ? 2u /* DWMSBT_MAINWINDOW */ : 1u /* DWMSBT_NONE */;
+        DwmSetWindowAttribute(Window, DWMWA_USE_IMMERSIVE_DARK_MODE, &Dark, sizeof(Dark));
+        const bool UseMica = SUCCEEDED(DwmSetWindowAttribute(Window, 38, &Backdrop, sizeof(Backdrop))) &&
+            Backdrop == 2u;
         // 和主窗口一样，仅在系统接管标题栏时保留原生按钮，避免透过自绘栏重复合成。
         const auto Style = GetWindowLongPtrW(Window, GWL_STYLE);
         const auto Desired = Fullscreen || UseCaption ? Style & ~static_cast<LONG_PTR>(WS_SYSMENU)
@@ -500,19 +502,18 @@ namespace lr::windows
         }
         const auto Setting = [this](DWMWINDOWATTRIBUTE Attribute, COLORREF Color)
         { DwmSetWindowAttribute(Window, Attribute, &Color, sizeof(Color)); };
-        DwmSetWindowAttribute(Window, DWMWA_USE_IMMERSIVE_DARK_MODE, &Dark, sizeof(Dark));
         const DWORD CornerPref = Fullscreen ? 1u /* DWMWCP_DONOTROUND */ : 2u /* DWMWCP_ROUND */;
         DwmSetWindowAttribute(Window, static_cast<DWMWINDOWATTRIBUTE>(33), &CornerPref, sizeof(CornerPref));
-        // Mica 仅覆盖标题栏，D3D 视频区域保持不透明。
-        const DWORD Backdrop = MicaActive ? 2u /* DWMSBT_MAINWINDOW */ : 1u /* DWMSBT_NONE */;
-        DwmSetWindowAttribute(Window, static_cast<DWMWINDOWATTRIBUTE>(38), &Backdrop, sizeof(Backdrop));
         Setting(DWMWA_CAPTION_COLOR, Contrast || MicaActive ? DWMWA_COLOR_DEFAULT : Colors.Chrome);
         Setting(DWMWA_TEXT_COLOR, Contrast ? DWMWA_COLOR_DEFAULT : Colors.Text);
         Setting(DWMWA_BORDER_COLOR, Contrast ? DWMWA_COLOR_DEFAULT : Colors.Edge);
-        // 1/2/3 级弹出菜单与虚拟屏设置面板统一采用实底 Win11 材质、统一圆角与边框。
+        // 全屏时只停用顶栏 Mica。各层菜单独立判断 Acrylic，外部工具面板保留其自身绘制方式。
+        const auto Edge = Contrast ? DWMWA_COLOR_DEFAULT : Colors.Edge;
+        PanelGlass = detail::ApplyWin11PopupMaterial(Panel, Dark != FALSE, Transparent, Edge);
+        SubPanelGlass = detail::ApplyWin11PopupMaterial(SubPanel, Dark != FALSE, Transparent, Edge);
+        LeafPanelGlass = detail::ApplyWin11PopupMaterial(LeafPanel, Dark != FALSE, Transparent, Edge);
         for (const HWND Popup : {Panel, SubPanel, LeafPanel, ToolPane})
         {
-            detail::ApplyWin11PopupMaterial(Popup, Dark != FALSE, false, Colors.Edge);
             if (Popup && IsWindowVisible(Popup))
             {
                 RedrawWindow(Popup, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);

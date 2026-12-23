@@ -72,7 +72,8 @@ namespace lr::windows
 
     auto InstalledReceiverWindow() -> HWND
     {
-        return FindWindowW(WorkspaceWindowClass, ReceiverWindowTitle);
+        const auto Current = FindWindowW(WorkspaceWindowClass, ReceiverWindowTitle);
+        return Current ? Current : FindWindowW(WorkspaceWindowClass, LegacyReceiverWindowTitle);
     }
 
     auto ShowInstalledReceiver(HWND Receiver, HWND Workspace) -> bool

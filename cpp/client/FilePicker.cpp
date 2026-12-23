@@ -4,6 +4,8 @@
 #include "../../windows/runner/Utils.hpp"
 
 #include <platform/windows/System.hpp>
+#include <platform/windows/ReceiverFiles.hpp>
+#include <platform/windows/ReceiverPipe.hpp>
 #include "WorkspaceText.hpp"
 
 #include <chrono>
@@ -21,10 +23,7 @@ namespace
 auto WorkspaceBridge::State::ShowWorkspace()
     -> void
 {
-    if (IsIconic(Window_))
-    {
-        ShowWindow(Window_, SW_RESTORE);
-    }
+    ShowWindow(Window_, IsIconic(Window_) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(Window_);
 }
 
@@ -63,6 +62,8 @@ auto WorkspaceBridge::State::DeferCloseForFilePicker() noexcept -> bool
 {
     if (!Picker_.DeferClose())
     {
+        // 已排队的打开消息不能在主窗隐藏后再次唤起工作区。
+        Picker_.Pending.reset();
         return false;
     }
     TraceStartup("file.picker.owner.close");
@@ -104,12 +105,19 @@ auto WorkspaceBridge::State::OpenPendingFilePicker() -> void
                 Owner.UpdateInputPause();
                 if (Closing)
                 {
+                    // 本次选择器已交还。主窗可能只隐藏到托盘，下一次选择须从空闲状态开始。
+                    Owner.Picker_ = {};
                     PostMessageW(Owner.Window_, WorkspaceBridge::FinishClosing, 0, 0);
                 }
             }
         } Guard{*this};
 
-        const auto Info = RequireStreaming(Request->Generation);
+        const auto Local = Service_->Snapshot().Session;
+        const bool ViaAgent = Request->Receiving && MachineIdentity_ && Managed_ && Managed_->CanManage &&
+            Managed_->State.Session.Hosting && Local.Phase == lr::Phase::Disconnected;
+        const auto Info = ViaAgent ? Managed_->State.Session : RequireStreaming(Request->Generation);
+        if (Info.Phase != lr::Phase::Streaming || Info.Generation != Request->Generation ||
+            (Request->Receiving && !FileReceiving_)) throw std::runtime_error("文件请求已结束。");
         if (!Info.File.Available)
         {
             throw std::runtime_error("文件通道正在准备，请稍后再试。");
@@ -124,7 +132,34 @@ auto WorkspaceBridge::State::OpenPendingFilePicker() -> void
         const auto Path = workspace::SelectFile(Window_,
             Request->Receiving ? std::optional(win::Wide(Info.File.Name)) : std::nullopt, FilePicker_,
             Picker_.Closing);
-        if (Path && !Picker_.Closing)
+        if (ViaAgent)
+        {
+            if (!Managed_ || !Managed_->CanManage || Managed_->State.Session.Generation != Info.Generation ||
+                Managed_->State.Session.File.Id != Info.File.Id || !Path || Picker_.Closing || !FileReceiving_)
+            {
+                (void)win::CallReceiverPipe("FILE CANCEL " + std::to_string(Info.File.Id) + " 0");
+            }
+            else
+            {
+                MachineDownload_ = std::jthread([Offer = Info.File, Target = *Path, Wake = Wake_,
+                    Result = DownloadResult_](std::stop_token Stop)
+                {
+                    try
+                    {
+                        const bool Ok = win::ReceiverFiles::Receive(Offer, Target, [](std::string_view Task)
+                            { return win::CallReceiverPipe("FILE " + std::string(Task)); }, Stop);
+                        *Result = Ok ? 1 : -1;
+                    }
+                    catch (...) { *Result = -1; }
+                    Wake->Post();
+                });
+            }
+        }
+        else if (Request->Receiving && (!Path || Picker_.Closing))
+        {
+            Service_->ApproveFile({}, Request->Generation, Request->Id);
+        }
+        else if (Path && !Picker_.Closing)
         {
             const auto Current = Service_->Snapshot().Session;
             if (Current.Phase != lr::Phase::Streaming || Current.Generation != Request->Generation)
@@ -271,7 +306,7 @@ auto WorkspaceBridge::State::ShowSessionTool(bool Displays)
     }
     else
     {
-        MessageBoxW(Owner, Displays ? L"未能打开显示器面板。" : L"未能打开画质设置。", L"LanRemote",
+        MessageBoxW(Owner, Displays ? L"未能打开显示器面板。" : L"未能打开画质设置。", L"PaperKite",
             MB_OK | MB_ICONWARNING);
     }
 }
@@ -292,8 +327,8 @@ auto WorkspaceBridge::State::CaptureViewerScreenshot()
         return;
     }
     const auto Dest = workspace::MediaOutputDirectory(FOLDERID_Pictures) /
-        (L"LanRemote_" + workspace::TimestampTag() + L".png");
-    ClipboardNotice_ = L"正在后台保存截屏至 图片\\LanRemote…";
+        (L"PaperKite_" + workspace::TimestampTag() + L".png");
+    ClipboardNotice_ = L"正在后台保存截屏至 图片\\PaperKite…";
     ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
     Publish();
     // 卸载 WIC PNG 编码与落盘至后台线程，零阻塞 Win32 UI 消息泵。
@@ -311,13 +346,13 @@ auto WorkspaceBridge::State::ToggleViewerRecording()
     if (Info.Recording)
     {
         Service_->StopRecording();
-        ClipboardNotice_ = L"已保存录屏至 视频\\LanRemote";
+        ClipboardNotice_ = L"已保存录屏至 视频\\PaperKite";
         ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
     }
     else
     {
         const auto Dest = workspace::MediaOutputDirectory(FOLDERID_Videos) /
-            (L"LanRemote_" + workspace::TimestampTag() + L".mp4");
+            (L"PaperKite_" + workspace::TimestampTag() + L".mp4");
         if (Service_->StartRecording(Dest, Generation_))
         {
             ClipboardNotice_ = L"开始本地录屏 (MP4)…";

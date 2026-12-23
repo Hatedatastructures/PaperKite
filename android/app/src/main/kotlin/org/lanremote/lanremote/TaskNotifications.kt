@@ -111,7 +111,7 @@ internal class TaskNotifications(private val HostActivity: Activity) : MethodCha
                     return
                 }
                 val Channel = Call.argument<String>("channel") ?: ChannelTask
-                val Title = Call.argument<String>("title") ?: "LanRemote"
+                val Title = Call.argument<String>("title") ?: AppContext.getString(R.string.app_name)
                 val Body = Call.argument<String>("body") ?: ""
                 val Progress = Call.argument<Int>("progress") ?: -1
                 val Max = Call.argument<Int>("max") ?: 100
@@ -169,7 +169,7 @@ internal class TaskNotifications(private val HostActivity: Activity) : MethodCha
                 val Payload = LivePayload(
                     Id = Call.argument<String>("id") ?: "live",
                     Kind = Call.argument<String>("kind") ?: "session",
-                    Title = Call.argument<String>("title") ?: "LanRemote",
+                    Title = Call.argument<String>("title") ?: AppContext.getString(R.string.app_name),
                     Body = Call.argument<String>("body") ?: "",
                     ShortText = Call.argument<String>("shortText") ?: "远控中",
                     Progress = Call.argument<Int>("progress") ?: -1,

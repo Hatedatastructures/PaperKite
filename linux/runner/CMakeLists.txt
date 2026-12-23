@@ -9,7 +9,7 @@ add_executable(${BINARY_NAME}
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 add_executable(lr_linux_workspace_test EXCLUDE_FROM_ALL
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../cpp/tests/lanremote/integration/LinuxWorkspace.cpp"
+  "${LR_REPO_ROOT}/cpp/tests/lanremote/integration/LinuxWorkspace.cpp"
   WorkspaceValues.cpp)
 target_include_directories(lr_linux_workspace_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(lr_linux_workspace_test PROPERTIES BUILD_WITH_INSTALL_RPATH OFF)

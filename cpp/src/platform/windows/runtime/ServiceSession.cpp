@@ -32,6 +32,7 @@ namespace lr::windows
         {
             return;
         }
+        if (!Active->Info.Hosting && !Active->Stopped) Update();
         Active->Revoked = Revoking && Active->Info.Hosting && Active->Ready;
         Active->Stopped = true;
         if (Active->FastInputSend)
@@ -95,7 +96,9 @@ namespace lr::windows
         -> std::shared_ptr<FileLink>
     {
         return std::make_shared<FileLink>([this] { Update(); },
-            [TestPattern = Options.TestPattern] { return TestPattern || InputDesktopIsDefault(); });
+            [TestPattern = Options.TestPattern] { return TestPattern || InputDesktopIsDefault(); },
+            [this] { return Options.FileReceiving && (!Options.ManagedReceiver || Options.FileRelay); },
+            Options.FileRelay);
     }
 
     void DesktopService::StartPairing(std::chrono::seconds Duration, bool PublicCode,
@@ -123,7 +126,8 @@ namespace lr::windows
                 {
                     throw ProtocolError("仅中继模式请生成公网添加码。");
                 }
-                if (Owner.UsingProxy() && !ViaHub)
+                if (Owner.UsingProxy() && !ViaHub &&
+                    (PublicCode || !Owner.CanUseRoute(MediaRoute::Lan)))
                 {
                     throw ProtocolError("proxy mode requires a self-hosted pairing code");
                 }
@@ -150,6 +154,10 @@ namespace lr::windows
                 if (!ViaHub)
                 {
                     Owner.PairListener = Owner.Bind(*Owner.ListenInterface, Owner.Options.Pair, true);
+                    if (!PublicCode)
+                    {
+                        Owner.BindTailnetPairing();
+                    }
                 }
                 const auto TargetAddress = ViaHub ? Owner.HubAddress()
                                                   : lr::Address{PublicCode
@@ -183,21 +191,22 @@ namespace lr::windows
             });
     }
 
-    void DesktopService::Pair(PairCode Code)
+    void DesktopService::Pair(PairCode Code, std::int64_t RequestId)
     {
-        Implementation->Post([Owner = Implementation.get(), Code] { Owner->BeginAddPeer(Code); });
+        Implementation->Post([Owner = Implementation.get(), Code, RequestId]
+            { Owner->BeginAddPeer(Code, RequestId); });
     }
 
-    void DesktopService::Pair(std::string NumericCode)
+    void DesktopService::Pair(std::string NumericCode, std::int64_t RequestId)
     {
         Implementation->Post(
-            [Owner = Implementation.get(), NumericCode = std::move(NumericCode)]() mutable
+            [Owner = Implementation.get(), NumericCode = std::move(NumericCode), RequestId]() mutable
             {
                 if (!ValidHubPairCode(NumericCode))
                 {
                     throw ProtocolError("invalid relay pairing code");
                 }
-                Owner->BeginAddPeer(std::move(NumericCode));
+                Owner->BeginAddPeer(std::move(NumericCode), RequestId);
             });
     }
 
@@ -231,10 +240,10 @@ namespace lr::windows
     }
 
     void DesktopService::Connect(Digest Peer, Address Address, VideoConfig Quality, void* Window,
-        Clock::time_point RequestedAt, QualityPolicy Policy)
+        Clock::time_point RequestedAt, QualityPolicy Policy, bool DiscoveredLan, IPv4 TailnetHint)
     {
         Implementation->Post(
-            [Owner = Implementation.get(), Peer, Address, Quality, Window, RequestedAt, Policy]
+            [Owner = Implementation.get(), Peer, Address, Quality, Window, RequestedAt, Policy, DiscoveredLan, TailnetHint]
             {
                 if (Owner->Active || Owner->PairingClient)
                 {
@@ -249,11 +258,76 @@ namespace lr::windows
                 Current->Clicked = RequestedAt;
                 Current->Peer = Peer;
                 Current->QualityPolicy = Policy;
+                Current->DiscoveredLan = DiscoveredLan;
+                if (DiscoveredLan && Owner->Options.Internet.TailnetEnabled && Owner->CanUseRoute(MediaRoute::Lan))
+                {
+                    Current->TailnetHint = TailnetHint;
+                }
                 Current->Info.Peer = Trusted->Name;
                 Owner->Status.clear();
                 Owner->Active = Current;
+                Owner->PrepareVideo(false);
                 asio::co_spawn(
-                    Owner->Io, Owner->ViewPeer(Current, Address, Quality, Window), asio::detached);
+                        Owner->Io, Owner->ViewPeer(Current, Address, Quality, Window), asio::detached);
+            });
+    }
+
+    void DesktopService::ConnectFiles(Digest Peer, std::optional<Address> Nearby)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Peer, Nearby]
+            {
+                if (!Owner->Options.FileTransfer || Owner->Options.ManagedReceiver)
+                {
+                    throw ProtocolError("本机未开放文件传输。");
+                }
+                if (Owner->Active || Owner->PairingClient || Owner->PendingConfirmation)
+                {
+                    throw std::runtime_error("another operation is in progress");
+                }
+                const auto* Trusted = Owner->Trust.Find(Peer);
+                if (!Trusted || Peer == Owner->DeviceIdentity.Fingerprint)
+                {
+                    throw ProtocolError("只能向已配对的其他电脑发起文件传输。");
+                }
+                // 与硬件查询相同，中继配对记录的地址是服务地址，只有同指纹发现记录可补充局域网地址。
+                const bool Hint = Nearby && Nearby->Port == Owner->Options.Control;
+                const auto Target = Hint ? *Nearby : Trusted->Address;
+                const bool AllowLan = !Owner->Options.TestInternet && Owner->CanUseRoute(MediaRoute::Lan) &&
+                    (Hint || !Trusted->HubCertificate);
+                const auto Local = AllowLan ? Owner->Route(Target.Ip) : std::nullopt;
+                const bool MatchingHub = Trusted->HubCertificate &&
+                    Trusted->HubCertificate == Owner->Options.Internet.HubCertificate;
+                const bool AllowHub = !Local && MatchingHub && Owner->UsingHub() &&
+                    Owner->CanUseRoute(MediaRoute::TurnTls, true);
+                if (Target.Port != Owner->Options.Control || (!Local && !AllowHub))
+                {
+                    Owner->Status = Target.Port != Owner->Options.Control
+                        ? "设备控制端口已变化，请重新配对。"
+                        : Trusted->HubCertificate && !MatchingHub
+                        ? "请连接配对时使用的自建服务后再传输文件。"
+                        : "当前网络无法连接此电脑。请检查局域网、代理和自建服务设置。";
+                    Owner->Update();
+                    return;
+                }
+                auto Current = std::make_shared<runtime::Session>();
+                Current->Clicked = Clock::now();
+                Current->Peer = Peer;
+                Current->Info.Peer = CleanName(Trusted->Name);
+                Current->Info.Tool = SessionTool::Files;
+                Current->Info.Origin = ConnectionOrigin::Paired;
+                Current->Info.FilePeer = Peer;
+                if (Local && Local->Tailscale)
+                {
+                    Current->Info.TailnetPeer = Target.Ip;
+                }
+                Current->Info.SignalingViaHub = !Local;
+                Current->Info.Proxied = !Local && Owner->UsingProxy();
+                Current->Info.Route = Local ? MediaRoute::Lan : MediaRoute::TurnTls;
+                Current->Info.Generation = ++Owner->SessionSequence;
+                Owner->Status.clear();
+                Owner->Active = Current;
+                asio::co_spawn(Owner->Io, Owner->ViewFileSession(Current, Target), asio::detached);
             });
     }
 
@@ -272,7 +346,7 @@ namespace lr::windows
                 {
                     throw ProtocolError("请选择另一台设备。");
                 }
-                if (!Owner->AccountLanSecret_ && !Owner->IsCachedAccountPeer(Peer))
+                if (!Owner->AccountLanSecret_ || !Owner->CanUseRoute(MediaRoute::Lan))
                 {
                     throw ProtocolError("请先登录同账号后再直连该局域网设备。");
                 }
@@ -281,7 +355,7 @@ namespace lr::windows
                 Current->Peer = Peer;
                 Current->QualityPolicy = Policy;
                 Current->Info.Origin = ConnectionOrigin::Account;
-                Current->LanAccountAuth = Owner->AccountLanSecret_.has_value();
+                Current->LanAccountAuth = true;
                 Current->Info.Peer = PeerName.empty() ? "同账号设备 " + Hex(Peer).substr(0, 12)
                                                       : CleanName(PeerName);
                 Owner->Status.clear();
@@ -307,7 +381,7 @@ namespace lr::windows
                 {
                     throw ProtocolError("请选择另一台设备。");
                 }
-                if (!Address.Ip.IsLocalRange())
+                if (!Owner->CanUseRoute(MediaRoute::Lan) || !Address.Ip.IsLocalRange())
                 {
                     throw ProtocolError("局域网直连仅支持同网段 IPv4 设备。");
                 }
@@ -368,7 +442,7 @@ namespace lr::windows
                     Owner->RestoreAccount = false;
                     Owner->Account.Status.clear();
                     Owner->Account.Devices.clear();
-                    Owner->ApplyAccountLanCredentials(std::move(User), LanSecret);
+                    static_cast<void>(Owner->ApplyAccountLanCredentials(std::move(User), LanSecret, true));
                     Owner->Update();
                     return;
                 }
@@ -420,17 +494,19 @@ namespace lr::windows
             });
     }
 
-    void DesktopService::SetAccountLanCredentials(std::string User, std::optional<Digest> Secret)
+    auto DesktopService::SetAccountLanCredentials(std::string User, std::optional<Digest> Secret,
+        bool ExplicitLogin)
+        -> std::future<bool>
     {
-        Implementation->Post(
-            [Owner = Implementation.get(), User = std::move(User), Secret]() mutable
+        return PostReceiverChange(
+            [Owner = Implementation.get(), User = std::move(User), Secret, ExplicitLogin]() mutable
             {
-                if (Secret && !ValidAccountName(User))
+                if (Secret ? !ValidAccountName(User) : !User.empty())
                 {
-                    return;
+                    return false;
                 }
-                Owner->ApplyAccountLanCredentials(std::move(User), Secret);
-                Owner->Update();
+                return Owner->ApplyAccountLanCredentials(std::move(User), Secret,
+                    ExplicitLogin && Secret.has_value());
             });
     }
 

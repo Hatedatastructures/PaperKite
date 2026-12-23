@@ -27,8 +27,9 @@ namespace lr::media
                 DecSink.get(), GST_PAD_PROBE_TYPE_BUFFER,
                 +[](GstPad*, GstPadProbeInfo* Info, gpointer Data) -> GstPadProbeReturn
                 {
-                    static_cast<EndpointState*>(Data)->ObserveEncodedBuffer(
-                        GST_PAD_PROBE_INFO_BUFFER(Info));
+                    auto& State = *static_cast<EndpointState*>(Data);
+                    State.ObservePicture(GST_PAD_PROBE_INFO_BUFFER(Info));
+                    State.ObserveEncodedBuffer(GST_PAD_PROBE_INFO_BUFFER(Info));
                     return GST_PAD_PROBE_OK;
                 },
                 this, nullptr);
@@ -135,6 +136,10 @@ namespace lr::media
             !GST_IS_BASE_SINK(S.Sink))
         {
             return {};
+        }
+        if (FullResolution && S.NativePresenter)
+        {
+            if (auto Latest = S.NativePresenter->CopyCanvas()) return Latest;
         }
         const auto Sample = detail::SamplePtr(gst_base_sink_get_last_sample(GST_BASE_SINK(S.Sink)));
         GstVideoInfo Input{};

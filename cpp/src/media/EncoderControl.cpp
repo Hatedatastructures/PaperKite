@@ -308,8 +308,10 @@ namespace lr::media::detail
         std::string Source;
         if (Config.TestPattern)
         {
-            Source = "d3d11testsrc name=capture is-live=true pattern=ball ! "
-                     "video/x-raw(memory:D3D11Memory),width=" +
+            Source = (Config.TestPixels ? std::string("d3d11testsrc name=capture is-live=true pattern=black ! "
+                     "video/x-raw(memory:D3D11Memory),format=BGRA,width=") :
+                     std::string("d3d11testsrc name=capture is-live=true pattern=ball ! "
+                     "video/x-raw(memory:D3D11Memory),width=")) +
                 std::to_string(Config.Video.MaxWidth) +
                 ",height=" + std::to_string(Config.Video.MaxHeight);
             if (Config.TestPatternFps)
@@ -480,7 +482,7 @@ namespace lr::media::detail
         return "wasapi2src loopback=true low-latency=true continue-on-error=true ! "
                "queue max-size-buffers=0 max-size-bytes=0 max-size-time=120000000 leaky=downstream "
                "! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=2 "
-               "! opusenc bitrate=96000 ! rtpopuspay pt=111 ! capsfilter "
+               "! opusenc name=audio_encoder bitrate=96000 ! rtpopuspay pt=111 ! capsfilter "
                "caps=\"application/x-rtp,media=audio,encoding-name=OPUS,clock-rate=48000,"
                "encoding-params=(string)2,payload=111\"";
     }

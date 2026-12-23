@@ -35,8 +35,9 @@ namespace
         std::array<wchar_t, 64> Caption{};
         GetClassNameW(Window, Class.data(), static_cast<int>(Class.size()));
         GetWindowTextW(Window, Caption.data(), static_cast<int>(Caption.size()));
+        const std::wstring_view Title(Caption.data());
         return std::wstring_view(Class.data()) == Win::WorkspaceWindowClass &&
-            std::wstring_view(Caption.data()) == Win::WorkspaceWindowTitle;
+            (Title == Win::WorkspaceWindowTitle || Title == Win::LegacyWorkspaceWindowTitle);
     }
 } // namespace
 

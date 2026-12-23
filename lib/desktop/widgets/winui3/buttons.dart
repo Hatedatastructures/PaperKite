@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
+import 'icons.dart';
 import 'tokens.dart';
 
 /// 为窗口操作提供一个可访问性节点。
@@ -149,7 +150,7 @@ class WinUiIconButton extends StatelessWidget {
                 ? T.InkTertiary
                 : States.isHovered || States.isFocused
                 ? T.Accent
-                : T.Ink;
+                : T.IconInk;
             final Bg = Disabled
                 ? Colors.transparent
                 : States.isPressed
@@ -171,7 +172,12 @@ class WinUiIconButton extends StatelessWidget {
               child: Center(
                 child:
                     IconBuilder?.call(Ink) ??
-                    Icon(IconValue, size: IconSize, color: Ink),
+                    FluentLineIcon(
+                      IconValue!,
+                      SizeValue: IconSize,
+                      ColorValue: Ink,
+                      Disabled: Disabled,
+                    ),
               ),
             );
           },
@@ -289,10 +295,11 @@ class _WinUiChoicePill<T> extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (IconValue != null) ...[
-                Icon(
-                  IconValue,
-                  size: 13,
-                  color: Active ? Tokens.Accent : Tokens.InkSecondary,
+                FluentLineIcon(
+                  IconValue!,
+                  SizeValue: 15,
+                  Active: Active,
+                  Disabled: OnTap == null,
                 ),
                 const SizedBox(width: 6),
               ],

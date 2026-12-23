@@ -2,6 +2,7 @@
 #include "CaptureTiming.hpp"
 
 #ifdef _WIN32
+#include <base/Quality.hpp>
 #include <algorithm>
 #include <chrono>
 #include <new>
@@ -297,11 +298,11 @@ namespace lr::media
                     std::scoped_lock Guard(Mutex);
                     CanDeferWgc = SUCCEEDED(Result);
                 }
-                // 锁内读取动态帧率。DXGI 静止桌面每 500ms 保活一次。
+                // 新帧立即唤醒。省流时不按显示刷新率反复提交空闲纹理。
                 const auto IdlePeriod = [this]
                 {
-                    const auto Base = UsesDxgi ? 500u :
-                        std::max(16u, 1000u / std::clamp(Config.Fps, 30u, 120u));
+                    const auto Base = DynamicSaver.load() ? 1000u : UsesDxgi ? 500u :
+                        std::max(16u, 1000u / std::clamp(Config.Fps, 15u, 120u));
                     const auto Throttle = ThrottleFps.load();
                     return std::chrono::milliseconds(
                         Throttle > 0 && Throttle < 60 ? std::max(Base, 1000u / Throttle) : Base);
@@ -564,6 +565,12 @@ namespace lr::media
         {
             ReplayLastFrame();
         }
+    }
+
+    void WgcCapture::SetDynamicSaver(bool Enabled)
+    {
+        State->DynamicSaver = Enabled;
+        State->PacerWake.notify_all();
     }
 
     void WgcCapture::SetConstantFps(bool Enabled)

@@ -68,6 +68,9 @@ namespace lr::media
 #ifdef _WIN32
         /** @brief 仅在解码器和设备使用同一适配器时接管，未完成时沿用正常启动路径。 */
         std::shared_ptr<ReceiverDevice> PreparedDevice;
+        /** @brief 合成回环可按帧填充 BGRA 测试纹理。真实捕获源不会调用。 */
+        std::function<void(std::uint64_t, unsigned, unsigned, std::span<std::uint32_t>)> TestPixels;
+        bool RegionPresentation = false;
 #endif
     };
 
@@ -123,6 +126,13 @@ namespace lr::media
         bool FastPointer = false;
         /** @brief 最近 32 帧中连续活动段的帧率。样本不足时返回其中一秒内的帧数。 */
         double ActiveFps = 0.0;
+        std::uint64_t UnchangedFrames = 0, RegionFrames = 0, RegionBytes = 0;
+        std::uint64_t RegionRepairs = 0, ComparedFrames = 0;
+        bool DynamicSaver = false;
+        bool RegionsEnabled = false;
+        /** @brief Opus 编码音频与实际提交或收到的数据通道输入。区域包已计入 RtpBytes。 */
+        std::uint64_t AudioBytes = 0;
+        std::uint64_t InputBytes = 0;
     };
 
 #ifdef _WIN32
@@ -168,6 +178,8 @@ namespace lr::media
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         void SetThrottleFps(unsigned Fps);
         void SetStreamPerformance(bool FullFps, bool FullBitrate);
+        void SetDamageMode(bool Enabled, bool Regions);
+        [[nodiscard]] bool CanPresentRegions() const;
         void Expose();
         [[nodiscard]] std::shared_ptr<const VideoStill> CopyVideoStill(bool FullResolution = false) const;
         bool StartRecording(const std::filesystem::path& OutputPath);

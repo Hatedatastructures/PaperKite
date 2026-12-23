@@ -13,8 +13,16 @@ namespace lr::windows
         Lan,
         Direct,
         Relay,
-        Proxy
+        Proxy,
+        SplitProxy
     };
+
+    /** @brief 两种代理模式均要求中转服务的控制、登记、文件和媒体使用所配置的代理。 */
+    [[nodiscard]] constexpr auto ProxyForHub(RouteMode Mode) noexcept
+        -> bool
+    {
+        return Mode == RouteMode::Proxy || Mode == RouteMode::SplitProxy;
+    }
     enum class PortMapping
     {
         Off,
@@ -45,6 +53,8 @@ namespace lr::windows
         ProxySettings Proxy{};
         PortMapping PortMapping = PortMapping::Off;
         IPv4 MappedAddress;
+        /** @brief 显式启用 Tailscale 发现和并行接收，独立于自建中继的启用状态。 */
+        bool TailnetEnabled = false;
     };
 
     void ValidateInternet(const InternetSettings& Settings, bool Loopback = false);

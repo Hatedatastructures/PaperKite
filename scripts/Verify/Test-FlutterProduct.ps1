@@ -3,7 +3,8 @@
 .SYNOPSIS
 Verify an extracted Flutter Windows release, compare two packaged GUIs, or exercise two real Flutter clients.
 .DESCRIPTION
-Integrity (default) checks the ZIP, its .sha256 sidecar when present and every entry in LanRemote/sha256.json.
+Integrity (default) checks the ZIP, its .sha256 sidecar when present and every entry in PaperKite/sha256.json.
+Only -LegacyArchive accepts the original LanRemote layout for upgrade and comparison tests.
 Benchmark starts each release serially with the same three synthetic peers. Each round alternates the launch order.
 The OS file cache stays in place. Raw launch observations and one-second idle process samples are in benchmark.json.
 
@@ -110,7 +111,7 @@ function Clear-ProductWorkFiles([string]$Directory, [bool]$KeepHubFixture) {
 
 function Test-ProductInventory([string]$Root, [string]$Source, $Pending) {
     $ManifestPath = Join-Path $Root 'sha256.json'
-    if (!$Pending.Remove('sha256.json')) { throw "Missing LanRemote/sha256.json in $Source." }
+    if (!$Pending.Remove('sha256.json')) { throw "Missing sha256.json in $Source." }
     # 5.1 emits a top-level JSON array as one pipeline object. Assign before enumerating it.
     $Inventory = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($ManifestPath))
     foreach ($Item in $Inventory) {
@@ -128,7 +129,7 @@ function Test-ProductInventory([string]$Root, [string]$Source, $Pending) {
 
 function Expand-ProductArchive([string]$ZipPath, [string]$Destination, [switch]$Flutter) {
     $Source = (Get-Item -LiteralPath $ZipPath).FullName
-    $Root = Join-Path $Destination 'LanRemote'
+    $Product = 'PaperKite'
     $Pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $Stream = [IO.File]::Open($Source, 'Open', 'Read', 'Read')
@@ -142,33 +143,46 @@ function Expand-ProductArchive([string]$ZipPath, [string]$Destination, [switch]$
         $Stream.Position = 0
         $ArchiveReader = [IO.Compression.ZipArchive]::new($Stream, [IO.Compression.ZipArchiveMode]::Read, $true)
         try {
+            # Legacy comparisons can use either brand, but every entry must share a single root.
+            if (!$Flutter -and $ArchiveReader.Entries.Count -and $ArchiveReader.Entries[0].FullName -cmatch '^LanRemote[/\\]') {
+                $Product = 'LanRemote'
+            }
+            $Prefix = "$Product/"
             foreach ($Entry in $ArchiveReader.Entries) {
                 $Name = $Entry.FullName.Replace('\','/')
                 $DirectoryEntry = $Name.EndsWith('/')
                 $Name = $Name.TrimEnd('/')
                 Assert-ProductPath $Name
-                if (!(($DirectoryEntry -and $Name -ceq 'LanRemote') -or $Name.StartsWith('LanRemote/', [StringComparison]::Ordinal)) -or
+                if (!(($DirectoryEntry -and $Name -ceq $Product) -or $Name.StartsWith($Prefix, [StringComparison]::Ordinal)) -or
                     !$Seen.Add($Name)) { throw "Unexpected or duplicate ZIP entry '$Name'." }
                 if ($DirectoryEntry) { continue }
+                if ($Product -eq 'PaperKite' -and $Name -match '/LanRemote(ReceiverAgent|ReceiverService)?\.exe$') {
+                    throw "Legacy executable in the PaperKite ZIP: $Name."
+                }
                 $Path = Join-Path $Destination $Name
                 $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $Path, $false)
-                $null = $Pending.Add($Name.Substring('LanRemote/'.Length))
+                $null = $Pending.Add($Name.Substring($Prefix.Length))
             }
         } finally { $ArchiveReader.Dispose() }
     } finally { $Stream.Dispose() }
 
+    $Root = Join-Path $Destination $Product
     $Verified = Test-ProductInventory $Root $Source $Pending
-    $Required = @('LanRemote.exe')
-    if ($Flutter) { $Required += 'flutter_windows.dll','data/app.so','data/icudtl.dat' }
+    $Required = @("$Product.exe")
+    if ($Flutter) {
+        $Required += 'PaperKiteReceiverAgent.exe','PaperKiteReceiverService.exe','flutter_windows.dll','data/app.so','data/icudtl.dat'
+        $Manifest = Get-Content -LiteralPath (Join-Path $Root 'runtime-manifest.json') -Raw | ConvertFrom-Json
+        if ($Manifest.product -cne $Product) { throw "Unexpected product in $Source." }
+    }
     foreach ($Name in $Required) {
         if (!(Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf)) { throw "Missing release file $Name in $Source." }
     }
     [ordered]@{
         archive = $Source; zipSha256 = $Hash; sidecarVerified = $HasSidecar; directory = $Root
         verifiedPayloadFiles = $Verified; inventorySha256 = (Get-FileHash -LiteralPath (Join-Path $Root 'sha256.json')).Hash
-        exeSha256 = (Get-FileHash -LiteralPath (Join-Path $Root 'LanRemote.exe')).Hash
-        productVersion = (Get-Item -LiteralPath (Join-Path $Root 'LanRemote.exe')).VersionInfo.ProductVersion
+        exeSha256 = (Get-FileHash -LiteralPath (Join-Path $Root "$Product.exe")).Hash
+        productVersion = (Get-Item -LiteralPath (Join-Path $Root "$Product.exe")).VersionInfo.ProductVersion
     }
 }
 
@@ -226,7 +240,8 @@ function Start-ProductLoopbackRelay([string]$ServerArchive, [string]$Fixture, [s
     }
     $Work = [IO.Directory]::CreateDirectory((Join-Path $Directory 'TEST-relay')).FullName
     [IO.Compression.ZipFile]::ExtractToDirectory($Source, $Work)
-    $Server = Join-Path $Work 'LanRemote-Server-Windows'
+    $Server = Join-Path $Work 'PaperKite-Server-Windows'
+    if (!(Test-Path -LiteralPath $Server -PathType Container)) { $Server = Join-Path $Work 'LanRemote-Server-Windows' }
     $Config = Join-Path $Work 'config'
     $HubReservation = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $TurnReservation = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -314,7 +329,8 @@ function Open-ProductFrameRateMenu($Client) {
 }
 
 function Set-ProductRelayOnly($Client) {
-    if (Find-FlutterAction $Client 'AdvancedNetwork' @(43,34,37,44,45)) {
+    if (!(Find-FlutterAction $Client 'NetworkPreferences' @(43,34,37)) -and
+        (Find-FlutterAction $Client 'AdvancedNetwork' @(43,34,37,44,45))) {
         Invoke-FlutterAction $Client 'AdvancedNetwork' @(43,34,37,44,45)
     }
     Invoke-FlutterAction $Client 'NetworkPreferences' @(43,34,37)
@@ -440,7 +456,7 @@ function Measure-ProductQuality($Viewer, [long]$Generation, [int]$Width, [int]$H
     try {
         if ($Motion) {
             $Activity = [Windows.Forms.Form]::new()
-            $Activity.Text = 'LanRemote · 动态采集测试'
+            $Activity.Text = 'PaperKite · 动态采集测试'
             $Activity.BackColor = [Drawing.Color]::MidnightBlue
             $Activity.ShowInTaskbar = $false
             $Activity.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedToolWindow
@@ -588,6 +604,12 @@ function Test-FixedWorkspace($Client, $Size) {
         [math]::Abs(($Size.top - $Area.Top) * 2 + $Size.heightPx - $Area.Height) -gt 1) {
         throw 'The workspace did not start centered in the working area.'
     }
+    $AssertUnchanged = {
+        $Current = Set-ProductWindowSize $Client
+        foreach ($Key in 'fixed','dpi','widthPx','heightPx','left','top') {
+            if ($Current[$Key] -ne $Size[$Key]) { throw "Workspace $Key changed from $($Size[$Key]) to $($Current[$Key])." }
+        }
+    }
     $Hits = [ordered]@{}
     foreach ($Point in @(
         @{ Name='caption'; X=120; Y=22; Expected=2 },
@@ -611,23 +633,24 @@ function Test-FixedWorkspace($Client, $Size) {
     if (![LanRemoteWorkspace.Window]::SetWindowPos($Window, [IntPtr]::Zero, 0, 0, 500, 420, 0x16)) {
         throw 'Could not submit the resize probe.'
     }
-    $null = Set-ProductWindowSize $Client
+    & $AssertUnchanged
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0xA3, 2, 0)
     if ([LanRemoteWorkspace.Window]::IsZoomed($Window)) { throw 'Caption double-click maximized the workspace.' }
+    & $AssertUnchanged
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0x112, 0xF030, 0)
     if ([LanRemoteWorkspace.Window]::IsZoomed($Window)) { throw 'The workspace maximized.' }
-    $null = Set-ProductWindowSize $Client
+    & $AssertUnchanged
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0x112, 0xF020, 0)
     $null = Wait-Workspace 'workspace minimizes' { [LanRemoteWorkspace.Window]::IsIconic($Window) } 5
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0x112, 0xF120, 0)
     $null = Wait-Workspace 'workspace restores' { ![LanRemoteWorkspace.Window]::IsIconic($Window) } 5
-    $null = Set-ProductWindowSize $Client
+    & $AssertUnchanged
     [LanRemoteWorkspace.Window]::Close($Window, $Owner)
     $null = Wait-Workspace 'close hides workspace to tray' { ![LanRemoteWorkspace.Window]::IsWindowVisible($Window) } 5
     # TrayMessage + NIN_SELECT, without interacting with the user's notification area.
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0x8155, 0, 0x400)
     $null = Wait-Workspace 'tray activation restores workspace' { [LanRemoteWorkspace.Window]::IsWindowVisible($Window) } 5
-    $null = Set-ProductWindowSize $Client
+    & $AssertUnchanged
     [ordered]@{ size=$Size; hitTests=$Hits; resizeBlocked=$true; maximizeBlocked=$true; minimizeRestore=$true; trayRestore=$true }
 }
 
@@ -851,13 +874,15 @@ function Invoke-ProductPair($Candidate, $Hub, [string]$Directory, $Overrides, $U
     $Ui = @{
         Devices = '我的设备'; Receive = '本机接收'; Settings = if ($UsesQualityWindow) { '设置' } else { '我的' }; Configure = '配置'
         NetworkSettings = '网络'; NetworkTab = '网络与服务'; LegacyNetworkSettings = '连接与代理*'; SelfHosted = '自建服务*'
-        AdvancedNetwork = '高级网络设置*'
+        AdvancedNetwork = if ($ProductVersion -ge [version]'0.6.57') { '高级设置*' } else { '高级网络设置*' }
         NetworkPreferences = '网络偏好*'; RelayOnly = '仅中继*'; SaveNetworkPreferences = '保存网络偏好'
         EnableHub = '启用自建服务*'; Address = '服务器 IPv4*'; Port = 'TCP 端口*'; Pin = '服务证书 SHA-256*'; Save = '保存'
         AllowReceive = '允许远控*'; Add = '添加设备'; Remote = '异地*'
         MakeCode = if ($SupportsRelayOnly) { '生成*添加码' } else { '生成公网添加码' }
-        Code = '公网添加码*'; LegacyCode = '添加码*'; Verify = '核对设备'
-        InspectPeer = '核对证书'; Close = '关闭'; ApprovePair = '允许配对'; Connect = '连接*'; ApproveControl = '允许本次远控'
+        Code = '公网添加码*'; LegacyCode = '添加码*'
+        Verify = if ($ProductVersion -ge [version]'0.6.58') { '仅配对' } else { '核对设备' }
+        InspectPeer = '核对证书'; Close = '关闭'; ApprovePair = '允许配对'; ApproveControl = '允许本次远控'
+        Connect = if ($ProductVersion -ge [version]'0.6.58') { '连接' } else { '连接*' }
         DismissNotice = '关闭提示'; Manage = '管理 {peer}'; PeerDetails = '设备详情'; RevokeTrust = '撤销信任'; Revoke = '撤销'
         OpenFiles = '文件传输*'; SendFile = '发送文件'; ReceiveFile = '接收文件'
         ApplyQuality = '应用到本次会话'; CancelPanel = '取消'
@@ -901,7 +926,7 @@ function Invoke-ProductPair($Candidate, $Hub, [string]$Directory, $Overrides, $U
                 else { $Candidate.peerDirectory }
             $Client = Start-ProductClient $Payload $ProfileRoot $Directory
             $Clients[$Role] = $Client
-            $Size = Set-ProductWindowSize $Client
+            $Size = Set-ProductWindowSize $Client -LegacyWorkspace:($Role -eq 'viewer' -and $UpgradeFrom)
             Write-PairEvent "$Role.started" @{ pid = $Client.Process.Id; log = $Client.Log; window = $Size; startUtc = $Client.StartUtc }
             Invoke-FlutterAction $Client 'Settings'
             $Entry = Wait-Workspace 'network settings category or classic configuration' {
@@ -916,6 +941,13 @@ function Invoke-ProductPair($Candidate, $Hub, [string]$Directory, $Overrides, $U
             }
             $Entry.node.Press()
             if ($Entry.category) {
+                if ($ProductVersion -ge [version]'0.6.57') {
+                    $Expand = Wait-Workspace 'self-hosted service or collapsed network settings' {
+                        if (Find-FlutterAction $Client 'SelfHosted' @(43,34,37)) { return @{ open = $true } }
+                        if (Find-FlutterAction $Client 'AdvancedNetwork' @(43,34,37,44,45)) { return @{ open = $false } }
+                    }
+                    if (!$Expand.open) { Invoke-FlutterAction $Client 'AdvancedNetwork' @(43,34,37,44,45) }
+                }
                 Invoke-FlutterAction $Client 'SelfHosted' @(43,34,37)
             }
             if ($ProductVersion -ge [version]'0.6.37') {
@@ -1408,7 +1440,7 @@ try {
     $Stage = 'setup'
     if ($Mode -ne 'Integrity') {
         . (Join-Path $PSScriptRoot 'Test-WindowsWorkspace.ps1') -LoadOnly
-        . (Join-Path $PSScriptRoot 'Measure-WindowsWorkspace.ps1')
+        . (Join-Path $PSScriptRoot '..\Measure\Measure-WindowsWorkspace.ps1')
     }
     if ($Measure -or $Mode -in 'Appearance','PrepareHubFixture' -or ($Pair -and $LoopbackServerArchive)) {
         $ToolDir = [IO.Directory]::CreateDirectory((Join-Path $Run 'TEST-tools')).FullName

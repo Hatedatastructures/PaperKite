@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/main.dart';
-import 'package:lanremote_workspace/desktop/core/workspace.dart';
+import 'package:paperkite_workspace/main.dart';
+import 'package:paperkite_workspace/desktop/core/workspace.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'workspace_fixture.dart';
@@ -27,7 +27,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.enterText(find.byType(TextField), '198.51.100');
     await Tester.pumpAndSettle();
@@ -57,7 +57,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.tap(
       find.descendant(
@@ -95,7 +95,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.tap(
       find.descendant(
@@ -120,7 +120,7 @@ void main() {
       if (Call.method == 'snapshot') {
         throw PlatformException(
           code: 'invalidOperation',
-          message: 'Windows 无法解密当前账户的 LanRemote 本地数据。',
+          message: 'Windows 无法解密当前账户的 PaperKite 本地数据。',
           details: {'installedReceiverAvailable': true},
         );
       }
@@ -132,7 +132,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.tap(
       find.descendant(
@@ -144,7 +144,7 @@ void main() {
     await Tester.tap(find.text('打开被控端管理').hitTestable());
     await Tester.pumpAndSettle();
     expect(Opened, isTrue);
-    expect(find.text('Windows 无法解密当前账户的 LanRemote 本地数据。'), findsOneWidget);
+    expect(find.text('Windows 无法解密当前账户的 PaperKite 本地数据。'), findsOneWidget);
     await Tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -178,7 +178,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp(ReceiverOnly: true));
+    await Tester.pumpWidget(const PaperKiteApp(ReceiverOnly: true));
     await Tester.pumpAndSettle();
     expect(find.text('开启接收后可生成添加码。'), findsOneWidget);
     expect(find.text('设置中继'), findsNothing);
@@ -190,7 +190,7 @@ void main() {
 
     await Tester.pumpWidget(const SizedBox.shrink());
     RelayOnline = true;
-    await Tester.pumpWidget(const LanRemoteApp(ReceiverOnly: true));
+    await Tester.pumpWidget(const PaperKiteApp(ReceiverOnly: true));
     await Tester.pumpAndSettle();
     final CodeButton = find.widgetWithText(FilledButton, '生成添加码');
     expect(CodeButton, findsOneWidget);
@@ -234,7 +234,7 @@ void main() {
       Tester.view.devicePixelRatio = 1;
       addTearDown(Tester.view.resetPhysicalSize);
       addTearDown(Tester.view.resetDevicePixelRatio);
-      await Tester.pumpWidget(const LanRemoteApp(ReceiverOnly: true));
+      await Tester.pumpWidget(const PaperKiteApp(ReceiverOnly: true));
       await Tester.pumpAndSettle();
 
       expect(find.text('免确认连接'), findsNothing);
@@ -283,7 +283,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     expect(find.text('本机接收'), findsNothing);
     expect(find.text('让别人连接这台电脑'), findsNothing);
@@ -340,9 +340,9 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
-    expect(find.text('LanRemote'), findsOneWidget);
+    expect(find.text('PaperKite'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
     final Selected = find.byKey(const ValueKey('selected-device-trusted-peer'));
     expect(Selected.hitTestable(), findsOneWidget);
@@ -409,7 +409,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
 
     await Tester.tap(find.byKey(const ValueKey('device-row-studio-peer')));
@@ -463,7 +463,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.tap(find.text('添加设备'));
     await Tester.pumpAndSettle();
@@ -512,7 +512,7 @@ void main() {
     Tester.view.devicePixelRatio = 1;
     addTearDown(Tester.view.resetPhysicalSize);
     addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     await Tester.tap(find.text('添加设备'));
     await Tester.pumpAndSettle();
@@ -558,7 +558,7 @@ void main() {
 
     Brightness BrightnessValue() =>
         Theme.of(Tester.element(find.byType(Scaffold))).brightness;
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     expect(BrightnessValue(), Brightness.dark);
     expect(Applied.last, isTrue);
@@ -570,7 +570,7 @@ void main() {
     expect(BrightnessValue(), Brightness.light);
     expect(Applied.last, isFalse);
     await Tester.pumpWidget(const SizedBox.shrink());
-    await Tester.pumpWidget(const LanRemoteApp());
+    await Tester.pumpWidget(const PaperKiteApp());
     await Tester.pumpAndSettle();
     expect(BrightnessValue(), Brightness.light);
     await Tester.pumpWidget(const SizedBox.shrink());
@@ -602,7 +602,7 @@ void main() {
       Tester.view.devicePixelRatio = 1;
       addTearDown(Tester.view.resetPhysicalSize);
       addTearDown(Tester.view.resetDevicePixelRatio);
-      await Tester.pumpWidget(const LanRemoteApp());
+      await Tester.pumpWidget(const PaperKiteApp());
       await Tester.pumpAndSettle();
 
       // Rail lists all devices directly without a redundant search box.
@@ -674,6 +674,13 @@ void main() {
         },
         {
           ...Base,
+          'id': 'new-mobile-peer',
+          'name': 'PaperKite Mobile',
+          'system': '',
+          'nearby': false,
+        },
+        {
+          ...Base,
           'id': 'win-peer',
           'name': 'WANG-PC',
           'system': 'Windows',
@@ -702,7 +709,7 @@ void main() {
       Tester.view.devicePixelRatio = 1;
       addTearDown(Tester.view.resetPhysicalSize);
       addTearDown(Tester.view.resetDevicePixelRatio);
-      await Tester.pumpWidget(const LanRemoteApp());
+      await Tester.pumpWidget(const PaperKiteApp());
       await Tester.pumpAndSettle();
 
       // Mobile controller is hidden from My Devices rail & centerpiece.
@@ -711,6 +718,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('LanRemote Mobile'), findsNothing);
+      expect(find.text('PaperKite Mobile'), findsNothing);
       expect(find.byKey(const ValueKey('device-row-win-peer')), findsOneWidget);
       expect(find.byKey(const ValueKey('device-row-mac-peer')), findsOneWidget);
       expect(
@@ -727,6 +735,7 @@ void main() {
       await Tester.pumpAndSettle();
       expect(find.text('已授权移动主控'), findsOneWidget);
       expect(find.text('LanRemote Mobile'), findsOneWidget);
+      expect(find.text('PaperKite Mobile'), findsOneWidget);
       expect(Tester.takeException(), isNull);
       await Tester.pumpWidget(const SizedBox.shrink());
     },

@@ -118,6 +118,7 @@ namespace lr
         }
         Deadline Deadline(*this, Timeout);
         co_await asio::async_write(Stream, asio::buffer(Packet.data(), Packet.size()), asio::use_awaitable);
+        Traffic_ += Packet.size();
     }
 
     asio::awaitable<Message> ControlChannel::Read(Duration Timeout)
@@ -136,6 +137,7 @@ namespace lr
         Body.resize(Length);
         if (Length != 0)
             co_await asio::async_read(Stream, asio::buffer(Body), asio::use_awaitable);
+        Traffic_ += Header.size() + Body.size();
         co_return MessageKind;
     }
 

@@ -25,16 +25,7 @@ class SessionArea extends StatelessWidget {
   // 匹配唯一的主控会话，文件进度单独显示在封面外。
   bool CanEmbed(RemoteDevice Device) {
     final View = Model.View!;
-    final Name = _PeerName(View);
-    return Windowed &&
-        View.Ready &&
-        !View.Hosting &&
-        !View.Adding &&
-        View.Approval == null &&
-        Model.Issue('session') == null &&
-        Name.isNotEmpty &&
-        Device.Name == Name &&
-        View.DesktopDevices.where((Item) => Item.Name == Name).length == 1;
+    return Windowed && Model.Issue('session') == null && View.Viewing(Device);
   }
 
   SessionArea OnDeviceCover() => SessionArea(
@@ -63,6 +54,7 @@ class SessionArea extends StatelessWidget {
         : switch (View.Phase) {
             'authenticating' => '正在验证设备',
             'confirmation' => View.Hosting ? '等待本机确认' : '等待对方确认',
+            'negotiating' when View.FilesOnly => '正在建立文件连接',
             'negotiating' => '正在建立远控连接',
             'reconnecting' => '正在重新连接',
             'streaming' when View.WirelessDisplay && View.Hosting => '无线副屏已连接',
@@ -375,7 +367,9 @@ class _SessionStrip extends StatelessWidget {
       spacing: 10,
       runSpacing: 4,
       children: [
-        if (!File.Offered && (View.FileEnabled || File.Stage != 'idle'))
+        if (!OnCover &&
+            !File.Offered &&
+            (View.FileEnabled || File.Stage != 'idle'))
           Action('文件传输', WorkspaceSymbols.FolderOpen, OpenFiles),
         Action(
           '断开',
@@ -439,6 +433,7 @@ class FileTransferDialog extends StatelessWidget {
     final Peer = _PeerName(Model.View!);
     return WorkspaceDialog(
       Title: '会话文件传输',
+      Opaque: true,
       Description: Peer.isEmpty ? null : '与 $Peer 传输文件',
       IconValue: WorkspaceSymbols.Folder,
       Content: FileControls(Model, Generation),
@@ -483,7 +478,13 @@ class FileControls extends StatelessWidget {
             Current.Generation != Generation ||
             !Current.FileEnabled)
           return;
-        if (Method == 'sendFile' && !Current.File.CanSend) return;
+        if (Method == 'sendFile' &&
+            (!Current.File.CanSend || Current.FileReceiveOnly))
+          return;
+        if (Method == 'receiveFile' &&
+            Allow == true &&
+            Current.FileReceiving == false)
+          return;
         if (Method != 'sendFile' &&
             (Current.File.Id != Id ||
                 (Method == 'receiveFile'
@@ -512,7 +513,11 @@ class FileControls extends StatelessWidget {
                   : null,
             )
           else
-            _TransferCard(File: File, Available: View.FileEnabled),
+            _TransferCard(
+              File: File,
+              Available: View.FileEnabled,
+              ReceiveOnly: View.FileReceiveOnly,
+            ),
           if (File.Message.isNotEmpty)
             InlineNotice(File.Message, Error: File.Stage == 'failed'),
           if (!InlineTransfer) ...[
@@ -540,6 +545,12 @@ class FileControls extends StatelessWidget {
                         ? () => Act('cancelFile')
                         : null,
                     child: const Text('取消传输'),
+                  )
+                else if (View.FileReceiveOnly)
+                  Text(
+                    View.FileReceiving == false
+                        ? '已关闭本机文件接收'
+                        : '要发送文件，请从「我的设备」向对方发起文件传输。',
                   )
                 else
                   FilledButton.icon(
@@ -722,10 +733,14 @@ class _TransferProgress extends StatelessWidget {
 }
 
 class _TransferCard extends StatelessWidget {
-  const _TransferCard({required this.File, required this.Available});
+  const _TransferCard({
+    required this.File,
+    required this.Available,
+    required this.ReceiveOnly,
+  });
 
   final WorkspaceFile File;
-  final bool Available;
+  final bool Available, ReceiveOnly;
 
   @override
   Widget build(BuildContext Context) {
@@ -736,11 +751,15 @@ class _TransferCard extends StatelessWidget {
     );
     final Idle = File.Stage == 'idle';
     final Detail = switch (File.Stage) {
+      'idle' when ReceiveOnly => '收到后，由你在本机选择保存位置。',
       'idle' => Available ? '由对方确认后开始传输。' : '本次会话的文件通道尚未就绪。',
+      'incoming' when ReceiveOnly =>
+        '${_Bytes(File.SizeValue)} · 请选择新文件名，已有文件不会被覆盖。',
       'incoming' => _Bytes(File.SizeValue),
       _ when File.Moving =>
         '${_Bytes(File.Completed)} / ${_Bytes(File.SizeValue)}',
-      _ => '${File.Incoming ? '接收' : '发送'} · ${_Bytes(File.SizeValue)}',
+      _ =>
+        '${File.Incoming || ReceiveOnly ? '接收' : '发送'} · ${_Bytes(File.SizeValue)}',
     };
     return DecoratedBox(
       decoration: WorkspacePanel(
@@ -757,7 +776,7 @@ class _TransferCard extends StatelessWidget {
                 WorkspaceGlyph(
                   Idle
                       ? WorkspaceSymbols.Folder
-                      : File.Incoming
+                      : File.Incoming || ReceiveOnly
                       ? WorkspaceSymbols.FileDown
                       : WorkspaceSymbols.FileUp,
                   SizeValue: 34,
@@ -778,7 +797,9 @@ class _TransferCard extends StatelessWidget {
                       Tooltip(
                         message: Idle ? '' : File.Name,
                         child: Text(
-                          Idle ? '选择要发送的文件' : File.Name,
+                          Idle
+                              ? (ReceiveOnly ? '本机接收文件' : '选择要发送的文件')
+                              : File.Name,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: ThemeValue.textTheme.bodyMedium,

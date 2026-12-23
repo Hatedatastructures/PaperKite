@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
@@ -27,19 +26,11 @@ class WorkspaceGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext Context) {
     if (defaultTargetPlatform == TargetPlatform.windows) {
-      final Fluent = fluent.FluentTheme.of(Context);
-      // Windows 11 SettingsCard 官方规范：直接呈现 20px Segoe Fluent 图标，无多余色块方框。
       return ExcludeSemantics(
         child: SizedBox(
           width: 24,
           height: 24,
-          child: Center(
-            child: WorkspaceIcon(
-              IconValue,
-              SizeValue: 20,
-              ColorValue: Fluent.resources.textFillColorPrimary,
-            ),
-          ),
+          child: Center(child: FluentLineIcon(IconValue, SizeValue: 18)),
         ),
       );
     }
@@ -72,6 +63,7 @@ class WorkspaceDialog extends StatefulWidget {
     this.Description,
     this.Width = 430,
     this.Inline = false,
+    this.Opaque = false,
   });
 
   final String Title;
@@ -81,6 +73,7 @@ class WorkspaceDialog extends StatefulWidget {
   final List<Widget> Actions;
   final double Width;
   final bool Inline;
+  final bool Opaque;
 
   @override
   State<WorkspaceDialog> createState() => _WorkspaceDialogState();
@@ -99,7 +92,6 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
   Widget build(BuildContext Context) {
     final ThemeValue = Theme.of(Context);
     final ColorsValue = ThemeValue.colorScheme;
-    final Dark = ThemeValue.brightness == Brightness.dark;
     final Windows = defaultTargetPlatform == TargetPlatform.windows;
     final T = Windows ? FluentTokens.FromContext(Context) : null;
     final Shape = RoundedRectangleBorder(
@@ -110,7 +102,7 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
     );
     final Header = Row(
       children: [
-        if (!widget.Inline && !Windows) ...[
+        if (!widget.Inline) ...[
           WorkspaceGlyph(widget.IconValue, SizeValue: 34),
           const SizedBox(width: 12),
         ],
@@ -177,13 +169,12 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
       ),
     );
     if (widget.Inline) {
-      // Windows 远控会话中的二级弹出面板（虚拟屏设置 / 详细画质）统一采用与 Win32 1/2/3 级菜单
-      // 完全一致的实底色阶，外框圆角与边框由宿主 Win11 DWM（DWMWCP_ROUND + DWMWA_BORDER_COLOR）统一绘制。
+      // 独立会话浮窗由宿主裁剪圆角，内容透出同一层背景。
       final FlyoutSurface = Windows
-          ? (Dark ? const Color(0xFF2C2C2C) : const Color(0xFFFFFFFF))
+          ? Colors.transparent
           : ColorsValue.surfaceContainerLowest;
       final FlyoutDivider = Windows
-          ? (Dark ? const Color(0xFF3D3D3D) : const Color(0xFFE5E5E5))
+          ? T!.DividerStroke
           : ColorsValue.outlineVariant;
       return Material(
         color: FlyoutSurface,
@@ -245,52 +236,55 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
         titlePadding: EdgeInsets.zero,
         contentPadding: EdgeInsets.zero,
         actionsPadding: EdgeInsets.zero,
-        backgroundColor: T!.CardBg,
+        backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         elevation: 8,
-        shadowColor: Colors.black.withValues(alpha: Dark ? 0.38 : 0.14),
+        shadowColor: T!.ShadowColor,
         shape: Shape,
         clipBehavior: Clip.antiAlias,
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: widget.Width + 48,
-            maxHeight: 620,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 14),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Header,
-                      Flexible(child: Body),
-                    ],
+        content: WinUiFlyout(
+          Opaque: widget.Opaque,
+          Child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: widget.Width + 48,
+              maxHeight: 620,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 22, 24, 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Header,
+                        Flexible(child: Body),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              Material(
-                color: T.MicaBase,
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border(top: BorderSide(color: T.CardStroke)),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 14,
-                  ),
-                  child: OverflowBar(
-                    alignment: MainAxisAlignment.end,
-                    spacing: 8,
-                    children: widget.Actions,
+                Material(
+                  color: T.MicaBase,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(color: T.CardStroke)),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 14,
+                    ),
+                    child: OverflowBar(
+                      alignment: MainAxisAlignment.end,
+                      spacing: 8,
+                      children: widget.Actions,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );

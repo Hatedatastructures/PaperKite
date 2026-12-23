@@ -5,6 +5,8 @@
 #include "Runtime/DeviceList.hpp"
 #include "Runtime/Helpers.hpp"
 #include <platform/phonecontrol/PhoneControl.hpp>
+#include <platform/windows/detail/AdapterPolicy.hpp>
+#include <platform/windows/detail/DiscoveryCache.hpp>
 #include <runtime/terminal/TerminalHost.hpp>
 
 #include <algorithm>
@@ -26,6 +28,50 @@ namespace
     {
         if (!Condition)
             throw std::runtime_error(Label);
+    }
+
+    auto CheckProxyRouting() -> void
+    {
+        using lr::windows::detail::AdapterKind;
+        using lr::windows::detail::ClassifyAdapter;
+        Check(ClassifyAdapter(true, nullptr, L"Wi-Fi") == AdapterKind::Physical, "hardware lost");
+        Check(ClassifyAdapter(false, L"Wintun Userspace Tunnel", nullptr) == AdapterKind::Excluded,
+            "unidentified tunnel became a LAN interface");
+        for (const auto* Name : {L"Clash Verge", L"MiHoMo", L"FlClash", L"sing-box"})
+        {
+            Check(ClassifyAdapter(false, L"WireGuard Tunnel", Name) == AdapterKind::Excluded &&
+                    ClassifyAdapter(true, Name, L"Ethernet") == AdapterKind::Excluded,
+                "proxy adapter selected for discovery");
+        }
+        for (const auto* Name : {L"TAILSCALE", L"NetBird", L"ZeroTier", L"WireGuard", L"EasyTier"})
+        {
+            Check(ClassifyAdapter(false, L"Wintun Userspace Tunnel", Name) == AdapterKind::Mesh,
+                "named mesh interface was lost");
+        }
+        Interface Tunnel{*IPv4::Parse("100.70.1.1"), 32, 13, "fixture"};
+        const auto Remote = *IPv4::Parse("100.115.10.1");
+        Check(!Tunnel.Allows(Remote), "non-mesh /32 accepted a remote host");
+        Tunnel.Mesh = true;
+        Check(Tunnel.Allows(Remote) && !Tunnel.Allows(Tunnel.Address) &&
+                !Tunnel.Allows(*IPv4::Parse("100.128.0.1")), "invalid point-to-point scope");
+        for (const auto* Text : {"198.18.0.1", "198.19.255.254"})
+        {
+            const auto Fake = *IPv4::Parse(Text);
+            Check(!Fake.IsLocalRange() && !Fake.IsPublicUnicast() && !ValidHubAddress(Fake),
+                "benchmark/fake-IP range treated as a real endpoint");
+        }
+        InternetSettings Saved;
+        Saved.RouteMode = RouteMode::SplitProxy;
+        Saved.Enabled = Saved.UseHub = true;
+        Saved.HubAddress = *IPv4::Parse("127.0.0.1");
+        Saved.HubCertificate = Digest{};
+        Saved.Proxy = {ProxyType::HttpConnect, "127.0.0.1", 7890, {}, {}};
+        const auto Loaded = DecodeInternet(EncodeInternet(Saved));
+        Check(Loaded.RouteMode == RouteMode::SplitProxy && Loaded.Proxy == Saved.Proxy &&
+                ProxyForHub(Loaded.RouteMode) && !runtime::HubOnlyReceiving(Loaded) &&
+                ProxyForHub(RouteMode::Proxy) && !ProxyForHub(RouteMode::Automatic),
+            "split proxy setting lost its route or local listener");
+        std::cout << "PASS physical, mesh, proxy TUN, fake-IP and split proxy settings\n";
     }
 
     auto DecodePreviewFrame(std::span<const std::uint8_t> Body) -> std::optional<PreviewFrame>
@@ -104,9 +150,64 @@ namespace
             DiscoveredDevice{"second", "Windows", A, Next, {}, true},
             DiscoveredDevice{"second", "Windows", B, Next, {}}};
         const auto Rows = runtime::DeviceRows(State, Self, Devices, {}, {});
-        Check(Rows.size() == 2 && Rows[0].Id == Hex(Other) && Rows[0].TrustedLanDirect &&
-            Rows[0].Address == A && Rows[1].Address == B && !Rows[1].TrustedLanDirect,
-            "first matching address or fingerprint changed");
+        Check(Rows.size() == 2 && Rows[0].Id == Hex(Other) && !Rows[0].TrustedLanDirect &&
+            Rows[1].Id == Hex(Next) && Rows[1].Address == A && Rows[1].TrustedLanDirect,
+            "matching address absorbed another device's discovery flags");
+        const auto Reused = runtime::DeviceRows(State, Self, {&Devices[1], 1}, {}, {});
+        const auto Old = std::ranges::find(Reused, Hex(Other), &runtime::DeviceRow::Id);
+        Check(Old != Reused.end() && !Old->Nearby && !Old->TrustedLanDirect,
+            "old peer became visible when a new one reused the address");
+    }
+
+    auto CheckDiscoveryCache() -> void
+    {
+        using namespace std::chrono_literals;
+        for (const std::string Port : {"0", "65535", "65536", "4294967297", "-1", ""})
+        {
+            const bool Valid = Port == "65535";
+            std::string Offer = std::string(runtime::DirectVideoOfferPrefix) + Port + ":" +
+                std::string(64, 'a') + "\r\n";
+            std::string Answer = std::string(runtime::DirectVideoAnswerPrefix) + Port + "\r\n";
+            std::uint16_t Value = 0;
+            Digest Key{};
+            Check(runtime::StripDirectVideoOffer(Offer, Value, Key) == Valid &&
+                runtime::StripDirectVideoAnswer(Answer).has_value() == Valid,
+                "invalid video port accepted or valid port rejected");
+        }
+        lr::windows::detail::DiscoveryCache Cache;
+        const auto Start = Clock::time_point{};
+        const Address A{IPv4{0x0a000002}}, B{IPv4{0x0a000003}};
+        DiscoveredDevice First{"first", "Windows", A, Digest{1}, AccountTagDigest{7}, true};
+        DiscoveredDevice Second{"second", "Windows", B, Digest{2}, {}};
+        Check(Cache.Observe(First, Start, 15s) && Cache.Observe(Second, Start, 15s), "missing discovery");
+        Second.Address = A;
+        Check(Cache.Observe(Second, Start + 1s, 15s), "DHCP reassignment not propagated");
+        Check(Cache.Snapshot(Start + 1s) == std::vector{Second}, "stale account tag or address survived");
+        Check(!Cache.Observe({"legacy", "Windows", A}, Start + 2s, 30s), "legacy data replaced identity");
+        Second.AccountTag = AccountTagDigest{9};
+        Check(Cache.Observe(Second, Start + 2s, 15s), "login was not visible");
+        Second.AccountTag.reset();
+        Check(Cache.Observe(Second, Start + 2s, 15s) && !Cache.Snapshot(Start + 2s)[0].AccountTag,
+            "signed out device retained the account tag");
+        Second.PhoneReady = true;
+        Check(Cache.Observe(Second, Start + 3s, 15s), "phone readiness did not notify UI");
+        Check(!Cache.Expire(Start + 17s) && Cache.Expire(Start + 18s), "wrong beacon deadline");
+        for (unsigned Index = 0; Index < 65; ++Index)
+        {
+            First.Address.Ip.Value = 0x0a000010u + Index;
+            First.Fingerprint = Digest{static_cast<std::uint8_t>(Index)};
+            Check(Cache.Observe(First, Start + 20s, 15s) == (Index < 64), "discovery cap was ignored");
+        }
+        Check(Cache.Observe(Second, Start + 36s, 15s), "expired slots held discovery capacity");
+        First.Address = {A.Ip, phone::PhoneControlPort};
+        Check(Cache.Observe(First, Start + 36s, 15s) && Cache.Snapshot(Start + 36s).size() == 2,
+            "different control ports at the same address were merged");
+        const std::array Original{Interface{IPv4{0x0a000001}, 24, 2, "original"}};
+        const std::array Moved{Interface{IPv4{0x0a000101}, 24, 3, "moved"}};
+        Check(!Cache.KeepNetworks(Original) && Cache.KeepNetworks(Moved) && Cache.Snapshot(Start + 36s).empty(),
+            "network transition kept stale candidates or erased live candidates");
+        Check(Cache.Observe(Second, Start + 36s, 15s), "network could not be repopulated");
+        Check(Cache.KeepNetworks({}) && Cache.Snapshot(Start + 37s).empty(), "disabled discovery kept peers");
     }
 
     auto CheckFormatConfirmation()
@@ -249,7 +350,10 @@ auto main() -> int
 try
 {
     CheckSourceLimits();
+    CheckProxyRouting();
     CheckDeviceRows();
+    CheckDiscoveryCache();
+    std::cout << "DHCP reuse, discovery expiration, capacity and network switch passed\n";
     std::cout << "1024 native workspace visibility combinations and address collisions passed\n";
     CheckFormatConfirmation();
     CheckMediaProgress();
@@ -282,6 +386,37 @@ try
         const auto B = runtime::ResolveWindowQuality(Balanced, Fixed, Source, true, nullptr, {});
         Check(A.MaxWidth == B.MaxWidth && A.MaxHeight == B.MaxHeight && A.Codec == B.Codec &&
                 A.Fps == B.Fps && A.Kbps == B.Kbps && B.Kbps == Balanced.Kbps, "ignored local limits");
+    }
+
+    for (const bool Local : {false, true})
+    {
+        auto Policy = AutomaticQuality;
+        Policy.DataSaver = true;
+        const auto Dynamic = runtime::ResolveSourceQuality(AutomaticVideo, Policy,
+            {3840, 2160, 144}, Local, 165, 1000000);
+        Check(Dynamic == runtime::ResolveSourceQuality(AutomaticVideo, AutomaticQuality,
+            {3840, 2160, 144}, Local, 165, 1000000), "dynamic saver changed automatic source quality");
+    }
+
+    {
+        auto Video = AutomaticVideo;
+        Video.Fps = 144;
+        const SourceCapabilities Display{3840, 2160, 144};
+        const auto Auto = InitialSourceQuality(Video, Display, VideoCodec::Hevc, true);
+        const auto Internet = InitialSourceQuality(Video, Display, VideoCodec::Hevc, false);
+        Check(Auto.Kbps == 192000 && Internet.Kbps == 115200, "4K144 automatic bitrate");
+        auto Manual = Auto;
+        Manual.Kbps = 100000;
+        Check(VideoForWire(Manual).Kbps == 100000, "manual HEVC target");
+        Manual.NetworkKbps = 100000;
+        Check(VideoForWire(Manual).Kbps == 80000, "explicit 100 Mbps network budget");
+        Manual.Codec = VideoCodec::H264;
+        Check(VideoForWire(Manual).Kbps == 50000, "H.264 encoder limit");
+        auto Fixed = AutomaticQuality;
+        Fixed.AdaptBitrate = false;
+        Check(runtime::ResolveSourceQuality(Video, Fixed, Display, true, 144, 1000000).Kbps == 12000,
+            "explicit 12 Mbps target confused with auto");
+        std::cout << "4K144 HEVC LAN auto=192000 WAN auto=115200 manual=100000 budget=80000 H264=50000 kbps\n";
     }
 
     // G03: GamepadHost 4-slot state & disconnect release-all

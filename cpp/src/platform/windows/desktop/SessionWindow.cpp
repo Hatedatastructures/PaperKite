@@ -54,12 +54,14 @@ namespace lr::windows
                     throw std::runtime_error("cannot register video renderer");
                 }
                 Setup.hbrBackground = nullptr;
+                Setup.style = CS_DROPSHADOW;
                 Setup.lpszClassName = detail::PanelClass;
                 Setup.lpfnWndProc = PanelProc;
                 if (!RegisterClassW(&Setup))
                 {
                     throw std::runtime_error("cannot register session panel");
                 }
+                Setup.style = 0;
                 Setup.lpszClassName = detail::ModeScrollClass;
                 Setup.lpfnWndProc = ModeScrollProc;
                 if (!RegisterClassW(&Setup))
@@ -94,7 +96,7 @@ namespace lr::windows
         State::RegisterWindowClasses(Instance);
         auto& Self = *this;
         const auto Name = std::wstring(Title);
-        constexpr std::wstring_view Prefix = L"LanRemote · ";
+        constexpr std::wstring_view Prefix = L"PaperKite · ";
         const auto DeviceTitle = Title.starts_with(Prefix) ? Title.substr(Prefix.size()) : Title;
         Self.DeviceName = DeviceTitle.empty() ? L"远端设备" : DeviceTitle;
         Self.InitialFitPending = true;
@@ -102,7 +104,7 @@ namespace lr::windows
         Self.InitialSourceWidth = Self.InitialSourceHeight = 0;
         if (!CreateWindowExW(0, detail::SessionClass, Name.c_str(),
                 (WS_OVERLAPPEDWINDOW & ~WS_SYSMENU) | WS_CLIPCHILDREN,
-                CW_USEDEFAULT, CW_USEDEFAULT, 1100, 690, nullptr, nullptr, Instance, &Self))
+                CW_USEDEFAULT, CW_USEDEFAULT, 1160, 724, nullptr, nullptr, Instance, &Self))
         {
             throw std::runtime_error("cannot create session window");
         }
@@ -135,9 +137,8 @@ namespace lr::windows
         Self.RendererHandle.store(Self.Renderer, std::memory_order_release);
         const auto MakePopup = [&](const wchar_t* Label)
         {
-            return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, detail::PanelClass, Label,
-                WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Self.Window, nullptr, Instance,
-                &Self);
+            return CreateWindowExW(detail::MenuExtendedStyle, detail::PanelClass, Label,
+                detail::MenuWindowStyle, 0, 0, 1, 1, Self.Window, nullptr, Instance, &Self);
         };
         Self.Panel = MakePopup(L"会话控制");
         Self.SubPanel = MakePopup(L"二级菜单");
@@ -429,6 +430,7 @@ namespace lr::windows
                 Self.InitialSourceHeight = Tools.SourceHeight;
             }
             Self.FitInitialWindow();
+            Self.Layout();
         }
         if (ResetInput)
         {

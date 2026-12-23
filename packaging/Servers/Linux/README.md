@@ -1,4 +1,8 @@
-# LanRemote Server · Linux amd64
+# PaperKite（纸鸢）服务端 · Linux amd64
+
+离线部署请解压 `PaperKite-Server-<版本>-linux-amd64-compose.zip`，进入 `PaperKite-Server-Linux` 目录执行下方命令。已有部署继续使用原配置目录、`lanremote-server` Compose 项目和 `lanremote-hub`、`lanremote-coturn` 镜像名。
+
+GitHub 发布的 `PaperKite-Server-<版本>-linux-amd64.tar.gz` 仅含本说明及原生 `lanremote-hub`、`lanremote-turn` 程序。已有原生部署可在保留配置和证书的前提下替换两项程序。下方离线部署命令需要完整的 Compose ZIP。
 
 在拥有可达公网 IPv4 的 Linux 服务器上解压本包。准备 Docker Engine、Compose v2、Python 3 和 OpenSSL CLI。在普通管理员账户下创建配置。`--device` 填写两端桌面应用显示的设备证书 SHA-256。`--public-ip` 填写从互联网实际可达的服务器地址。
 

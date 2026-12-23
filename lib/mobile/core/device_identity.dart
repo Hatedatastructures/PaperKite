@@ -57,6 +57,13 @@ class MobileStore {
 
 class DeviceIdentity {
   DeviceIdentity(this.Certificate, this.Key);
+  static const DefaultName = 'PaperKite Mobile';
+  // 较早的 Windows 客户端通过平台后缀识别未广播系统信息的移动端。
+  static String PairingName(String System) => switch (System) {
+    'ios' => '$DefaultName (iOS)',
+    'android' => '$DefaultName (Android)',
+    _ => DefaultName,
+  };
   final String Certificate;
   final String Key;
 
@@ -64,7 +71,7 @@ class DeviceIdentity {
     final Keys = CryptoUtils.generateEcKeyPair();
     final Private = Keys.privateKey as ECPrivateKey;
     final Request = X509Utils.generateEccCsrPem(
-      {'CN': 'LanRemote Mobile'},
+      {'CN': DefaultName},
       Private,
       Keys.publicKey as ECPublicKey,
     );

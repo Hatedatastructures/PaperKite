@@ -472,10 +472,13 @@ namespace lr::windows
         }
         auto* Self = reinterpret_cast<SessionWindow::State*>(GetWindowLongPtrW(Hwnd, GWLP_USERDATA));
         const HWND Owner = Self ? Self->Window : GetWindow(Hwnd, GW_OWNER);
+        if (const auto Result = detail::MenuFrame(Hwnd, Message, WParam, LParam,
+                Self && Self->PopupGlassActive(Hwnd)))
+        {
+            return *Result;
+        }
         switch (Message)
         {
-        case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
         case WM_ACTIVATE:
             if (Self && LOWORD(WParam) == WA_INACTIVE)
             {
@@ -504,10 +507,15 @@ namespace lr::windows
             }
             break;
         case WM_ERASEBKGND:
+            return TRUE;
+        case WM_PAINT:
             if (Self)
             {
-                Self->PaintPanelBackground(Hwnd, reinterpret_cast<HDC>(WParam));
-                return TRUE;
+                PAINTSTRUCT Paint{};
+                const auto Dc = BeginPaint(Hwnd, &Paint);
+                Self->PaintPanelBackground(Hwnd, Dc);
+                EndPaint(Hwnd, &Paint);
+                return 0;
             }
             break;
         case WM_MOUSEMOVE:
@@ -761,8 +769,11 @@ namespace lr::windows
             break;
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
+        case WM_DWMCOMPOSITIONCHANGED:
         case WM_DWMCOLORIZATIONCOLORCHANGED:
         case WM_THEMECHANGED:
+            if (Message == WM_THEMECHANGED)
+                ++detail::GlassSurface::ThemeGeneration;
             Self->ApplyTheme();
             break;
         case WM_CTLCOLORSTATIC:

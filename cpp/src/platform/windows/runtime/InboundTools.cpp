@@ -1,8 +1,10 @@
 #include "Runtime/State.hpp"
 
+#include <base/AsyncRuntime.hpp>
 #include <base/Capabilities.hpp>
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/Display.hpp>
+#include <platform/windows/ReceiverFiles.hpp>
 #include <runtime/terminal/Terminal.hpp>
 
 #include <algorithm>
@@ -23,9 +25,11 @@ namespace lr::windows
             First.Kind == Kind::ToolCapabilities)
         {
             const bool Shell = !Options.ManagedReceiver && terminal::Terminal::Available();
+            const bool Files = Options.FileTransfer && Options.FileReceiving &&
+                (!Options.ManagedReceiver || (Options.FileRelay && Options.FileRelay->Enabled()));
             const bool Clipboard = !Options.ManagedReceiver && HasClipboard();
             const std::uint8_t LegacyMask = static_cast<std::uint8_t>(
-                (Options.FileTransfer && !Options.ManagedReceiver ? 1 : 0) | (Shell ? 2 : 0) |
+                (Files ? 1 : 0) | (Shell ? 2 : 0) |
                 4 | (Clipboard ? 16 : 0));
             Bytes Capabilities{LegacyMask};
             if (!First.Body.empty())
@@ -34,9 +38,10 @@ namespace lr::windows
                 CapabilityFlag Extended = Cap::DesktopControl | Cap::ViewOnly |
                     Cap::MultiDisplay | Cap::PrivacyScreen | Cap::WakeOnLan | Cap::Gamepad |
                     Cap::GameLibrary | Cap::PreviewWall | Cap::DevPreview;
-                if (Options.FileTransfer && !Options.ManagedReceiver)
+                if (Files)
                 {
-                    Extended = Extended | Cap::Files | Cap::FileResume;
+                    Extended = Extended | Cap::Files;
+                    if (!Options.ManagedReceiver) Extended = Extended | Cap::FileResume;
                 }
                 if (Shell)
                 {
@@ -74,19 +79,98 @@ namespace lr::windows
             }
             co_return true;
         }
-        if (First.Kind == Kind::PreviewSnapshotReq &&
-            (First.Body.empty() || (First.Body.size() == 1 && First.Body[0] == 1)))
+        if (First.Kind == Kind::PreviewSnapshotReq)
         {
             const bool Authorized = Trust.Find(Fingerprint) != nullptr || LanAccountAuthorized;
-            const bool WallpaperOnly = First.Body.size() == 1 && First.Body[0] == 1;
+            const bool Detail = (First.Body.size() == 2 || First.Body.size() == 2 + Digest{}.size()) &&
+                First.Body[0] == 1 && (First.Body[1] == 2 || First.Body[1] == 3);
+            const bool Native = Detail && First.Body[1] == 3;
+            const bool WallpaperOnly = Detail || (First.Body.size() == 1 && First.Body[0] == 1);
+            if (!WallpaperOnly && !First.Body.empty())
+            {
+                co_await Reject(Wire, Rejection::Protocol);
+                co_return true;
+            }
             if (!Authorized || (!WallpaperOnly && Options.ManagedReceiver))
             {
                 co_await Reject(Wire, Rejection::Untrusted);
             }
+            else if (!LinkAllowed() || !(Wire->ViaHub() ? CanUseRoute(MediaRoute::TurnTls, true)
+                                                         : CanUseRoute(MediaRoute::Lan)))
+            {
+                co_await Reject(Wire, Rejection::Internet);
+            }
+            else if (WallpaperOnly)
+            {
+                // 磁盘和 WIC 不占用控制通道线程。撤销授权会替换缓存，即使重新配对也不交付旧响应。
+                const auto Cache = WallpaperCache_;
+                const auto Generation = AccountGeneration;
+                const auto Tag = Account.LanTag;
+                const bool DirectoryPeer = IsCachedAccountPeer(Fingerprint);
+                const auto Guard = asio::make_work_guard(Io);
+                const auto Read = [Cache, this, Detail, Native, Request = First.Body]
+                {
+                    std::scoped_lock Lock(Cache->Mutex);
+                    Bytes Frame;
+                    if (Options.TestPattern)
+                    {
+                        if (Options.TestWallpaper) Frame = Options.TestWallpaper();
+                    }
+                    else if (const auto Image = (Native ? Cache->Native : Detail ? Cache->Detail : Cache->Sampler)
+                                  .CaptureWallpaper())
+                    {
+                        Frame = EncodePreviewFrame(*Image);
+                    }
+                    if (Detail && Request.size() > 2 && Frame.size() > PreviewSampler::HeaderBytes &&
+                        std::ranges::equal(std::span(Request).subspan(2),
+                            runtime::Sha256Concat({std::span(Frame).subspan(PreviewSampler::HeaderBytes)})))
+                        return Bytes{PreviewSampler::Unchanged};
+                    return Frame;
+                };
+                auto Body = co_await AsyncRuntime::CoRunCompute(AsyncRuntime::Shared().ComputePool(), Read);
+                if (Closing || !Wire->Open()) co_return true;
+                const auto Allowed = [&]
+                {
+                    const bool SameAccount = LanAccountAuthorized && Generation == AccountGeneration &&
+                        Tag == Account.LanTag && (!DirectoryPeer || IsCachedAccountPeer(Fingerprint));
+                    return !Closing && Wire->Open() && Cache == WallpaperCache_ && LinkAllowed() &&
+                        (Trust.Find(Fingerprint) || SameAccount) && (Wire->ViaHub()
+                            ? CanUseRoute(MediaRoute::TurnTls, true) : CanUseRoute(MediaRoute::Lan));
+                };
+                const auto Limit = Native ? PreviewSampler::NativeBytes
+                    : Detail ? PreviewSampler::DetailBytes : PreviewSampler::MaxPayloadBytes;
+                if (Body.size() > Limit + PreviewSampler::HeaderBytes) Body.clear();
+                if (!Allowed())
+                    co_await Reject(Wire, Rejection::Untrusted);
+                else if (!Detail || Body.size() <= 1)
+                    co_await Wire->Write(Kind::PreviewSnapshotData, std::move(Body), runtime::WireWait);
+                else
+                {
+                    // TLS 有序可靠，首段前四字节为总长度。每段写入前重新核对撤权和路由状态。
+                    const auto Total = Body.size();
+                    for (std::size_t Offset = 0; Offset < Total; Offset += PreviewSampler::ChunkBytes)
+                    {
+                        if (!Allowed())
+                        {
+                            co_await Reject(Wire, Rejection::Untrusted);
+                            break;
+                        }
+                        Bytes Part;
+                        const auto End = std::min(Offset + PreviewSampler::ChunkBytes, Total);
+                        Part.reserve(End - Offset + 4);
+                        if (Offset == 0)
+                        {
+                            for (const unsigned Shift : {24u, 16u, 8u, 0u})
+                                Part.push_back(static_cast<std::uint8_t>(Total >> Shift));
+                        }
+                        Part.insert(Part.end(), Body.begin() + Offset, Body.begin() + End);
+                        co_await Wire->Write(Kind::PreviewSnapshotData, std::move(Part), runtime::WireWait);
+                    }
+                }
+            }
             else
             {
-                const auto Frame = WallpaperOnly
-                    ? Preview_.CaptureWallpaper()
+                const auto Frame = Options.TestPattern ? std::nullopt
                     : Preview_.Capture(Privacy_.State().BlankDisplayActive, UserDesktopActive());
                 co_await Wire->Write(Kind::PreviewSnapshotData,
                     Frame ? EncodePreviewFrame(*Frame) : Bytes{}, runtime::WireWait);
@@ -96,9 +180,20 @@ namespace lr::windows
         if (First.Kind == Kind::HostInfoReq && First.Body.empty())
         {
             const bool Authorized = Trust.Find(Fingerprint) != nullptr || LanAccountAuthorized;
+            const bool AllowedRoute = Wire->ViaHub() ? CanUseRoute(MediaRoute::TurnTls, true)
+                                                     : CanUseRoute(MediaRoute::Lan);
             if (!Authorized)
             {
                 co_await Reject(Wire, Rejection::Untrusted);
+            }
+            else if (!AllowedRoute || !LinkAllowed())
+            {
+                co_await Reject(Wire, Rejection::Internet);
+            }
+            else if (Options.TestPattern)
+            {
+                auto Body = Options.TestHostInfo ? Options.TestHostInfo() : Bytes{};
+                co_await Wire->Write(Kind::HostInfoReply, std::move(Body), runtime::WireWait);
             }
             else
             {
@@ -107,7 +202,7 @@ namespace lr::windows
                     : std::nullopt;
                 const auto VirtualStatus = Active && Active->Display.IsVirtual
                     ? DisplayStatus::Available
-                    : Options.TestPattern ? DisplayStatus::Denied : ProbeVirtualDisplay();
+                    : ProbeVirtualDisplay();
                 co_await Wire->Write(Kind::HostInfoReply, runtime::CollectHostSpecsJson(ActiveIp, VirtualStatus),
                     runtime::WireWait);
             }
@@ -227,7 +322,7 @@ namespace lr::windows
                     ? *Saved
                     : Peer{Fingerprint, "Same-Account Device", {}, true, std::nullopt};
                 auto Request = terminal::ReadOpenRequest(First);
-                const bool Approved = (LanAccountAuthorized || CanSkipPairedConsent(Owner))
+                const bool Approved = (LanAccountAuthorized || CanSkipPairedConsent(Owner, Wire))
                     ? true
                     : co_await Ask(Wire, Owner, false, false, SessionTool::Terminal,
                           Request.DirectoryLabel);

@@ -22,7 +22,7 @@ namespace lr::windows
                 FillRect(Dc, &Bounds, Black);
                 SetBkMode(Dc, TRANSPARENT);
                 SetTextColor(Dc, RGB(140, 148, 160));
-                DrawTextW(Dc, L"LanRemote 隐私屏已开启 · 本机按 Esc 或 Ctrl+Alt+Del 可随时解除", -1,
+                DrawTextW(Dc, L"PaperKite 隐私屏已开启 · 本机按 Esc 或 Ctrl+Alt+Del 可随时解除", -1,
                     &Bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 EndPaint(Window, &Paint);
                 return 0;
@@ -95,7 +95,7 @@ namespace lr::windows
             const int Height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             const HWND Window = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-                PrivacyWindowClass, L"LanRemote Privacy", WS_POPUP, Left, Top, Width, Height, nullptr,
+                PrivacyWindowClass, L"PaperKite Privacy", WS_POPUP, Left, Top, Width, Height, nullptr,
                 nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!Window)
             {

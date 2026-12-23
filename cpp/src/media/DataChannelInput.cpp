@@ -132,6 +132,9 @@ namespace lr::media
     auto Endpoint::EndpointState::ReceiveInput(GBytes* Message, bool Motion)
         -> void
     {
+#ifdef _WIN32
+        if (!Motion && ReceiveRegion(Message)) return;
+#endif
         if (!Message || Stopping || !Options.Input)
         {
             return;
@@ -139,6 +142,7 @@ namespace lr::media
         gsize Size = 0;
         const auto* Raw = static_cast<const std::uint8_t*>(g_bytes_get_data(Message, &Size));
         const std::span<const std::uint8_t> Packet(Raw, Size);
+        InputBytes.fetch_add(Size, std::memory_order_relaxed);
         std::scoped_lock Lock(InputMutex);
         if (InputClosed || Stopping)
         {
@@ -246,6 +250,12 @@ namespace lr::media
             &OpenFlag);
         if (!Options.Sending)
         {
+#ifdef _WIN32
+            if (!Motion)
+                g_signal_connect(Candidate, "on-message-data",
+                    G_CALLBACK(+[](GstWebRTCDataChannel*, GBytes* Packet, gpointer Data)
+                        { (void)static_cast<EndpointState*>(Data)->ReceiveRegion(Packet); }), this);
+#endif
 #ifndef _WIN32
             if (!Motion)
             {
@@ -354,6 +364,21 @@ namespace lr::media
         }
     }
 
+#ifdef _WIN32
+    auto Endpoint::EndpointState::SendRegion(std::span<const std::uint8_t> Data) noexcept -> bool
+    {
+        detail::GObjectPtr<GstWebRTCDataChannel> Reliable;
+        {
+            std::scoped_lock Lock(Mutex);
+            if (Stopping || !Channel || !ChannelIsOpen) return false;
+            Reliable.reset(static_cast<GstWebRTCDataChannel*>(g_object_ref(Channel)));
+        }
+        if (BufferedInput(Reliable.get()) > 1024 || !SendInputPacket(Reliable.get(), Data)) return false;
+        Damage.BytesUsed += Data.size();
+        return true;
+    }
+#endif
+
     bool Endpoint::DataReady() const
     {
         return State->ChannelIsOpen.load(std::memory_order_acquire);
@@ -403,6 +428,7 @@ namespace lr::media
             WriteSequence(PacketBytes.last<4>(), ++S.MotionSequence);
             if (SendInputPacket(MotionChannel.get(), Packet))
             {
+                S.InputBytes.fetch_add(Packet.size(), std::memory_order_relaxed);
                 return InputSendResult::Sent;
             }
         }
@@ -428,12 +454,14 @@ namespace lr::media
             {
                 return InputSendResult::Unavailable;
             }
+            S.InputBytes.fetch_add(Packet.size(), std::memory_order_relaxed);
             S.UnconfirmedPointer.reset();
         }
         else if (!SendInputPacket(Reliable.get(), Value))
         {
             return InputSendResult::Unavailable;
         }
+        else S.InputBytes.fetch_add(Value.size(), std::memory_order_relaxed);
         if (Event.Kind == InputKind::Release || Event.Kind == InputKind::DisplayTarget ||
             Event.Kind == InputKind::Move)
         {

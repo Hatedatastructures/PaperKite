@@ -5,10 +5,10 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/device_directory.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/core/lan_link.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/device_directory.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/core/lan_link.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
 
 class _Wire extends Fake implements LanLink {
   final Sending = Completer<void>();

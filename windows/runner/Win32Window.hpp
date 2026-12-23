@@ -25,7 +25,7 @@ public:
     Win32Window();
     virtual ~Win32Window();
 
-    /// 在主显示器工作区居中创建固定尺寸的工作区窗口。
+    /// 按主显示器工作区和 DPI 确定固定外框并居中创建主窗口。
     /// @param Title 创建期间借用的窗口标题。
     /// @return 原生窗口和内容是否均已创建。
     [[nodiscard]] auto CreateWorkspace(const std::wstring& Title)
@@ -62,7 +62,7 @@ protected:
     // setup. Subclasses should return false if setup fails.
     virtual bool OnCreate();
 
-    // Called when Destroy is called.
+    /// 每个窗口在 WM_DESTROY 时调用一次，原生句柄保留到 WM_NCDESTROY。
     virtual void OnDestroy();
 
 private:
@@ -82,10 +82,22 @@ private:
     // Update the window frame's theme to match the system theme.
     static void UpdateTheme(HWND const Window);
 
+    /// 在窗口线程按当前显示器重新适配主窗口，最小化期间推迟到恢复时处理。
+    /// @param Dpi WM_DPICHANGED 的目标 DPI，零值表示使用窗口当前 DPI。
+    /// @param Suggested 系统建议的目标外框，仅在调用中借用。为空时读取当前外框。
+    auto FitWorkspace(UINT Dpi = 0, const RECT* Suggested = nullptr) noexcept
+        -> void;
+
     bool QuitOnClose = false;
 
     /// 顶层工作区的物理尺寸，子窗口保留零值并由其宿主排版。
     SIZE WorkspaceSize_{};
+
+    /// 系统拖动期间允许跨越显示器边界，松开后再限制位置。
+    bool MovingWorkspace_ = false;
+
+    /// SetWindowPos 同步派发的位置和尺寸消息不重复触发适配。
+    bool FittingWorkspace_ = false;
 
     // window handle for top level window.
     HWND WindowHandle = nullptr;

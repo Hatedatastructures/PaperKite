@@ -4,6 +4,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
   WorkspaceController get _Model;
   int get _Page;
   void _PageTo(int Next);
+  void _ShowWindowsDevice(RemoteDevice Device);
 
   bool _DialogOpen = false;
   ({String Panel, int Generation})? _PendingPanel, _VisiblePanel;
@@ -11,6 +12,8 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
   Object? _WindowsNotice;
   int _NoticePage = 0;
   Map<String, String>? _LastConnect;
+  ({int RequestId, bool Connect, String? ExpectedId})? _AfterPair;
+  RemoteDevice? _LastPairTarget;
 
   void _SchedulePanel() {
     if (_PendingPanel == null || _DialogOpen) return;
@@ -23,8 +26,9 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
       }
       final Request = _PendingPanel!;
       _PendingPanel = null;
-      final View = _Model.View!;
-      if (!View.Ready || View.Generation != Request.Generation) return;
+      final View = _Model.View;
+      if (View == null || !View.Ready || View.Generation != Request.Generation)
+        return;
       if (Request.Panel == 'files') {
         _OpenFiles();
       } else if (!View.Hosting) {
@@ -91,8 +95,8 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
           barrierColor: MediaQuery.highContrastOf(context)
               ? null
               : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0x9c080a12)
-              : const Color(0x661c2033),
+              ? const Color(0x80000000)
+              : const Color(0x4D000000),
           builder: (Context) => Builder(Context),
           barrierLabel: '关闭对话框',
         );
@@ -121,23 +125,135 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
     _Dialog((_) => FileTransferDialog(_Model, View.Generation), Panel: 'files');
   }
 
-  void _Add([RemoteDevice? Device]) {
+  Future<void> _Add({RemoteDevice? Device, bool Paste = false}) async {
+    if (_DialogOpen || widget.ReceiverOnly || _Model.View?.CanConnect != true)
+      return;
     _LastConnect = null;
-    _Dialog((_) => AddDeviceDialog(_Model, Device: Device), Area: 'devices');
+    _AfterPair = null;
+    await _Dialog(
+      (_) => AddDeviceDialog(
+        _Model,
+        Device: Device,
+        PasteOnOpen: Paste,
+        OnSubmitted: (RequestId, Connect, ExpectedId) {
+          _LastPairTarget = Device;
+          _AfterPair = (
+            RequestId: RequestId,
+            Connect: Connect,
+            ExpectedId: ExpectedId,
+          );
+        },
+      ),
+      Area: 'devices',
+    );
+    if (!mounted || _AfterPair == null) return;
+    _PageTo(0);
+    _NoticePage = 0;
+    _ContinuePairing(_Model.View!);
+  }
+
+  /// 只消费用户刚提交的那次结果。对方也可能同时添加本机，不能凭名字猜测目标。
+  void _ContinuePairing(WorkspaceSnapshot View) {
+    final Request = _AfterPair;
+    if (Request == null) return;
+    if (_Model.Busy('session') ||
+        _Model.ConnectionIssue != null ||
+        View.Active ||
+        View.Approval != null ||
+        View.PairRequestId == null ||
+        View.PairRequestId! > Request.RequestId) {
+      _AfterPair = null;
+      return;
+    }
+    if (_DialogOpen || View.PairRequestId != Request.RequestId || View.Adding)
+      return;
+    final Device = View.PairedDesktop;
+    if (Device == null ||
+        (Request.ExpectedId != null &&
+            Device.Id.toLowerCase() != Request.ExpectedId)) {
+      _AfterPair = null;
+      return;
+    }
+    // 快照和对话框关闭可能先后到达。回到事件队列后再核对信任与取消状态，避免重入。
+    scheduleMicrotask(() {
+      if (!mounted || _AfterPair != Request) return;
+      _AfterPair = null;
+      final Latest = _Model.View;
+      final Current = Latest?.PairedDesktop;
+      if (Latest == null ||
+          Latest.PairRequestId != Request.RequestId ||
+          Current == null ||
+          Current.Id != Device.Id ||
+          _Page != 0 ||
+          _DialogOpen ||
+          _Model.Busy('session') ||
+          !_Model.CanStartConnection(Latest, Current))
+        return;
+      _ShowWindowsDevice(Current);
+      if (Request.Connect && !Latest.NetworkUnavailable)
+        _Manage(Current, 'connect');
+    });
+  }
+
+  void _RetryPairing() {
+    final Previous = _LastPairTarget;
+    final Target = Previous == null
+        ? null
+        : _Model.View?.DesktopDevices
+              .where(
+                (D) =>
+                    D.Id == Previous.Id &&
+                    D.NeedsPairing &&
+                    D.Tailnet == Previous.Tailnet,
+              )
+              .firstOrNull;
+    _Add(Device: Target);
   }
 
   Future<void> _SignInToDevices() async {
     await _Dialog((_) => AccountDialog(_Model), Area: 'account');
   }
 
+  Future<void> _OpenManualAddress(RemoteDevice Device) async {
+    final Previous = _LastConnect;
+    final Draft = Previous != null && Previous['id'] == Device.Id
+        ? Previous['address']
+        : null;
+    await _Dialog(
+      (_) => ManualAddressDialog(
+        DeviceName: Device.Name,
+        InitialAddress: Draft ?? '',
+        OnSubmit: (Address) async {
+          final Current = _Model.View;
+          if (Current == null ||
+              !Current.CanConnect ||
+              !Current.DesktopDevices.any(
+                (D) => D.Id == Device.Id && D.Trusted && !D.Hub,
+              )) {
+            return '设备或会话已变化，请重新选择已配对的电脑。';
+          }
+          final Args = {'id': Device.Id, 'address': Address};
+          _LastConnect = Args;
+          return _Model.Submit('connect', Args);
+        },
+      ),
+      Area: 'device-${Device.Id}',
+      AllowHostControl: true,
+    );
+  }
+
   void _Manage(RemoteDevice Device, String Action) {
     final Scope = 'device-${Device.Id}';
     final Data = {'id': Device.Id};
     switch (Action) {
+      case 'openFiles':
+        // 文件失败的重试入口不能指向上一次的桌面连接。
+        _LastConnect = null;
+        _Model.Run(Scope, 'openFiles', Data);
       case 'connect':
         if (!_Model.View!.CanConnect) return;
         if (Device.NeedsPairing) {
-          _Add(Device);
+          _Add(Device: Device);
           return;
         }
         if (Device.PhoneHost) Data['phoneDisplayName'] = Device.Name;
@@ -146,9 +262,13 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
       case 'pin':
         _Model.Run(Scope, 'pin', {...Data, 'enabled': !Device.Pinned});
       case 'details':
-        final Time = Device.LastConnected > 0
-            ? DateTime.fromMillisecondsSinceEpoch(Device.LastConnected * 1000)
-            : null;
+        if (defaultTargetPlatform == TargetPlatform.windows) {
+          _Dialog(
+            (_) => DeviceDetailsDialog(Model: _Model, Device: Device),
+            Area: Scope,
+          );
+          return;
+        }
         _Dialog(
           (_) => InfoDialog(
             Device.Name,
@@ -162,12 +282,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
                 if (Device.Trusted || Device.Account) ...[
                   if (Device.Trusted && _Model.View!.SupportsHosting)
                     Fact('访问本机', Device.Direct ? '允许直接连接' : '每次确认'),
-                  Fact(
-                    '上次连接',
-                    Time == null
-                        ? '尚未连接'
-                        : '${Time.year}年${Time.month}月${Time.day}日',
-                  ),
+                  Fact('上次连接', Device.LastConnectionDate),
                   Fact('设备证书指纹', Device.Id),
                 ],
               ],
@@ -176,6 +291,8 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
           Area: Scope,
           AllowHostControl: true,
         );
+      case 'address' when defaultTargetPlatform == TargetPlatform.windows:
+        unawaited(_OpenManualAddress(Device));
       case 'rename' || 'address':
         final Rename = Action == 'rename';
         var Value = Rename ? Device.Name : Device.Address;
@@ -254,6 +371,11 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
               Fact('会话代次', Current.Generation.toString()),
               Fact('状态代码', Current.ErrorCode ?? ''),
               Fact('服务消息', Current.Status),
+              if (Current.RecoveredPreferences.isNotEmpty)
+                Fact(
+                  '本地偏好',
+                  '${Current.RecoveredPreferences.join('、')}的原文件已保留。${Current.PreferencesLocked ? '部分设置暂时只读，请重新读取。' : '新设置单独保存。'}',
+                ),
             ],
           );
         },
@@ -262,8 +384,13 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
     Area: 'settings',
   );
 
-  Object _NoticeIdentity(WorkspaceSnapshot View) =>
-      (View.ErrorCode, View.Status, View.PairedDevice, View.Generation);
+  Object _NoticeIdentity(WorkspaceSnapshot View) => (
+    View.ErrorCode,
+    View.Status,
+    View.PairedDevice,
+    View.PairRequestId,
+    View.Generation,
+  );
 
   Widget _Feedback(WorkspaceSnapshot View) {
     final Code = View.ErrorCode;
@@ -307,12 +434,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
             RegExp(r'[\u3400-\u9fff]').hasMatch(ProductStatus)
         ? ProductStatus
         : Fallback;
-    final Matches = View.Devices.where(
-      (D) => D.Trusted && (D.Id == Name || D.Name == Name),
-    );
-    final Paired = Code == 'paired' && Matches.length == 1
-        ? Matches.first
-        : null;
+    final Paired = View.PairedDesktop;
     final LastConnect = _LastConnect;
     String? ActionLabel;
     VoidCallback? Action;
@@ -322,7 +444,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
         Action = () => _Manage(Paired, 'connect');
       } else if (Code == 'pairing-expired' || Code == 'pairing-replayed') {
         ActionLabel = '输入新码';
-        Action = () => _Add();
+        Action = _RetryPairing;
       } else if (Code == 'trust') {
         ActionLabel = '重新配对';
         Action = () => _Add();

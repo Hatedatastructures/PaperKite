@@ -5,12 +5,12 @@ import 'dart:typed_data';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/tools/clipboard_page.dart';
-import 'package:lanremote_workspace/mobile/core/lan_link.dart';
-import 'package:lanremote_workspace/mobile/tools/mobile_files.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/core/relay.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/tools/clipboard_page.dart';
+import 'package:paperkite_workspace/mobile/core/lan_link.dart';
+import 'package:paperkite_workspace/mobile/tools/mobile_files.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/relay.dart';
 
 void main() {
   test(

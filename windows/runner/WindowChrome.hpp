@@ -14,6 +14,7 @@ public:
 
     void Enable();
     void ApplyBackdrop();
+    [[nodiscard]] bool HasMica() const noexcept { return TransparencyEnabled_ && Active_; }
     std::optional<LRESULT> HandleMessage(UINT Message, WPARAM Wparam, LPARAM Lparam);
 
 private:
@@ -31,6 +32,7 @@ private:
     HWND View;
     flutter::MethodChannel<Value> Channel;
     bool Enabled = false;
+    bool Active_ = false;
     bool TransparencyEnabled_ = false;
     int Height = 0;
     int ButtonWidth = 0;

@@ -74,8 +74,7 @@ namespace lr::windows
         -> void
     {
         auto& Current = Loop.ActiveSession;
-        if (Loop.Adaptation ||
-            (!Current->QualityPolicy.AdaptFps && !Current->QualityPolicy.AdaptSize))
+        if (Loop.Adaptation || (!Current->QualityPolicy.AdaptFps && !Current->QualityPolicy.AdaptSize))
         {
             return;
         }
@@ -336,6 +335,18 @@ namespace lr::windows
     {
         auto& Current = Loop.ActiveSession;
         const auto& [Proposal, Policy] = Pending;
+        // 只切换增量策略时不要重建媒体、清除拥塞估计或打断文件传输。
+        auto Previous = Current->QualityPolicy;
+        Previous.DataSaver = Policy.DataSaver;
+        if (Current->QualityPolicy.DataSaver != Policy.DataSaver && Previous == Policy &&
+            Proposal == Current->Info.ConfiguredVideo)
+        {
+            Current->QualityPolicy = Current->Info.ConfiguredPolicy = Policy;
+            if (Current->Info.DamageSupported) Current->QueuePerformance();
+            FinishViewerVideoChange(Loop, true);
+            Update();
+            co_return;
+        }
         const auto Next = co_await ResolveViewerDisplayQuality(Loop, Attempt, Proposal, Policy, 0);
         const bool MatchingPipeline = runtime::SameVideoPipeline(Loop.Quality, Next);
         auto Notice = co_await ProbeViewerVideoFormat(Loop, Attempt, Next, MatchingPipeline);
@@ -362,6 +373,8 @@ namespace lr::windows
                     Current->QualityPolicy = Policy;
                     Current->Info.ConfiguredVideo = Proposal;
                     Current->Info.ConfiguredPolicy = Policy;
+                    if (Current->Info.DamageSupported && Loop.Rollback->Policy.DataSaver != Policy.DataSaver)
+                        Current->QueuePerformance();
                     Current->Info.QualityFallback.clear();
                     Current->Info.AutomaticAdjustment.clear();
                     Loop.Adaptation.reset();

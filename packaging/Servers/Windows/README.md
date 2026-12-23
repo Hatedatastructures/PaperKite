@@ -1,4 +1,6 @@
-# LanRemote Server · Windows x64
+# PaperKite（纸鸢）服务端 · Windows x64
+
+解压 `PaperKite-Server-<版本>-win-x64.zip`，在 `PaperKite-Server-Windows` 目录运行下方命令。已有部署升级时请沿用原服务目录和数据目录，保留防火墙规则所绑定的程序路径。
 
 两端通过服务器地址登记和连接。公网部署需要可达的公网 IPv4，两台远控电脑都可以位于家用路由器或运营商 NAT 后。服务器需要开放 TCP 443、UDP 3478 和配置中的 UDP 中继端口范围，默认 49160–49259。TURN 内部 TCP 端口 3479 仅绑定回环。TCP 443 使用 TLS ALPN 同时提供信令和 TURN TLS。
 
@@ -26,7 +28,7 @@
 
    每条命令结束后，将剪贴板中的码发给对应电脑，再为下台生成。服务提供者可以用 Hub 的 `--admin list-devices` 查看登记名称，用 `--admin revoke-device 设备名` 撤销登记或未领取的连接码。登记与远控授权独立。同账号电脑自动出现在设备列表，或用公网添加码配对，首次远控由被控机确认。
 
-如需开机随 Windows 服务启动，可在管理员 PowerShell 一次性注册 `LanRemoteTurn` 和 `LanRemoteHub`。
+如需随系统启动，可在管理员 PowerShell 一次性注册 `LanRemoteTurn` 和 `LanRemoteHub`。新注册的服务显示为 `PaperKite TURN` 和 `PaperKite Hub`，原有服务名仍用于管理和查询。
 
 ```powershell
 .\Install-Server.ps1 -ConfigDirectory C:\LanRemoteData

@@ -133,6 +133,11 @@ namespace lr::phone
         auto Start(PhoneConnectOptions Opts)
             -> void
         {
+            {
+                std::scoped_lock Lock(ThemeMutex_);
+                ThemeWindow_.reset();
+                RequestedDark_ = Opts.DarkTheme;
+            }
             Stop();
             Options_ = std::move(Opts);
             Commands_.Start();
@@ -145,6 +150,12 @@ namespace lr::phone
 
             auto Self = shared_from_this();
             detail::PhoneWindowCallbacks Cb;
+            Cb.OnThemeReady = [Self](std::weak_ptr<detail::PhoneWindow> Window)
+            {
+                std::scoped_lock Lock(Self->ThemeMutex_);
+                Self->ThemeWindow_ = std::move(Window);
+                return Self->RequestedDark_;
+            };
             Cb.OnTouch = [Self](std::uint8_t Action, std::uint16_t Nx, std::uint16_t Ny)
             {
                 if (Action == 0)
@@ -927,6 +938,9 @@ namespace lr::phone
         std::shared_ptr<detail::PhoneVideoDecoder> Decoder_;
         std::shared_ptr<detail::PhoneAudioPlayer> AudioPlayer_;
         std::shared_ptr<detail::PhoneWindow> Window_;
+        std::mutex ThemeMutex_;
+        std::weak_ptr<detail::PhoneWindow> ThemeWindow_;
+        bool RequestedDark_ = false;
         std::thread NetThread_;
         std::thread InputThread_;
         std::atomic<std::uint64_t> PressUntilMs_{0};
@@ -982,6 +996,14 @@ namespace lr::phone
         -> void
     {
         Impl_->Start(std::move(Options));
+    }
+
+    auto PhoneController::SetDarkTheme(bool Dark)
+        -> void
+    {
+        std::scoped_lock Lock(Impl_->ThemeMutex_);
+        Impl_->RequestedDark_ = Dark;
+        detail::SetPhoneWindowDarkTheme(Impl_->ThemeWindow_.lock(), Dark);
     }
 
     auto PhoneController::Disconnect()

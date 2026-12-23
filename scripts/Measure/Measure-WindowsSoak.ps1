@@ -53,7 +53,7 @@ $Csv | Set-Content -Encoding ASCII "$Destination\samples.csv"
 $First=$Samples[0]
 $Last=$Samples[-1]
 [ordered]@{
-    probeSha256=(Get-FileHash $Exe).Hash; applicationSha256=(Get-FileHash "$Runtime\LanRemote.exe").Hash;
+    probeSha256=(Get-FileHash $Exe).Hash; applicationSha256=(Get-FileHash "$Runtime\PaperKite.exe").Hash;
     firstFrame=([string]($Lines | Where-Object { $_ -match '^first frame ' } | Select-Object -First 1));
     sampleCount=$Samples.Count; elapsedSeconds=[double]$Last.elapsed_s; frames=[long]$Last.sink_frames;
     meanMeasuredFps=([long]$Last.sink_frames-[long]$First.sink_frames)/([double]$Last.elapsed_s-[double]$First.elapsed_s);

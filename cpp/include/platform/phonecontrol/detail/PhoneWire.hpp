@@ -158,6 +158,8 @@ namespace lr::phone::detail
         std::uint8_t TargetFpsSetting = 144;
     };
 
+    class PhoneWindow;
+
     struct PhoneWindowCallbacks
     {
         std::function<void(std::uint8_t Action, std::uint16_t NormX, std::uint16_t NormY)> OnTouch;
@@ -176,6 +178,8 @@ namespace lr::phone::detail
         std::function<void()> OnRequestKeyframe;
         std::function<void()> OnExpose;
         std::function<void()> OnClosed;
+        /** @brief 首次显示前在窗口线程登记主题通知目标，同时取得创建期间的最新主题。 */
+        std::function<bool(std::weak_ptr<PhoneWindow>)> OnThemeReady;
     };
 
     class PhoneAudioPlayer;
@@ -185,10 +189,11 @@ namespace lr::phone::detail
     auto SetPhoneAudioMuted(const std::shared_ptr<PhoneAudioPlayer>& Player, bool Muted) -> void;
     auto StopPhoneAudioPlayer(const std::shared_ptr<PhoneAudioPlayer>& Player) -> void;
 
-    class PhoneWindow;
     [[nodiscard]] auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)
         -> std::shared_ptr<PhoneWindow>;
     [[nodiscard]] auto PhoneWindowRenderHwnd(const std::shared_ptr<PhoneWindow>& Win) -> void*;
+    /** @brief 跨线程投递明暗设置，窗口关闭后忽略。 */
+    auto SetPhoneWindowDarkTheme(const std::shared_ptr<PhoneWindow>& Win, bool Dark) -> void;
     auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, PhoneTelemetry Telemetry) -> void;
     auto UpdatePhoneAppList(const std::shared_ptr<PhoneWindow>& Win, std::vector<PhoneAppEntry> Apps) -> void;
     auto ClosePhoneWindow(const std::shared_ptr<PhoneWindow>& Win) -> void;
@@ -197,6 +202,8 @@ namespace lr::phone::detail
     [[nodiscard]] auto CreatePhoneAppDrawer(void* OwnerHwnd, bool DarkTheme,
         std::function<void(std::string Component)> OnSelect) -> std::shared_ptr<PhoneAppDrawer>;
     auto ShowPhoneAppDrawer(PhoneAppDrawer* Drawer, int ScreenX, int ScreenY, unsigned Dpi) -> void;
+    /** @brief 在所属窗口线程刷新抽屉和子控件的主题，保留当前搜索。 */
+    auto SetPhoneAppDrawerDarkTheme(PhoneAppDrawer* Drawer, bool Dark) -> void;
     auto SetPhoneAppDrawerItems(PhoneAppDrawer* Drawer, const std::vector<PhoneAppEntry>& Apps) -> void;
     auto HidePhoneAppDrawer(PhoneAppDrawer* Drawer) -> void;
     auto IsPhoneAppDrawerVisible(const PhoneAppDrawer* Drawer) -> bool;

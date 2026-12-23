@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -101,9 +102,14 @@ namespace
             return Mode == L"performance";
         }
 
+        bool DirectMotion() const
+        {
+            return Mode == L"motion-direct" || Mode == L"motion-direct-blocked" || Mode == L"motion-direct-shared";
+        }
+
         bool FastMotion() const
         {
-            return Mode == L"motion-fast" || Mode == L"motion-fast-hardware";
+            return Mode == L"motion-fast" || Mode == L"motion-fast-hardware" || DirectMotion();
         }
 
         bool Motion() const
@@ -178,6 +184,8 @@ namespace
                 if (QualityRates())
                     Options.TestPatternFps = 240;
             }
+            Options.TestDirectVideo = Host && DirectMotion();
+            Options.TestDropDirectVideo = Host && Mode == L"motion-direct-blocked";
             if (!Wan())
                 return;
             auto& Settings = Options.Internet;
@@ -622,7 +630,8 @@ namespace
         DesktopService Host(Files.Path / "host", "Unattended test host", std::move(Options));
         DesktopService Viewer(Files.Path / "viewer", "Unattended test controller",
             {Ports.Control, Ports.Pairing, Loopback, true});
-        if (Host.UnattendedAccessEnabled() || Host.Snapshot().UnattendedAccessEnabled)
+        if (Host.UnattendedAccessEnabled() || Host.Snapshot().UnattendedAccessEnabled ||
+            Host.TrustedLanDirectEnabled())
         {
             throw std::runtime_error("unattended access must default to disabled");
         }
@@ -696,6 +705,9 @@ namespace
         Attempt(LocalConsent::Required);
         SetUnattended(false);
         SetDirect(true);
+        Host.SetTrustedLanDirect(true);
+        WaitFor([&] { return Host.TrustedLanDirectEnabled(); }, "LAN preference did not update", Host);
+        // 即便用户曾开启同网发现，也不能跳过安装版的两项独立授权。
         Attempt(LocalConsent::Required);
         SetUnattended(true);
         Attempt(LocalConsent::Skipped);
@@ -1063,7 +1075,7 @@ namespace
         {
             SessionWindow Session({});
             Session.SetPreferences({Launch});
-            Session.Create(L"LanRemote · Initial size verification");
+            Session.Create(L"PaperKite · Initial size verification");
             const auto Video = static_cast<HWND>(Session.VideoHandle());
             const auto Window = GetParent(Video);
             SessionTools Tools;
@@ -1109,7 +1121,7 @@ namespace
                       << '\n';
         }
         SessionWindow Session({});
-        Session.Create(L"LanRemote · Resized before connection");
+        Session.Create(L"PaperKite · Resized before connection");
         const auto Video = static_cast<HWND>(Session.VideoHandle());
         const auto Window = GetParent(Video);
         SendMessageW(Window, WM_ENTERSIZEMOVE, 0, 0);
@@ -1533,6 +1545,16 @@ namespace
         // 主控的 TestPattern 会禁用快速输入协商。被控端仍强制合成采集，仅记录移动。
         DesktopOptions Config{Ports.Control, Ports.Pairing, Loopback, !Feature.FastMotion(), {}, {}};
         Feature.Apply(Config, false);
+        const bool Blocked = Feature.Mode == L"motion-direct-blocked";
+        const bool SharedAddress = Feature.Mode == L"motion-direct-shared";
+        const bool StoredHub = Blocked || SharedAddress;
+        const Address PreviousService{SharedAddress ? Loopback.Address : IPv4{0xc00002fe}, Ports.Control};
+        const Digest PreviousPin{0x57};
+        if (StoredHub)
+        {
+            // 仅在临时目录替换测试配对来源。本机不配置服务，不能向旧服务地址发起请求。
+            Config.ManagedReceiver = true;
+        }
         if (Feature.Workspace())
             UseTestClipboard(Config, Files.Path, false);
         std::unique_ptr<SessionWindow> Surface;
@@ -1572,6 +1594,17 @@ namespace
             WaitFor([&] { return Viewer.Snapshot().Peers.size() == 1; }, "two-process pairing failed",
                 Viewer);
             const auto Peer = Viewer.Snapshot().Peers.front();
+            if (StoredHub)
+            {
+                auto Prior = Peer;
+                Prior.Address = PreviousService;
+                Prior.HubCertificate = PreviousPin;
+                auto Saved = Viewer.RememberMachinePeer(Prior);
+                if (Saved.wait_for(2s) != std::future_status::ready || !Saved.get())
+                {
+                    throw std::runtime_error("could not stage a paired service record");
+                }
+            }
             if (CaptureDesktop || Feature.Performance() || Feature.ProtectedReceiver() || Feature.Soak())
             {
                 WaitFor([&] { return std::filesystem::exists(Files.Path / "direct"); },
@@ -1600,13 +1633,13 @@ namespace
                 if (Feature.Mode == L"session-ui")
                     Callbacks.QuickQuality = [](std::optional<unsigned>, std::optional<unsigned>) {};
                 Surface = std::make_unique<SessionWindow>(std::move(Callbacks));
-                Surface->Create(Feature.Performance() || Feature.Soak() ? L"LanRemote · 本机性能测试"
-                        : PresentAv1                                    ? L"LanRemote · 8K AV1 verification"
-                                                                        : L"LanRemote · WGC verification");
+                Surface->Create(Feature.Performance() || Feature.Soak() ? L"PaperKite · 本机性能测试"
+                        : PresentAv1                                    ? L"PaperKite · 8K AV1 verification"
+                                                                        : L"PaperKite · WGC verification");
             }
             auto Quality =
                 CaptureDesktop || Feature.Performance() || Feature.Soak() ? HighBitrate : Compatible;
-            if (Feature.Motion() && Feature.Mode != L"motion" && Feature.Mode != L"motion-switch" &&
+            if (Feature.Motion() && !Feature.DirectMotion() && Feature.Mode != L"motion" && Feature.Mode != L"motion-switch" &&
                 Feature.Mode != L"motion-fast")
             {
                 Quality.Software = false;
@@ -1650,7 +1683,7 @@ namespace
             }
             Viewer.Connect(Peer.Fingerprint, Peer.Address, Quality,
                 Surface ? Surface->RenderHandle() : nullptr, Clock::now(),
-                Feature.QualityMatrix() ? FixedQuality : QualityPolicy{});
+                Feature.QualityMatrix() ? FixedQuality : QualityPolicy{}, Feature.DirectMotion());
             if (Feature.Mode == L"turn-pin")
             {
                 WaitFor(
@@ -1713,6 +1746,27 @@ namespace
             }
             auto First = Viewer.Snapshot().Session;
             Generation = First.Generation;
+            if (Feature.DirectMotion())
+            {
+                const auto Records = Viewer.Snapshot().Peers;
+                if (StoredHub && (Records.size() != 1 || Records.front().Address != PreviousService ||
+                    Records.front().Fingerprint != Peer.Fingerprint || Records.front().HubCertificate != PreviousPin))
+                {
+                    throw std::runtime_error("LAN session overwrote the original service binding");
+                }
+                if (First.SignalingViaHub || First.Route != MediaRoute::Lan ||
+                    First.Encoder.starts_with("DirectLan") == Blocked ||
+                    First.Video.Backend.starts_with("DirectLan") == Blocked ||
+                    (Blocked ? First.ControlConnections != 2 : First.ControlConnections != 1))
+                {
+                    throw std::runtime_error("unexpected LAN path: " + First.Encoder + " -> " + First.Video.Backend +
+                        ", control count=" + std::to_string(First.ControlConnections));
+                }
+                if (SharedAddress)
+                    std::cout << "Matched a local peer sharing its saved service address\n";
+                std::cout << (Blocked ? "Blocked UDP video recovered on LAN WebRTC" : "Native LAN video active")
+                          << " without Hub, controls=" << First.ControlConnections << '\n';
+            }
             if (Feature.Hub() && !First.SignalingViaHub)
                 throw std::runtime_error("session bypassed the self-hosted signal path");
             if (Feature.Mode == L"session-ui")
@@ -2370,8 +2424,222 @@ namespace
         std::cout << "Two-way clipboard, paste ordering, repeated copy and disabled sync passed\n";
     }
 
+    [[nodiscard]] auto OfflineSignedOut(const DesktopService& Client) -> bool
+    {
+        const auto Account = Client.Snapshot().Account;
+        return Account.User.empty() && !Account.LanTag && !Account.Online && !Account.Busy &&
+            !Client.AccountLanCredentials().second;
+    }
+
+    /** @brief 只比较隔离夹具的原始字节，不解密备份，不将其作为登录输入。 */
+    [[nodiscard]] auto AccountFixtureBytes(const std::filesystem::path& Path) -> std::string
+    {
+        std::ifstream File(Path, std::ios::binary);
+        if (!File)
+        {
+            throw std::runtime_error("missing account fixture");
+        }
+        return {std::istreambuf_iterator<char>(File), {}};
+    }
+
+    /** @brief 个人版与模拟接收代理共用损坏记录，校验显式登录、自动同步和同名备份边界。 */
+    auto VerifyAccountRecovery(bool Machine) -> void
+    {
+        Fixture Root;
+        const auto File = Root.Path / L"account-lan.bin";
+        const auto Marker = Root.Path / L"account-lan-signed-out.bin";
+        const auto Backup = Root.Path / L"account-lan.unreadable.bin";
+        DesktopOptions Options;
+        Options.ManagedReceiver = Machine;
+        SaveUserSettings(File, ToBytes("LRLANACCT1 invalid-record"));
+        const auto Original = AccountFixtureBytes(File);
+        {
+            DesktopService Client(Root.Path, "CacheFixture", Options);
+            if (!OfflineSignedOut(Client) || Client.Snapshot().Account.Status.empty() ||
+                std::filesystem::exists(Backup) || AccountFixtureBytes(File) != Original)
+            {
+                throw std::runtime_error("startup restored or replaced a damaged LAN account");
+            }
+            auto Auto = Client.SetAccountLanCredentials("lan-new", Digest{});
+            if (Auto.wait_for(2s) != std::future_status::ready || Auto.get() ||
+                !OfflineSignedOut(Client) || std::filesystem::exists(Backup) ||
+                AccountFixtureBytes(File) != Original)
+            {
+                throw std::runtime_error("automatic sync replaced a damaged LAN account");
+            }
+            if (Machine)
+            {
+                auto Login = Client.SetAccountLanCredentials("lan-new", Digest{}, true);
+                if (Login.wait_for(2s) != std::future_status::ready || !Login.get())
+                {
+                    throw std::runtime_error("explicit receiver login did not commit");
+                }
+            }
+            else
+            {
+                Client.LoginAccount("lan-new", "offline-fixture-new");
+            }
+            WaitFor([&] { return Client.Snapshot().Account.User == "lan-new"; },
+                "explicit sign-in did not recover the LAN account", Client);
+            if (!Client.Snapshot().Account.LanTag || !Client.Snapshot().Account.Status.empty() ||
+                std::filesystem::exists(Marker) || AccountFixtureBytes(Backup) != Original)
+            {
+                throw std::runtime_error("explicit sign-in did not preserve the original account bytes");
+            }
+        }
+        {
+            DesktopService Client(Root.Path, "CacheFixture", Options);
+            if (Client.Snapshot().Account.User != "lan-new" || !Client.Snapshot().Account.LanTag)
+            {
+                throw std::runtime_error("new account did not survive restart");
+            }
+            Client.LogoutAccount();
+            WaitFor([&] { return OfflineSignedOut(Client); }, "recovered account did not log out", Client);
+        }
+        {
+            DesktopService Client(Root.Path, "CacheFixture", Options);
+            if (!OfflineSignedOut(Client) || AccountFixtureBytes(Backup) != Original)
+            {
+                throw std::runtime_error("logout restored an old account or changed the backup");
+            }
+        }
+        SaveUserSettings(File, ToBytes("second invalid fixture"));
+        const auto Second = AccountFixtureBytes(File);
+        DesktopService Client(Root.Path, "CacheFixture", Options);
+        auto Collision = Client.SetAccountLanCredentials("lan-new", Digest{}, true);
+        if (Collision.wait_for(2s) != std::future_status::ready || Collision.get() ||
+            !OfflineSignedOut(Client) || AccountFixtureBytes(Backup) != Original ||
+            AccountFixtureBytes(File) != Second)
+        {
+            throw std::runtime_error("an existing unreadable-account backup was reused");
+        }
+    }
+
+    /** @brief 仅用隔离目录校验局域网账号退出、跨重启屏蔽和临时写入失败后的重试。 */
+    auto VerifyOfflineAccountCache() -> void
+    {
+        VerifyAccountRecovery(false);
+        VerifyAccountRecovery(true);
+        Fixture Root;
+        const auto File = Root.Path / L"account-lan.bin";
+        const auto Marker = Root.Path / L"account-lan-signed-out.bin";
+        const auto HubMarker = Root.Path / L"account-signed-out.bin";
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            Client.LoginAccount("lan-first", "offline-fixture-first");
+            WaitFor([&] { return Client.Snapshot().Account.LanTag.has_value(); },
+                "offline fixture did not sign in", Client);
+        }
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            if (Client.Snapshot().Account.User != "lan-first")
+            {
+                throw std::runtime_error("offline sign-in did not survive restart");
+            }
+            const auto Raw = CreateFileW(File.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (Raw == INVALID_HANDLE_VALUE)
+            {
+                throw std::runtime_error("could not lock LAN account fixture");
+            }
+            const std::unique_ptr<void, decltype(&CloseHandle)> Lock(Raw, CloseHandle);
+            Client.LogoutAccount();
+            WaitFor([&] { return OfflineSignedOut(Client); }, "logout retained LAN authorization", Client);
+            if (String(LoadUserSettings(Marker)) != "signed-out")
+            {
+                throw std::runtime_error("blocked logout did not persist its LAN marker");
+            }
+            auto Locked = Client.SetAccountLanCredentials("lan-next", Digest{}, true);
+            if (Locked.wait_for(2s) != std::future_status::ready || Locked.get() ||
+                !OfflineSignedOut(Client) || String(LoadUserSettings(Marker)) != "signed-out" ||
+                std::filesystem::exists(Root.Path / L"account-lan.unreadable.bin"))
+            {
+                throw std::runtime_error("temporary lock was treated as a damaged account");
+            }
+        }
+        SaveUserSettings(HubMarker, ToBytes("signed-out"));
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            if (!OfflineSignedOut(Client))
+            {
+                throw std::runtime_error("locked LAN account was restored after logout");
+            }
+            Client.LoginAccount("lan-next", "offline-fixture-next");
+            WaitFor([&] { return Client.Snapshot().Account.User == "lan-next"; },
+                "explicit offline sign-in after logout failed", Client);
+            if (std::filesystem::exists(Marker) || String(LoadUserSettings(HubMarker)) != "signed-out")
+            {
+                throw std::runtime_error("offline sign-in changed the wrong logout marker");
+            }
+        }
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            if (Client.Snapshot().Account.User != "lan-next" || !std::filesystem::create_directory(Marker))
+            {
+                throw std::runtime_error("could not stage the temporary marker failure");
+            }
+            Client.LogoutAccount();
+            WaitFor([&] { return OfflineSignedOut(Client) && !Client.Snapshot().Account.Status.empty(); },
+                "unsaved logout was silent or retained access", Client);
+            std::filesystem::remove(Marker);
+            Client.RefreshAccountDirectory();
+            WaitFor([&] { return OfflineSignedOut(Client) && Client.Snapshot().Account.Status.empty(); },
+                "logout was not retried after restoring access", Client);
+        }
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            if (!OfflineSignedOut(Client))
+            {
+                throw std::runtime_error("retried logout restored the previous account");
+            }
+        }
+        const auto Invalid = "damaged LAN account fixture";
+        std::ofstream(File, std::ios::binary) << Invalid;
+        {
+            DesktopService Client(Root.Path, "CacheFixture");
+            if (!OfflineSignedOut(Client) || Client.Snapshot().Account.Status.empty() || Read(File) != Invalid)
+            {
+                throw std::runtime_error("damaged LAN account was used, hidden or overwritten");
+            }
+            bool InvalidData = false;
+            try
+            {
+                (void)LoadUserSettings(File);
+            }
+            catch (const ProtectedDataError& Error)
+            {
+                InvalidData = Error.Code == ERROR_INVALID_DATA;
+            }
+            const auto Backup = Root.Path / L"account-lan.unreadable.bin";
+            auto Login = Client.SetAccountLanCredentials("lan-test", Digest{}, true);
+            if (Login.wait_for(2s) != std::future_status::ready || Login.get() != InvalidData ||
+                std::filesystem::exists(Backup) != InvalidData ||
+                AccountFixtureBytes(InvalidData ? Backup : File) != Invalid)
+            {
+                throw std::runtime_error("DPAPI error classification changed the wrong account record");
+            }
+        }
+        Fixture InvalidMarker;
+        {
+            DesktopService Client(InvalidMarker.Path, "MarkerFixture");
+            Client.LoginAccount("lan-test", "offline-fixture-marker");
+            WaitFor([&] { return Client.Snapshot().Account.LanTag.has_value(); },
+                "could not prepare the logout marker fixture", Client);
+        }
+        SaveUserSettings(InvalidMarker.Path / L"account-lan-signed-out.bin", {});
+        DesktopService Restored(InvalidMarker.Path, "MarkerFixture");
+        auto Blocked = Restored.SetAccountLanCredentials("lan-next", Digest{}, true);
+        if (Blocked.wait_for(2s) != std::future_status::ready || Blocked.get() ||
+            !OfflineSignedOut(Restored) || Restored.Snapshot().Account.Status.empty() ||
+            std::filesystem::exists(InvalidMarker.Path / L"account-lan.unreadable.bin"))
+        {
+            throw std::runtime_error("a damaged logout marker restored prior LAN authorization");
+        }
+    }
+
     void RunOfflineAccountAndClipboard()
     {
+        VerifyOfflineAccountCache();
         media::Initialize({});
         Fixture Root;
         const auto Ports = AvailablePorts();
@@ -2506,6 +2774,11 @@ try
     if (Count == 2 && std::wstring_view(RawArgs[1]) == L"--offline-account-clipboard")
     {
         RunOfflineAccountAndClipboard();
+        return 0;
+    }
+    if (Count == 2 && std::wstring_view(RawArgs[1]) == L"--offline-account-cache")
+    {
+        VerifyOfflineAccountCache();
         return 0;
     }
     if (Count == 2 && std::wstring_view(RawArgs[1]) == L"--sas-policy")

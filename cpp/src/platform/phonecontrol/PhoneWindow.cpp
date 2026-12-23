@@ -34,6 +34,7 @@ namespace lr::phone::detail
         constexpr UINT MsgSyncState = WM_APP + 10;
         constexpr UINT MsgForceClose = WM_APP + 11;
         constexpr UINT MsgSyncApps = WM_APP + 12;
+        constexpr UINT MsgSyncTheme = WM_APP + 13;
         constexpr UINT_PTR TimerInputPassThrough = 1;
         constexpr UINT_PTR TimerFlexResize = 2;
         constexpr UINT_PTR TimerMirrorResize = 3;
@@ -136,6 +137,17 @@ namespace lr::phone::detail
             return RenderHwnd_.load(std::memory_order_acquire);
         }
 
+        auto PostTheme(bool Dark)
+            -> void
+        {
+            // 与 WM_DESTROY 撤销句柄互斥，队列中只传递明暗值。
+            std::scoped_lock Lock(StateMtx_);
+            if (HWND W = Window_.load(std::memory_order_acquire))
+            {
+                PostMessageW(W, MsgSyncTheme, Dark, 0);
+            }
+        }
+
         auto UpdateState(PhoneTelemetry Telemetry)
             -> void
         {
@@ -209,13 +221,24 @@ namespace lr::phone::detail
             return MulDiv(Base, static_cast<int>(Dpi_), 96);
         }
 
+        auto ApplyTheme(bool Dark)
+            -> void
+        {
+            if (DarkTheme_ != Dark)
+            {
+                DarkTheme_ = Dark;
+                Chrome_.ApplyTheme(Dark);
+                SetPhoneAppDrawerDarkTheme(AppDrawer_.get(), Dark);
+            }
+        }
+
         auto RunUiThread(std::mutex& ReadyMtx, std::condition_variable& ReadyCv, bool& Ready)
             -> void
         {
             (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             RegisterClasses();
             const DWORD Style = (WS_OVERLAPPEDWINDOW & ~WS_SYSMENU) | WS_CLIPCHILDREN;
-            const std::wstring Caption = L"LanRemote 手机远控 · " + Title_;
+            const std::wstring Caption = L"PaperKite 手机远控 · " + Title_;
             HWND Wnd = CreateWindowExW(0, PhoneWindowClass, Caption.c_str(), Style,
                 CW_USEDEFAULT, CW_USEDEFAULT, 480, 860,
                 nullptr, nullptr, GetModuleHandleW(nullptr), this);
@@ -227,6 +250,10 @@ namespace lr::phone::detail
                     if (Callbacks_.OnLaunchApp) Callbacks_.OnLaunchApp(std::move(Comp));
                 });
                 Window_.store(Wnd, std::memory_order_release);
+                if (Callbacks_.OnThemeReady)
+                {
+                    ApplyTheme(Callbacks_.OnThemeReady(weak_from_this()));
+                }
                 ShowWindow(Wnd, SW_SHOWNORMAL);
                 UpdateWindow(Wnd);
             }
@@ -850,10 +877,17 @@ namespace lr::phone::detail
                 Self->Chrome_.Hide();
                 break;
             case WM_SETTINGCHANGE:
+            case WM_SYSCOLORCHANGE:
+            case WM_DWMCOMPOSITIONCHANGED:
+            case WM_DWMCOLORIZATIONCOLORCHANGED:
             case WM_THEMECHANGED:
-                Self->Chrome_.Configure(Hwnd, Self->Dpi_);
-                Self->Layout(Hwnd);
+                if (Msg == WM_THEMECHANGED)
+                    ++lr::windows::detail::GlassSurface::ThemeGeneration;
+                Self->Chrome_.ApplyTheme(Self->DarkTheme_);
                 break;
+            case MsgSyncTheme:
+                Self->ApplyTheme(WParam != 0);
+                return 0;
             case WM_CREATE:
                 Self->Dpi_ = GetDpiForWindow(Hwnd);
                 Self->Chrome_.Configure(Hwnd, Self->Dpi_);
@@ -1091,6 +1125,10 @@ namespace lr::phone::detail
                 DestroyWindow(Hwnd);
                 return 0;
             case WM_DESTROY:
+                {
+                    std::scoped_lock Lock(Self->StateMtx_);
+                    Self->Window_.store(nullptr, std::memory_order_release);
+                }
                 KillTimer(Hwnd, TimerInputPassThrough);
                 KillTimer(Hwnd, TimerMirrorResize);
                 KillTimer(Hwnd, TimerFlexResize);
@@ -1148,6 +1186,15 @@ namespace lr::phone::detail
         -> void*
     {
         return Win ? Win->RenderHwnd() : nullptr;
+    }
+
+    auto SetPhoneWindowDarkTheme(const std::shared_ptr<PhoneWindow>& Win, bool Dark)
+        -> void
+    {
+        if (Win)
+        {
+            Win->PostTheme(Dark);
+        }
     }
 
     auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, PhoneTelemetry Telemetry)

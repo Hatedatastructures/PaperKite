@@ -107,7 +107,7 @@ def Build(Args):
             Digest = hashlib.sha256(Contents).hexdigest()
             Cfg = json.dumps({'architecture':'amd64','os':'linux','config':{'User':'65534:65534','Entrypoint':['/'+Target],
                 'Env':['PATH=/usr/local/bin:/usr/bin:/bin']}, 'rootfs':{'type':'layers','diff_ids':['sha256:'+Digest]},
-                'history':[{'created_by':'LanRemote Linux release'}]}, separators=(',', ':')).encode()
+                'history':[{'created_by':'PaperKite Linux release'}]}, separators=(',', ':')).encode()
             ConfigName = hashlib.sha256(Cfg).hexdigest()+'.json'
             LayerName = Digest+'/layer.tar'
             Put(Archive, ConfigName, Cfg); Put(Archive, LayerName, Contents)

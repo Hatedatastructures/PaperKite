@@ -24,7 +24,6 @@ class WindowsWorkspace extends StatefulWidget {
     required this.Content,
     this.DeviceEntries,
     this.HasSelectedDeviceEntry = false,
-    this.Accepting = false,
     this.OnlineCount = 0,
     this.ActiveSessionLabel,
     this.Actions,
@@ -36,7 +35,6 @@ class WindowsWorkspace extends StatefulWidget {
   final Widget Function(bool DeviceRail) Content;
   final Widget? DeviceEntries;
   final bool HasSelectedDeviceEntry;
-  final bool Accepting;
   final int OnlineCount;
   final String? ActiveSessionLabel;
   final WorkspaceActions? Actions;
@@ -53,9 +51,10 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
       final Compact =
           Bounds.maxWidth < 720 * Scale || Bounds.maxHeight < 410 * Scale;
       final DeviceRail = !Compact && widget.DeviceEntries != null;
+      // 四个逻辑像素一档，在 125%、150% 和 175% 下保证分界线贴齐物理像素。
       final RailWidth = Compact
           ? 56.0
-          : (Bounds.maxWidth * 0.21).clamp(174.0, 200.0).roundToDouble();
+          : (Bounds.maxWidth * .26 / 4).round().clamp(44, 62) * 4.0;
       final T = FluentTokens.FromContext(Context);
 
       Widget Destination(({int Id, IconData Icon, String Title}) Page) {
@@ -68,7 +67,6 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
           Glyph: Page.Icon,
           Selected: Selected,
           Compact: Compact,
-          ActiveDot: !Compact && Page.Id == 1 && widget.Accepting,
           OnlineCount: Page.Id == 0 ? widget.OnlineCount : 0,
           OnPressed: () => widget.OnSelect(Page.Id),
         );
@@ -87,94 +85,109 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
             ],
         ],
       );
-      return WinUiColorOsBackdrop(
-        Child: Column(
-          children: [
-            _WinUiTitleBar(
-              RailWidth: RailWidth,
-              ActiveSessionLabel: widget.ActiveSessionLabel,
-              Actions: widget.Actions,
-            ),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: RailWidth,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        Compact ? 6 : 12,
-                        10,
-                        Compact ? 6 : 12,
-                        12,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            child: Compact
-                                ? SingleChildScrollView(
-                                    primary: false,
-                                    child: Navigation,
-                                  )
-                                : Navigation,
-                          ),
-                          for (final Page in widget.Destinations)
-                            if (Page.Id == 2) ...[
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 6,
-                                ),
-                                child: Container(
-                                  height: 1,
-                                  color: T.DividerStroke,
-                                ),
-                              ),
-                              Destination(Page),
-                            ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    key: const ValueKey('workspace-content'),
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: WinUiSystemTransparency,
-                      builder: (Context, Transparent, _) => Container(
-                        decoration: _CanvasDecoration(
-                          T,
-                          Dark: Theme.of(Context).brightness == Brightness.dark,
-                          Transparent: Transparent,
+      return Column(
+        children: [
+          _WinUiTitleBar(
+            RailWidth: RailWidth,
+            ActiveSessionLabel: widget.ActiveSessionLabel,
+            Actions: widget.Actions,
+          ),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: RailWidth,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(6, 8, 6, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: Compact
+                              ? SingleChildScrollView(
+                                  primary: false,
+                                  child: Navigation,
+                                )
+                              : Navigation,
                         ),
-                        child: widget.Content(DeviceRail),
-                      ),
+                        for (final Page in widget.Destinations)
+                          if (Page.Id == 2) ...[
+                            Divider(
+                              height: 16,
+                              thickness:
+                                  1 / MediaQuery.devicePixelRatioOf(Context),
+                              color: T.WorkspaceEdge,
+                            ),
+                            Destination(Page),
+                          ],
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+                Expanded(
+                  key: const ValueKey('workspace-content'),
+                  child: _WorkspacePane(Child: widget.Content(DeviceRail)),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       );
     },
   );
 }
 
-BoxDecoration _CanvasDecoration(
-  FluentTokens T, {
-  required bool Dark,
-  required bool Transparent,
-}) => BoxDecoration(
-  color: Transparent
-      ? (Dark ? const Color(0xBA20242C) : const Color(0xD8FFFFFF))
-      : T.LayerCanvas,
-  borderRadius: const BorderRadius.only(topLeft: Radius.circular(10)),
-  border: Border(
-    top: BorderSide(color: T.LayerStroke),
-    left: BorderSide(color: T.LayerStroke),
-  ),
-);
+/// 仅正文左上角圆角，右侧与底部延伸至窗口边缘，避免画出第二圈窗框。
+class _WorkspacePane extends StatelessWidget {
+  const _WorkspacePane({required this.Child});
+  final Widget Child;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    final Contrast = MediaQuery.highContrastOf(Context);
+    return CustomPaint(
+      foregroundPainter: _WorkspaceEdge(
+        Contrast ? T.Ink : T.WorkspaceEdge,
+        (Contrast ? 2.0 : 1.0) / MediaQuery.devicePixelRatioOf(Context),
+      ),
+      child: ClipRRect(
+        borderRadius: const BorderRadius.only(topLeft: Radius.circular(9)),
+        child: ColoredBox(color: T.WorkspaceFill(Context), child: Child),
+      ),
+    );
+  }
+}
+
+class _WorkspaceEdge extends CustomPainter {
+  const _WorkspaceEdge(this.Ink, this.Width);
+  final Color Ink;
+  final double Width;
+
+  @override
+  void paint(Canvas Surface, Size Bounds) {
+    if (Bounds.isEmpty) return;
+    final Half = Width / 2;
+    final Corner = 9.0.clamp(Half, Bounds.shortestSide + Half);
+    final Edge = Path()
+      ..moveTo(Half, Bounds.height)
+      ..lineTo(Half, Corner)
+      ..arcToPoint(Offset(Corner, Half), radius: Radius.circular(Corner - Half))
+      ..lineTo(Bounds.width, Half);
+    Surface.drawPath(
+      Edge,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = Width
+        ..color = Ink,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WorkspaceEdge Old) =>
+      Old.Ink != Ink || Old.Width != Width;
+}
 
 class _WinUiPaneItem extends StatelessWidget {
   const _WinUiPaneItem({
@@ -184,13 +197,12 @@ class _WinUiPaneItem extends StatelessWidget {
     required this.Selected,
     required this.Compact,
     required this.OnPressed,
-    this.ActiveDot = false,
     this.OnlineCount = 0,
   });
 
   final String Title;
   final IconData Glyph;
-  final bool Selected, Compact, ActiveDot;
+  final bool Selected, Compact;
   final int OnlineCount;
   final VoidCallback OnPressed;
 
@@ -210,13 +222,11 @@ class _WinUiPaneItem extends StatelessWidget {
           semanticLabel: Title,
           onPressed: OnPressed,
           builder: (Context, States) {
-            final Bg = States.isPressed
-                ? T.SubtlePressed
-                : Selected
-                ? T.Accent.withValues(alpha: 0.10)
-                : States.isHovered
-                ? T.SubtleHover
-                : Colors.transparent;
+            final Bg = T.NavigationFill(
+              Selected: Selected,
+              Hovered: States.isHovered,
+              Pressed: States.isPressed,
+            );
             return AnimatedContainer(
               duration: const Duration(milliseconds: 90),
               curve: Curves.easeOutCubic,
@@ -224,7 +234,7 @@ class _WinUiPaneItem extends StatelessWidget {
               margin: const EdgeInsets.symmetric(vertical: 1),
               decoration: BoxDecoration(
                 color: Bg,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(5),
               ),
               child: Stack(
                 alignment: Alignment.centerLeft,
@@ -262,12 +272,12 @@ class _WinUiPaneItem extends StatelessWidget {
                     )
                   else
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
                       child: Row(
                         children: [
                           FluentLineIcon(
                             Glyph,
-                            SizeValue: 19,
+                            SizeValue: 18,
                             Active: Selected,
                           ),
                           const SizedBox(width: 12),
@@ -278,10 +288,8 @@ class _WinUiPaneItem extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 14,
-                                fontWeight: Selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                color: Selected ? T.Accent : T.Ink,
+                                fontWeight: FontWeight.w400,
+                                color: T.Ink,
                               ),
                             ),
                           ),
@@ -292,15 +300,6 @@ class _WinUiPaneItem extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 11,
                                 color: T.InkSecondary,
-                              ),
-                            ),
-                          if (ActiveDot)
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: T.Success,
                               ),
                             ),
                         ],
@@ -436,7 +435,7 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
             child: Center(
               child: Icon(
                 IconValue,
-                size: 17,
+                size: 16,
                 color: Close && Hover ? Colors.white : T.Ink,
               ),
             ),
@@ -459,8 +458,11 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
             ),
             child: WinUiIconButton(
               Label: '无线副屏',
-              IconBuilder: (Ink) => WirelessDisplayIcon(
-                Ink: Actions.DisplayOpen ? T.Accent : Ink,
+              IconBuilder: (Ink) => FluentLineIcon(
+                WorkspaceSymbols.ScreenShare,
+                SizeValue: 17,
+                ColorValue: Actions.DisplayOpen ? T.Accent : Ink,
+                Disabled: Actions.ExtendedDisplay == null,
               ),
               OnPressed: Actions.ExtendedDisplay == null
                   ? null
@@ -493,7 +495,7 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
       child: Row(
         children: [
           SizedBox(width: widget.RailWidth > 100 ? 18 : 15),
-          const LanRemoteBrandMark(SizeValue: 24),
+          const PaperKiteBrandMark(SizeValue: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Row(
@@ -501,12 +503,12 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
                 if (widget.RailWidth > 100)
                   Flexible(
                     child: Text(
-                      'LanRemote',
+                      'PaperKite',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
                         color: T.Ink,
                       ),
                     ),

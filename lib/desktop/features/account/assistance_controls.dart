@@ -163,13 +163,49 @@ class _AssistanceControlsState extends State<AssistanceControls> {
     if (defaultTargetPlatform == TargetPlatform.windows) {
       final T = FluentTokens.FromContext(Context);
       final NeedReceive = !_HelpOther && !View.Accepting;
-      final NeedsSetup = !ServiceReady || NeedReceive;
+      final ManagedInvitation =
+          !_HelpOther && (View.ReceiverManaged || View.InstalledReception);
+      final NeedsSetup = !ServiceReady || NeedReceive || ManagedInvitation;
       final PrimaryCard = WinUiSurface(
         PaddingValue: NeedsSetup ? EdgeInsets.zero : const EdgeInsets.all(22),
         Child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (NeedsSetup)
+            if (ManagedInvitation)
+              Padding(
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '邀请对方协助',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: T.Ink,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      !View.CanManageReceiver || View.PersonalControl
+                          ? '请让已获接收管理授权的 Windows 用户在本机生成添加码。你仍可切到「协助别人」发起请求。'
+                          : '安装版暂不提供一次性协助密钥。如需与可信设备配对，请在「本机接收」生成两分钟有效的添加码。配对会保留，用完可撤销信任。',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.55,
+                        color: T.InkSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    WinUiButton(
+                      Label: '打开本机接收',
+                      Accent: true,
+                      OnPressed: widget.Receive,
+                    ),
+                  ],
+                ),
+              )
+            else if (NeedsSetup)
               _AssistanceSetup(
                 HelpOther: _HelpOther,
                 ServiceReady: ServiceReady,

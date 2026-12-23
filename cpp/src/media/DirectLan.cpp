@@ -496,22 +496,19 @@ namespace lr::media
             State_->StampFastShard(State_->Fragmenter_.PacketAt(I),
                 State_->BatchTxSlab_.data() + I * WireBytes);
         }
-        // 缓存预封装分片至 8 帧定长环，供突发丢包超出 RS-FEC 时 <20µs 选择性 NACK 补发（稳态 0 次堆分配）。
+        const auto Sent = State_->SendEncryptedBatch(Count, WireBytes);
+        // 同步发送已返回，交换缓存所有权。重传仍读原始分片，省去每批额外的整帧复制。
         if (TotalBatchBytes <= 96u * 1024u)
         {
             auto& Cache = State_->SendNackRing_[State_->SendNackCursor_];
             State_->SendNackCursor_ = (State_->SendNackCursor_ + 1u) % State_->SendNackRing_.size();
-            if (Cache.WireSlab.size() < TotalBatchBytes)
-            {
-                Cache.WireSlab.resize(TotalBatchBytes);
-            }
-            std::memcpy(Cache.WireSlab.data(), State_->BatchTxSlab_.data(), TotalBatchBytes);
+            Cache.WireSlab.swap(State_->BatchTxSlab_);
             Cache.FrameId = WireFrameId;
             Cache.Count = Count;
             Cache.WireBytes = WireBytes;
             Cache.Valid = true;
         }
-        return State_->SendEncryptedBatch(Count, WireBytes);
+        return Sent;
     }
 
     auto DirectLanTransport::TransportState::RetransmitNack(
@@ -563,6 +560,10 @@ namespace lr::media
         Out.MemoryBytes = State_->Fragmenter_.MemoryBytes() + State_->Reassembler_.MemoryBytes() +
             State_->BatchTxSlab_.capacity() + State_->BatchRxSlab_.capacity() +
             State_->FrameCipherSlab_.capacity() + State_->FramePlainSlab_.capacity();
+        for (const auto& Slot : State_->SendNackRing_)
+        {
+            Out.MemoryBytes += Slot.WireSlab.capacity();
+        }
         return Out;
     }
 

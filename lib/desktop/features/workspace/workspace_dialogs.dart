@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,6 +7,7 @@ import '../../widgets/winui3/winui3_controls.dart';
 import '../../core/workspace.dart';
 import '../../core/workspace_controller.dart';
 import '../../widgets/workspace/workspace_widgets.dart';
+import 'relay_connection_fields.dart';
 
 class CommandDialog extends StatefulWidget {
   const CommandDialog({
@@ -17,8 +20,11 @@ class CommandDialog extends StatefulWidget {
     this.Description,
     this.SendingAction,
     this.Unavailable,
+    this.DraftRevision,
     this.Width = 430,
     this.WinUiActions = false,
+    this.Opaque = false,
+    this.Alternative,
     this.OnClose,
     this.Inline = false,
   });
@@ -27,9 +33,14 @@ class CommandDialog extends StatefulWidget {
   final String? Description, SendingAction;
   final Widget Function(VoidCallback Submit) FieldsValue;
   final Future<String?> Function() Submit;
+  final ({String Label, Future<String?> Function() Submit})? Alternative;
   final String? Unavailable;
+
+  /// 提交时读取输入框的最新版本，防止在同一帧编辑并提交时丢掉校验错误。
+  final int Function()? DraftRevision;
   final double Width;
   final bool WinUiActions;
+  final bool Opaque;
   final VoidCallback? OnClose;
   final bool Inline;
 
@@ -41,18 +52,37 @@ class _CommandDialogState extends State<CommandDialog> {
   final _Notice = GlobalKey();
   bool _Sending = false;
   String? _Error;
+  int? _SubmittedRevision;
 
-  Future<void> _Submit() async {
+  @override
+  void didUpdateWidget(CommandDialog Old) {
+    super.didUpdateWidget(Old);
+    if (_SubmittedRevision != widget.DraftRevision?.call()) _Error = null;
+  }
+
+  Future<void> _Submit({bool Alternative = false}) async {
     if (_Sending || widget.Unavailable != null) return;
+    _SubmittedRevision = widget.DraftRevision?.call();
     setState(() {
       _Sending = true;
       _Error = null;
     });
-    final Error = await widget.Submit();
+    String? Error;
+    try {
+      Error = await (Alternative
+          ? widget.Alternative!.Submit
+          : widget.Submit)();
+    } on Exception catch (Failure) {
+      Error = CommandMessage(Failure);
+    } on TypeError catch (Failure) {
+      Error = CommandMessage(Failure);
+    }
     if (!mounted) return;
     setState(() {
       _Sending = false;
-      _Error = Error;
+      _Error = _SubmittedRevision == widget.DraftRevision?.call()
+          ? Error
+          : null;
     });
     if (Error == null) {
       if (widget.OnClose case final Close?) {
@@ -77,6 +107,18 @@ class _CommandDialogState extends State<CommandDialog> {
         ? widget.SendingAction ?? widget.Action
         : widget.Action;
     if (widget.WinUiActions) {
+      if (widget.Alternative case final Other?) {
+        return [
+          WinUiButton(Label: Label, Accent: true, OnPressed: Confirm),
+          WinUiButton(
+            Label: Other.Label,
+            OnPressed: Confirm == null
+                ? null
+                : () => _Submit(Alternative: true),
+          ),
+          WinUiButton(Label: '取消', OnPressed: Cancel),
+        ];
+      }
       final Width = (widget.Width - 8) / 2;
       return [
         SizedBox(
@@ -112,6 +154,7 @@ class _CommandDialogState extends State<CommandDialog> {
         Description: widget.Description,
         Width: widget.Width,
         Inline: widget.Inline,
+        Opaque: widget.Opaque,
         Content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -156,9 +199,20 @@ class InfoDialog extends StatelessWidget {
 }
 
 class AddDeviceDialog extends StatefulWidget {
-  const AddDeviceDialog(this.Model, {super.key, this.Device});
+  const AddDeviceDialog(
+    this.Model, {
+    super.key,
+    this.Device,
+    this.OnSubmitted,
+    this.PasteOnOpen = false,
+  });
   final WorkspaceController Model;
   final RemoteDevice? Device;
+
+  /// 仅限用户在设备首页按下 Ctrl+V 或点击粘贴入口。
+  final bool PasteOnOpen;
+  final void Function(int RequestId, bool Connect, String? ExpectedId)?
+  OnSubmitted;
 
   @override
   State<AddDeviceDialog> createState() => _AddDeviceDialogState();
@@ -166,19 +220,65 @@ class AddDeviceDialog extends StatefulWidget {
 
 class _AddDeviceDialogState extends State<AddDeviceDialog> {
   static final _NumericCode = RegExp(r'^[0-9]{8}$');
+  static final _Fingerprint = RegExp(r'^[a-fA-F0-9]{64}$');
+  static int _NextRequest = DateTime.now().microsecondsSinceEpoch;
+  int _Revision = 0;
+  bool _Pasting = false;
   bool _Remote = false;
   String? _PasteError;
   final _Code = TextEditingController();
+  final _Focus = FocusNode(debugLabel: '对方的添加码');
+  bool get _Windows => defaultTargetPlatform == TargetPlatform.windows;
+  late final _CanContinue =
+      _Windows &&
+      widget.OnSubmitted != null &&
+      widget.Model.View?.PairRequestId != null &&
+      widget.Device?.PhoneHost != true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.PasteOnOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _Revision == 0 &&
+            ModalRoute.of(context)?.isCurrent == true)
+          _Paste();
+      });
+    }
+  }
+
+  String _Clean(String TextValue) {
+    final Value = TextValue.trim();
+    if (Value.length > 320) return Value;
+    final Joined = Value.replaceAll(RegExp(r'\s'), '');
+    if (_NumericCode.hasMatch(Joined) ||
+        Joined.startsWith('LR1:') ||
+        Joined.startsWith('LR2:')) {
+      return Joined;
+    }
+    return Value;
+  }
 
   @override
   void dispose() {
+    _Focus.dispose();
     _Code.dispose();
     super.dispose();
   }
 
-  Future<String?> _Pair() async {
-    final Code = _Code.text.trim();
+  Future<String?> _Pair({bool Connect = false}) async {
+    if (_Pasting) return '请等待粘贴完成。';
+    final Code = _Clean(_Code.text);
     if (Code.isEmpty) return '请输入对方生成的完整添加码。';
+    if (Code.length > 320) return '内容太长，请只复制对方生成的添加码。';
+    if (Code.startsWith('LRH1:') || Code.startsWith('LRH2:')) {
+      return '这是服务连接码，请先配置自建服务，再输入对方的添加码。';
+    }
+    final Device = widget.Device;
+    if (Device != null && Device.Tailnet && !Code.startsWith('LR1:')) {
+      return '请使用 ${Device.Name} 生成的局域网添加码。';
+    }
     final Numeric = _NumericCode.hasMatch(Code);
     if (widget.Model.View?.SupportsHub == false &&
         (Code.startsWith('LR2:') || Numeric)) {
@@ -187,47 +287,81 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
     if (Numeric && widget.Model.View?.Hub['enabled'] != true) {
       return '请先启用双方使用的自建中继。';
     }
-    final Device = widget.Device;
+    // 组网码保留被控端的本地地址，宿主按所选指纹校验原码并重选可达的组网地址。
     if (Device != null &&
+        !Device.Tailnet &&
         (!Code.startsWith('LR1:') || Code.split(':')[1] != Device.Address)) {
       return '请使用 ${Device.Name} 生成的局域网添加码。';
     }
-    if (widget.Model.View?.CanConnect != true) return '请先结束当前请求或会话。';
-    return widget.Model.Submit('pair', {'code': Code});
+    final Current = widget.Model.View;
+    if (Current == null || !Current.CanConnect) return '请先结束当前请求或会话。';
+    if (_CanContinue && Current.PairRequestId == null)
+      return '接收服务已切换，请重新打开配对窗口。';
+    final Parts = Code.split(':');
+    final Expected = Parts.length >= 5 && _Fingerprint.hasMatch(Parts[3])
+        ? Parts[3].toLowerCase()
+        : null;
+    if (_CanContinue &&
+        Device != null &&
+        _Fingerprint.hasMatch(Device.Id) &&
+        Expected != Device.Id.toLowerCase()) {
+      return '添加码与所选电脑不符，请重新复制 ${Device.Name} 的添加码。';
+    }
+    final RequestId = ++_NextRequest;
+    final Error = await widget.Model.Submit('pair', {
+      'code': Code,
+      if (_CanContinue) 'pairRequestId': RequestId,
+      if (Device != null && Device.Tailnet) 'tailnetPeer': Device.Id,
+    });
+    if (mounted && Error == null && _CanContinue) {
+      widget.OnSubmitted!(RequestId, Connect, Expected);
+    }
+    return Error;
   }
 
   void _EditCode(String TextValue) {
-    final Code = TextValue.trimLeft();
-    var Remote = _Remote;
-    if (widget.Device == null && widget.Model.View?.SupportsHub != false) {
-      if (Code.startsWith('LR1:')) Remote = false;
-      if (Code.startsWith('LR2:') || _NumericCode.hasMatch(Code)) Remote = true;
-    }
-    if (Remote != _Remote || _PasteError != null) {
-      setState(() {
-        _Remote = Remote;
-        _PasteError = null;
-      });
-    }
+    final Code = _Clean(TextValue);
+    setState(() {
+      ++_Revision;
+      _Remote =
+          widget.Device == null &&
+          widget.Model.View?.SupportsHub != false &&
+          (Code.startsWith('LR2:') ||
+              Code.startsWith('LRH') ||
+              _NumericCode.hasMatch(Code));
+      _PasteError = null;
+    });
   }
 
   Future<void> _Paste() async {
+    if (_Pasting) return;
+    final Before = _Revision;
+    setState(() => _Pasting = true);
     try {
       final Code = (await Clipboard.getData(
         Clipboard.kTextPlain,
       ))?.text?.trim();
-      if (!mounted) return;
+      if (!mounted || Before != _Revision) return;
       if (Code == null || Code.isEmpty) {
         setState(() => _PasteError = '剪贴板没有可粘贴的文本。');
         return;
       }
+      if (Code.length > 320) {
+        setState(() => _PasteError = '内容太长，请只复制对方生成的添加码。');
+        return;
+      }
+      final Clean = _Clean(Code);
       _Code.value = TextEditingValue(
-        text: Code,
-        selection: TextSelection.collapsed(offset: Code.length),
+        text: Clean,
+        selection: TextSelection.collapsed(offset: Clean.length),
       );
-      _EditCode(Code);
+      _EditCode(Clean);
+      _Focus.requestFocus();
     } on PlatformException {
-      if (mounted) setState(() => _PasteError = '无法读取剪贴板，请手动粘贴。');
+      if (mounted && Before == _Revision)
+        setState(() => _PasteError = '无法读取剪贴板，请手动粘贴。');
+    } finally {
+      if (mounted) setState(() => _Pasting = false);
     }
   }
 
@@ -235,35 +369,65 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
   Widget build(BuildContext Context) => CommandDialog(
     Title: widget.Device == null ? '添加设备' : '配对 ${widget.Device!.Name}',
     IconValue: WorkspaceSymbols.MonitorSmartphone,
+    Opaque: _Windows,
+    WinUiActions: _Windows,
+    DraftRevision: () => _Revision,
     Description: widget.Device == null
-        ? '输入或粘贴被控电脑生成的添加码'
-        : widget.Device!.Address,
-    Action: '核对设备',
-    Submit: _Pair,
-    FieldsValue: (_) => Column(
+        ? '请在另一台电脑打开纸鸢，从「本机接收」复制添加码。'
+        : widget.Device!.Tailnet
+        ? '已通过 Tailscale 发现，首次配对需对方确认'
+        : '请在这台设备的「本机接收」中生成添加码。',
+    Action: _CanContinue ? '配对并连接' : '核对设备',
+    SendingAction: '正在发送…',
+    Submit: () => _Pair(Connect: _CanContinue),
+    Alternative: _CanContinue ? (Label: '仅配对', Submit: () => _Pair()) : null,
+    FieldsValue: (Submit) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
           key: const ValueKey('pair-code'),
           controller: _Code,
+          focusNode: _Focus,
           autofocus: true,
-          minLines: 2,
-          maxLines: 4,
+          minLines: _Windows ? 1 : 2,
+          maxLines: _Windows ? 3 : 4,
+          textInputAction: _Windows ? TextInputAction.done : null,
+          onSubmitted: _Windows ? (_) => Submit() : null,
           autocorrect: false,
           enableSuggestions: false,
           onChanged: _EditCode,
           decoration: InputDecoration(
             labelText: '添加码',
-            suffixIcon: IconButton(
-              tooltip: '粘贴添加码',
-              onPressed: _Paste,
-              icon: const Icon(WorkspaceSymbols.Clipboard, size: 17),
-            ),
+            suffixIcon: _Windows
+                ? Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Tooltip(
+                      message: '粘贴添加码',
+                      child: WinUiButton(
+                        Label: '粘贴',
+                        Compact: true,
+                        OnPressed: _Pasting ? null : _Paste,
+                      ),
+                    ),
+                  )
+                : IconButton(
+                    tooltip: '粘贴添加码',
+                    onPressed: _Paste,
+                    icon: const Icon(WorkspaceSymbols.Clipboard, size: 17),
+                  ),
           ),
         ),
         const SizedBox(height: 8),
         InlineNotice(
-          _Remote ? '已识别异地添加码。两端需配置同一自建服务。' : '请对方在「本机接收」生成添加码。',
+          widget.Device?.Tailnet == true
+              ? '请粘贴对方「本机接收」里的完整局域网添加码，异地也可使用。'
+              : _Remote
+              ? (_Code.text.trimLeft().startsWith('LRH')
+                    ? '服务连接码用于配置自建服务。'
+                    : '已识别异地添加码。两端需配置同一自建服务。')
+              : _CanContinue
+              ? '只想保存设备、稍后再连接？请选择「仅配对」。'
+              : '请对方在「本机接收」生成添加码。',
           ActionLabel: _Remote && widget.Model.View?.Hub['enabled'] != true
               ? '配置自建服务'
               : null,
@@ -296,11 +460,15 @@ class _HubDialogState extends State<HubDialog> {
       (_Hub['pin'] as String? ?? '').isNotEmpty;
   late bool _Enabled = widget.Enable || _Hub['enabled'] == true;
   bool _Replacing = false;
+  bool _Sending = false;
+  int _DraftRevision = 0;
   final _ConnectionCode = TextEditingController();
+  final _CodeFocus = FocusNode(debugLabel: '服务连接码');
   String? _PasteError;
 
   @override
   void dispose() {
+    _CodeFocus.dispose();
     _ConnectionCode.dispose();
     super.dispose();
   }
@@ -327,14 +495,17 @@ class _HubDialogState extends State<HubDialog> {
   }
 
   Future<void> _Paste() async {
+    if (_Sending) return;
+    final Before = _DraftRevision;
     String? Code;
     try {
       Code = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
     } on Exception {
       // An unavailable clipboard uses the same recovery as an empty one.
     }
-    if (!mounted) return;
+    if (!mounted || _Sending || Before != _DraftRevision) return;
     setState(() {
+      _DraftRevision++;
       if (Code == null || Code.isEmpty) {
         _PasteError = '剪贴板没有文本，请复制服务提供者发来的连接码。';
         return;
@@ -347,21 +518,78 @@ class _HubDialogState extends State<HubDialog> {
   Future<String?> _Save() async {
     if (!_HasSaved || (_Enabled && _Replacing)) {
       if (!_ValidCode) return '请重新粘贴完整的连接码。';
-      return widget.Model.Submit('joinRelay', {
-        'connectionCode': _ConnectionCode.text.trim(),
-      });
+      setState(() => _Sending = true);
+      try {
+        return await widget.Model.Submit('joinRelay', {
+          'connectionCode': _ConnectionCode.text.trim(),
+        });
+      } finally {
+        if (mounted) setState(() => _Sending = false);
+      }
     }
     if (_Enabled == (_Hub['enabled'] == true)) return null;
-    return widget.Model.Submit('hub', {
-      'enabled': _Enabled,
-      'address': _Hub['address'],
-      'port': _Hub['port'],
-      'pin': _Hub['pin'],
-    });
+    setState(() => _Sending = true);
+    try {
+      return await widget.Model.Submit('hub', {
+        'enabled': _Enabled,
+        'address': _Hub['address'],
+        'port': _Hub['port'],
+        'pin': _Hub['pin'],
+      });
+    } finally {
+      if (mounted) setState(() => _Sending = false);
+    }
   }
 
+  Widget _Windows(BuildContext Context) => CommandDialog(
+    Title: '连接中转服务',
+    IconValue: WorkspaceSymbols.Globe,
+    DraftRevision: () => _DraftRevision,
+    Unavailable: _ConnectionCode.text.trim().isNotEmpty && !_ValidCode
+        ? RelayConnectionFields.Invalid
+        : null,
+    Width: 380,
+    WinUiActions: true,
+    Opaque: true,
+    Action: !_HasSaved || (_Enabled && _Replacing) ? '验证并连接' : '保存',
+    SendingAction: '正在验证连接…',
+    Submit: _Save,
+    FieldsValue: (Submit) => RelayConnectionFields(
+      Controller: _ConnectionCode,
+      CodeFocus: _CodeFocus,
+      Valid: _ValidCode,
+      Saved: _HasSaved,
+      Enabled: _Enabled,
+      Address: _Hub['address'] as String? ?? '',
+      Port: _Hub['port'] as int? ?? 443,
+      PasteError: _PasteError,
+      Replacing: _Replacing,
+      Saving: _Sending,
+      OnCodeChanged: (_) => setState(() {
+        _DraftRevision++;
+        _PasteError = null;
+      }),
+      OnPaste: _Paste,
+      OnSubmitted: Submit,
+      OnEnabledChanged: (Value) => setState(() {
+        _DraftRevision++;
+        _Enabled = Value;
+      }),
+      OnReplace: () => setState(() {
+        _DraftRevision++;
+        _Replacing = true;
+        _PasteError = null;
+      }),
+    ),
+  );
+
   @override
-  Widget build(BuildContext Context) => CommandDialog(
+  Widget build(BuildContext Context) =>
+      defaultTargetPlatform == TargetPlatform.windows
+      ? _Windows(Context)
+      : _OtherDialog();
+
+  Widget _OtherDialog() => CommandDialog(
     Title: '连接中转服务',
     IconValue: WorkspaceSymbols.Globe,
     Action: !_HasSaved || (_Enabled && _Replacing) ? '验证并连接' : '保存',

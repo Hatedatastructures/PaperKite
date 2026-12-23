@@ -1,10 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/theme/coloros_style.dart';
-import 'package:lanremote_workspace/mobile/desktop/session_viewport.dart';
-import 'package:lanremote_workspace/mobile/desktop/desktop_page.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/phone_host/phone_host_page.dart';
+import 'package:paperkite_workspace/mobile/theme/coloros_style.dart';
+import 'package:paperkite_workspace/mobile/desktop/session_viewport.dart';
+import 'package:paperkite_workspace/mobile/desktop/desktop_page.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/phone_host/phone_host_page.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {

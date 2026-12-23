@@ -200,12 +200,13 @@ namespace lr::windows
                     : std::string("账号设备 ") + Fields[2].substr(0, 12);
                 runtime::HubInvitation Invite{*PeerFp, Fields[1], "control", Generation, Ticket,
                     Origin, std::move(PeerName)};
-                const bool SameAccountAutoApprove = !IsAssistance &&
+                const bool SameAccountAutoApprove = !Options.ManagedReceiver && !Options.RequireLocalConsent &&
+                    !IsAssistance &&
                     Origin == ConnectionOrigin::Account && !PendingConfirmation && !Active &&
                     !PairingClient && ListenInterface &&
                     (Options.TestPattern || Options.SecureDesktop || UserDesktopActive());
                 const bool Allowed = Incoming.size() < 6 &&
-                    (SameAccountAutoApprove || (IsAssistance && co_await ApproveWorkspace(Link, Invite)));
+                    (SameAccountAutoApprove || co_await ApproveWorkspace(Link, Invite));
                 if (!Current())
                 {
                     break;

@@ -11,6 +11,8 @@ import '../../core/workspace_icons.dart';
 import '../workspace/workspace_pages.dart';
 import '../../widgets/workspace/workspace_widgets.dart';
 import 'android_display_name.dart';
+import 'desktop_connection.dart';
+import 'remote_wallpaper.dart';
 
 bool _IsTablet(RemoteDevice Device) {
   final Model = AndroidDisplayName(Device.ActivationName);
@@ -29,15 +31,21 @@ class DeviceCenterpiecePane extends StatelessWidget {
     required this.Model,
     required this.View,
     required this.Device,
+    required this.Visible,
     required this.Manage,
+    required this.OpenNetwork,
     this.Session,
+    this.OpenSessionFiles,
   });
 
   final WorkspaceController Model;
   final WorkspaceSnapshot View;
   final RemoteDevice Device;
+  final bool Visible;
   final DeviceAction Manage;
+  final VoidCallback OpenNetwork;
   final Widget? Session;
+  final VoidCallback? OpenSessionFiles;
 
   @override
   Widget build(BuildContext Context) {
@@ -55,7 +63,15 @@ class DeviceCenterpiecePane extends StatelessWidget {
           Radius: 12,
           Child: LayoutBuilder(
             builder: (Context, Bounds) {
-              final BaseLimit = View.Ready && Session == null ? 284.0 : 344.0;
+              // 矮窗口下为文件确认和传输进度留出首屏空间。
+              final BaseLimit = View.Ready && Session == null
+                  ? 284.0
+                  : Session != null ||
+                        (View.SupportsFileSessions &&
+                            Device.Trusted &&
+                            !Device.PhoneHost)
+                  ? 304.0
+                  : 344.0;
               final Extra = (MediaQuery.sizeOf(Context).height - 584).clamp(
                 0.0,
                 820.0,
@@ -71,7 +87,13 @@ class DeviceCenterpiecePane extends StatelessWidget {
                           Device.PhoneHost ||
                               Device.System.toLowerCase().startsWith('android')
                           ? const _AndroidCover()
-                          : const DesktopCoverWallpaper(),
+                          : RemoteWallpaper(
+                              Model: Model,
+                              Device: Device,
+                              View: View,
+                              Visible: Visible,
+                              Revision: Model.WallpaperRevision,
+                            ),
                     ),
                     if (View.Ready && Session != null) ...[
                       const _CoverShade(),
@@ -85,6 +107,11 @@ class DeviceCenterpiecePane extends StatelessWidget {
                       _CoverAction(
                         Label: ConnectLabel,
                         Name: Device.Name,
+                        FirstConnection:
+                            !Device.PhoneHost &&
+                            (Device.NeedsPairing ||
+                                (Device.LastConnected <= 0 &&
+                                    View.IsOnline(Device))),
                         OnPressed: CanConnect
                             ? () => Manage(Device, 'connect')
                             : null,
@@ -97,6 +124,16 @@ class DeviceCenterpiecePane extends StatelessWidget {
         ),
         CommandIssue(Model, 'device-${Device.Id}'),
         if (Device.PhoneHost) CommandIssue(Model, 'phoneActivate-${Device.Id}'),
+        if (!Device.PhoneHost && !View.Hosting && View.Approval == null)
+          DesktopConnection(
+            View: View,
+            Model: Model,
+            Device: Device,
+            OpenSessionFiles: OpenSessionFiles,
+            RequestFiles: () => Manage(Device, 'openFiles'),
+            OpenDetails: () => Manage(Device, 'details'),
+            OpenNetwork: OpenNetwork,
+          ),
       ],
     );
   }
@@ -135,7 +172,7 @@ class PhoneActivationButton extends StatelessWidget {
       tooltip: Label,
       position: PopupMenuPosition.under,
       offset: const Offset(0, 4),
-      color: T.CardBg,
+      color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 4,
       shape: RoundedRectangleBorder(
@@ -143,7 +180,8 @@ class PhoneActivationButton extends StatelessWidget {
         side: BorderSide(color: T.CardStroke),
       ),
       constraints: const BoxConstraints.tightFor(width: 244),
-      menuPadding: const EdgeInsets.symmetric(vertical: 5),
+      menuPadding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
       borderRadius: BorderRadius.circular(6),
       onSelected: (_) => Model.Run(Area, 'activatePhoneHost', {
         'id': Device.Id,
@@ -151,54 +189,67 @@ class PhoneActivationButton extends StatelessWidget {
         'name': Device.ActivationName,
       }),
       itemBuilder: (_) => [
-        PopupMenuItem<String>(
-          enabled: false,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                Label,
-                style: TextStyle(
-                  color: T.Ink,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+        WinUiMenuGroup<String>(
+          Items: [
+            PopupMenuItem<String>(
+              enabled: false,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Builder(
+                builder: (MenuContext) {
+                  final T = FluentTokens.FromContext(MenuContext);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        Label,
+                        style: TextStyle(
+                          color: T.Ink,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        Ready
+                            ? '可以直接连接。仅在需要重新激活时连接 USB 并允许调试。'
+                            : '请用 USB 连接这台设备，并在设备上允许 USB 调试。',
+                        style: TextStyle(
+                          color: T.InkSecondary,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 5),
-              Text(
-                Ready
-                    ? '可以直接连接。仅在需要重新激活时连接 USB 并允许调试。'
-                    : '请用 USB 连接这台设备，并在设备上允许 USB 调试。',
-                style: TextStyle(
-                  color: T.InkSecondary,
-                  fontSize: 12,
-                  height: 1.5,
-                ),
+            ),
+            const PopupMenuDivider(height: 7),
+            PopupMenuItem<String>(
+              value: 'activate',
+              height: 36,
+              child: Row(
+                children: [
+                  FluentLineIcon(
+                    Ready ? WorkspaceSymbols.RefreshCw : Glyph,
+                    SizeValue: 17,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Builder(
+                      builder: (MenuContext) => Text(
+                        Ready ? '重新激活' : '通过 USB 激活',
+                        style: TextStyle(
+                          color: FluentTokens.FromContext(MenuContext).Ink,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
-        const PopupMenuDivider(height: 7),
-        PopupMenuItem<String>(
-          value: 'activate',
-          height: 36,
-          child: Row(
-            children: [
-              WorkspaceIcon(
-                Ready ? WorkspaceSymbols.RefreshCw : Glyph,
-                SizeValue: 15,
-                ColorValue: T.Ink,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  Ready ? '重新激活' : '通过 USB 激活',
-                  style: TextStyle(color: T.Ink, fontSize: 13),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ],
       child: Padding(
@@ -217,7 +268,7 @@ class PhoneActivationButton extends StatelessWidget {
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    WorkspaceIcon(Glyph, SizeValue: 17, ColorValue: T.Ink),
+                    FluentLineIcon(Glyph, SizeValue: 17),
                     if (Ready)
                       Positioned(
                         right: -1,
@@ -299,19 +350,29 @@ class _CoverShade extends StatelessWidget {
 }
 
 /// 整个封面只提供一个操作。会话就绪后由会话控件独占命中区域。
-class _CoverAction extends StatelessWidget {
+class _CoverAction extends StatefulWidget {
   const _CoverAction({
     required this.Label,
     required this.Name,
+    required this.FirstConnection,
     required this.OnPressed,
   });
 
   final String Label, Name;
+  final bool FirstConnection;
   final VoidCallback? OnPressed;
 
   @override
+  State<_CoverAction> createState() => _CoverActionState();
+}
+
+class _CoverActionState extends State<_CoverAction> {
+  // 触屏点过侧栏后，框架会继续抑制焦点高亮。桌面鼠标移入仍应立即显示提示。
+  bool _MouseInside = false;
+
+  @override
   Widget build(BuildContext Context) {
-    final Enabled = OnPressed != null;
+    final Enabled = widget.OnPressed != null;
     final Speed = MediaQuery.disableAnimationsOf(Context)
         ? Duration.zero
         : const Duration(milliseconds: 140);
@@ -320,16 +381,21 @@ class _CoverAction extends StatelessWidget {
       container: true,
       button: true,
       enabled: Enabled,
-      label: '$Label，$Name',
-      onTap: OnPressed,
+      label: '${widget.Label}，${widget.Name}',
+      onTap: widget.OnPressed,
       excludeSemantics: true,
       child: fluent.HoverButton(
-        onPressed: OnPressed,
+        onPressed: widget.OnPressed,
+        onPointerEnter: (_) => setState(() => _MouseInside = true),
+        onPointerExit: (_) => setState(() => _MouseInside = false),
         cursor: Enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
         builder: (Context, States) {
           final Highlight =
               Enabled &&
-              (States.isHovered || States.isFocused || States.isPressed);
+              (_MouseInside ||
+                  States.isHovered ||
+                  States.isFocused ||
+                  States.isPressed);
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -347,7 +413,9 @@ class _CoverAction extends StatelessWidget {
                 ),
               ),
               AnimatedOpacity(
-                opacity: Highlight ? 1 : 0,
+                opacity: Enabled && (widget.FirstConnection || Highlight)
+                    ? 1
+                    : 0,
                 curve: Curves.easeOutCubic,
                 duration: Speed,
                 child: Padding(
@@ -360,28 +428,21 @@ class _CoverAction extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            Label,
+                            widget.Label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 16,
+                              fontSize: 14,
                               height: 1.4,
-                              fontWeight: FontWeight.w400,
+                              fontWeight: FontWeight.w600,
                               color: Colors.white,
-                              shadows: [
-                                Shadow(
-                                  color: Color(0x9904142e),
-                                  blurRadius: 5,
-                                  offset: Offset(0, 1),
-                                ),
-                              ],
                             ),
                           ),
                         ),
-                        const SizedBox(width: 16),
+                        const SizedBox(width: 12),
                         const CustomPaint(
                           size: Size(19, 14),
-                          painter: _EnterArrow(),
+                          painter: _EnterArrow(Colors.white),
                         ),
                       ],
                     ),
@@ -397,36 +458,43 @@ class _CoverAction extends StatelessWidget {
 }
 
 class _EnterArrow extends CustomPainter {
-  const _EnterArrow();
+  const _EnterArrow(this.Ink);
+  final Color Ink;
 
   @override
   void paint(Canvas CanvasValue, Size SizeValue) {
     final Pen = Paint()
-      ..color = Colors.white
+      ..color = Ink
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.25
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final Y = SizeValue.height / 2;
     final End = SizeValue.width - 1;
+    final Arrow = Path()
+      ..moveTo(1, Y)
+      ..lineTo(End, Y)
+      ..moveTo(End - 5, Y - 5)
+      ..lineTo(End, Y)
+      ..lineTo(End - 5, Y + 5);
     CanvasValue.drawPath(
-      Path()
-        ..moveTo(1, Y)
-        ..lineTo(End, Y)
-        ..moveTo(End - 5, Y - 5)
-        ..lineTo(End, Y)
-        ..lineTo(End - 5, Y + 5),
-      Pen,
+      Arrow,
+      Paint()
+        ..color = Colors.black87
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.6),
     );
+    CanvasValue.drawPath(Arrow, Pen);
   }
 
   @override
-  bool shouldRepaint(_EnterArrow Old) => false;
+  bool shouldRepaint(_EnterArrow Old) => Ink != Old.Ink;
 }
 
-/// Windows 11 原生默认 Bloom 壁纸（自动跟随浅色 img0.jpg / 深色 img19.jpg 切换，缺失时平滑回退）。
-class DesktopCoverWallpaper extends StatelessWidget {
-  const DesktopCoverWallpaper({super.key});
+/// 仅用于尚未添加设备的首页插画，不能作为远程电脑的壁纸。
+class WelcomeWallpaper extends StatelessWidget {
+  const WelcomeWallpaper({super.key});
 
   static final File? _LightWallpaper = _FindWindowsWallpaper(false);
   static final File? _DarkWallpaper = _FindWindowsWallpaper(true);

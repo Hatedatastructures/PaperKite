@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Standalone shell-privileged daemon (runs via app_process).
  * Bridges true screen-off display capture (H.265/H.264) and input injection
- * exclusively over a local abstract Unix socket to the LanRemote Android app.
+ * over a loopback connection to the PaperKite Android app.
  */
 public final class PhoneDaemonMain {
     private static final int DEFAULT_IPC_PORT = 45866;
@@ -143,7 +143,7 @@ public final class PhoneDaemonMain {
             }
         });
 
-        System.out.println("LanRemote PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
+        System.out.println("PaperKite PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
         String lastErr = "";
         while (true) {
             try (Socket socket = openIpc(ipcPort)) {
@@ -151,13 +151,13 @@ public final class PhoneDaemonMain {
                 socket.setSendBufferSize(256 * 1024);
                 socket.setReceiveBufferSize(256 * 1024);
                 lastErr = "";
-                System.out.println("LanRemote PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
+                System.out.println("PaperKite PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
                 handleAppConnection(socket);
             } catch (Throwable err) {
                 String errKey = err.getClass().getSimpleName();
                 if (!errKey.equals(lastErr)) {
                     lastErr = errKey;
-                    System.err.println("LanRemote PhoneDaemon IPC retry: " + errKey + ": " + err.getMessage());
+                    System.err.println("PaperKite PhoneDaemon IPC retry: " + errKey + ": " + err.getMessage());
                 }
                 stopStreamAndRestorePower();
                 try {
@@ -187,7 +187,7 @@ public final class PhoneDaemonMain {
         });
 
         // 3s loopback keepalive prevents ColorOS OplusHansManager (5s freezer) & HyperOS Millet from
-        // freezing PhoneHostService while LanRemote is minimized in background!
+        // freezing PhoneHostService while PaperKite is minimized in background!
         final AtomicBoolean connAlive = new AtomicBoolean(true);
         Thread bgKeepalive = new Thread(() -> {
             byte[] hb = new byte[1];
@@ -351,7 +351,7 @@ public final class PhoneDaemonMain {
                 if (body.length != 1) break;
                 boolean on = body[0] != 0;
                 boolean changed = changePower(on);
-                System.out.println("LanRemote PhoneDaemon setScreenPowerMode(on=" + on + ") changed=" + changed);
+                System.out.println("PaperKite PhoneDaemon setScreenPowerMode(on=" + on + ") changed=" + changed);
                 if (changed) requestKeyframe();
                 else {
                     byte[] message = "屏幕电源切换失败，请重试".getBytes(StandardCharsets.UTF_8);
@@ -971,7 +971,7 @@ public final class PhoneDaemonMain {
                 throw failure;
             }
         }
-        System.out.println("LanRemote PhoneDaemon encoder=" + codec.getName()
+        System.out.println("PaperKite PhoneDaemon encoder=" + codec.getName()
                 + " hw=" + codec.getCodecInfo().isHardwareAccelerated()
                 + " " + w + "x" + h + (isQti ? " cbr=" : " vbr=") + (targetBitrate / 1000)
                 + "kbps targetMaxHz=" + inputFps + " requestedProfileHz=" + nominalFps);

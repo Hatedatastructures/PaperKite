@@ -137,7 +137,7 @@ namespace lr::windows
                 continue;
             }
             if (Control.Kind == Kind::FastInputOffer && Control.Body.empty() &&
-                Wire->NativeSession())
+                Wire->NativeSession() && !Current->Info.Proxied && CanUseRoute(MediaRoute::Lan))
             {
                 Bytes Reply;
                 try
@@ -186,11 +186,11 @@ namespace lr::windows
                 const std::uint16_t ClientPublicPort = static_cast<std::uint16_t>(
                     (std::uint16_t{Control.Body[6]} << 8) | Control.Body[7]);
                 std::vector<Address> Targets;
-                if (ClientPort != 0 && Ctx.Remote.Value != 0)
+                if (!Wire->ViaHub() && ClientPort != 0 && Ctx.Remote.Value != 0)
                 {
                     Targets.push_back(Address{Ctx.Remote, ClientPort});
                 }
-                if (ClientPublicPort != 0 && ClientPublicIp.Value != 0)
+                if (Ctx.Request.Route != MediaRoute::Lan && ClientPublicPort != 0 && ClientPublicIp.Value != 0)
                 {
                     Targets.push_back(Address{ClientPublicIp, ClientPublicPort});
                 }
@@ -221,11 +221,14 @@ namespace lr::windows
             {
                 const bool FullFps = (Control.Body[0] & 0x01u) != 0;
                 const bool FullBitrate = (Control.Body[0] & 0x02u) != 0;
+                const bool Saver = (Control.Body[0] & 4u) != 0;
+                Current->Info.ConfiguredPolicy.DataSaver = Saver;
                 Current->Info.FullFps = FullFps;
                 Current->Info.FullBitrate = FullBitrate;
                 if (Ctx.Endpoint)
                 {
                     Ctx.Endpoint->SetStreamPerformance(FullFps, FullBitrate);
+                    Ctx.Endpoint->SetDamageMode(Saver, Saver && (Control.Body[0] & 8u));
                 }
                 for (auto& [Id, Stream] : Ctx.Streams)
                 {
@@ -233,6 +236,7 @@ namespace lr::windows
                     if (Stream.Endpoint)
                     {
                         Stream.Endpoint->SetStreamPerformance(FullFps, FullBitrate);
+                        Stream.Endpoint->SetDamageMode(Saver, false);
                     }
                 }
                 co_await Wire->Write(Kind::Pong, {}, runtime::WireWait);

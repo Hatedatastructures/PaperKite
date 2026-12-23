@@ -4,7 +4,7 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "LanRemote")
+set(BINARY_NAME "PaperKite")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
 set(APPLICATION_ID "com.lanremote.viewer")
@@ -59,7 +59,8 @@ set(LR_LINUX_VIEWER ON)
 set(LR_WINDOWS OFF)
 set(BUILD_TESTING OFF)
 set(LR_BOOST_INCLUDE "$ENV{LR_BOOST_INCLUDE}" CACHE PATH "Directory containing boost/asio.hpp")
-add_subdirectory("../../.." "lanremote_runtime" EXCLUDE_FROM_ALL)
+set(LR_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_subdirectory("${LR_REPO_ROOT}" "lanremote_runtime" EXCLUDE_FROM_ALL)
 
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")

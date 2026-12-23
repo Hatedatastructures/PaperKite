@@ -34,11 +34,11 @@ namespace lanremote
             gsize Length = 0;
             const auto* Data = secret_value_get(Value, &Length);
             if (!Data || Length == 0 || Length > 128 * 1024)
-                throw std::runtime_error("钥匙环中的 LanRemote 身份记录长度无效。");
+                throw std::runtime_error("钥匙环中的 PaperKite 身份记录长度无效。");
             g_autoptr(GVariant) Record = g_variant_ref_sink(
                 g_variant_new_from_data(G_VARIANT_TYPE("(ssay)"), Data, Length, FALSE, nullptr, nullptr));
             if (!g_variant_is_normal_form(Record))
-                throw std::runtime_error("钥匙环中的 LanRemote 身份记录已损坏。");
+                throw std::runtime_error("钥匙环中的 PaperKite 身份记录已损坏。");
             const char* Certificate = nullptr;
             const char* Key = nullptr;
             g_autoptr(GVariant) Trust = nullptr;
@@ -58,7 +58,7 @@ namespace lanremote
             if (Items->next)
             {
                 g_list_free_full(Items, g_object_unref);
-                throw std::runtime_error("用户钥匙环中有多条 LanRemote 主控身份记录，请先核对。");
+                throw std::runtime_error("用户钥匙环中有多条 PaperKite 主控身份记录，请先核对。");
             }
             auto* Item = SECRET_ITEM(Items->data);
             g_list_free(Items); // Transfer the returned item reference to the caller.
@@ -87,7 +87,7 @@ namespace lanremote
             auto Identity = lr::CreateIdentity(Name);
             g_autoptr(SecretValue) Initial = Encode(Identity, {});
             if (!secret_service_store_sync(nullptr, &Schema, Attributes, SECRET_COLLECTION_DEFAULT,
-                    "LanRemote Linux 主控", Initial, Cancel, &Error))
+                    "PaperKite Linux 主控", Initial, Cancel, &Error))
                 return Temporary(Name, Cancel);
             Item = FindItem(Attributes, Cancel, &Error);
             if (Error || !Item)

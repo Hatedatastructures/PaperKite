@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +17,7 @@ class PairingCodeCard extends StatefulWidget {
     this.Reusable = false,
     this.AutoApprovesPairing = false,
     this.Windowed = false,
+    this.AcceptingTailnet = false,
   });
 
   final String Value;
@@ -25,6 +28,9 @@ class PairingCodeCard extends StatefulWidget {
   final bool AutoApprovesPairing;
   final bool Windowed;
 
+  /// 本机已实际监听 Tailscale 时，用同一次码说明两条可用路线。
+  final bool AcceptingTailnet;
+
   @override
   State<PairingCodeCard> createState() => _PairingCodeCardState();
 }
@@ -32,21 +38,46 @@ class PairingCodeCard extends StatefulWidget {
 class _PairingCodeCardState extends State<PairingCodeCard> {
   bool _Copied = false;
   bool _ShowQr = false;
-  late final Widget _Qr = PairingQr(widget.Value);
-  late final int _InitialSeconds = widget.Seconds;
+  late Widget _Qr = PairingQr(widget.Value);
+  late int _InitialSeconds = widget.Seconds;
   String? _CopyError;
+  Timer? _CopiedReset;
+
+  @override
+  void didUpdateWidget(covariant PairingCodeCard OldWidget) {
+    super.didUpdateWidget(OldWidget);
+    if (OldWidget.Value != widget.Value) {
+      _CopiedReset?.cancel();
+      _Copied = false;
+      _CopyError = null;
+      _ShowQr = false;
+      _Qr = PairingQr(widget.Value);
+      _InitialSeconds = widget.Seconds;
+    }
+  }
+
+  @override
+  void dispose() {
+    _CopiedReset?.cancel();
+    super.dispose();
+  }
 
   Future<void> _Copy() async {
+    final Code = widget.Value;
     try {
-      await Clipboard.setData(ClipboardData(text: widget.Value));
-      if (mounted) {
+      await Clipboard.setData(ClipboardData(text: Code));
+      if (mounted && Code == widget.Value) {
+        _CopiedReset?.cancel();
+        _CopiedReset = Timer(const Duration(seconds: 3), () {
+          if (mounted) setState(() => _Copied = false);
+        });
         setState(() {
           _Copied = true;
           _CopyError = null;
         });
       }
     } on PlatformException {
-      if (mounted) {
+      if (mounted && Code == widget.Value) {
         setState(() {
           _CopyError = '无法复制，可选中添加码后手动复制。';
         });
@@ -81,8 +112,9 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
     final IsPermanent = widget.Permanent || widget.Seconds < 0;
     if (widget.Windowed) {
       final T = FluentTokens.FromContext(Context);
-      final Progress = _InitialSeconds > 0
-          ? (widget.Seconds / _InitialSeconds).clamp(0.0, 1.0)
+      final TotalSeconds = _InitialSeconds;
+      final Progress = TotalSeconds > 0
+          ? (widget.Seconds / TotalSeconds).clamp(0.0, 1.0)
           : 0.0;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -108,13 +140,6 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
               ),
             ],
           ),
-          if (widget.AutoApprovesPairing) ...[
-            const SizedBox(height: 6),
-            Text(
-              '配对后可直接远控本机，请只将添加码发给可信的人。',
-              style: TextStyle(fontSize: 12, color: T.InkSecondary),
-            ),
-          ],
           if (!IsPermanent) ...[
             const SizedBox(height: 10),
             ClipRRect(
@@ -143,7 +168,8 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
                 widget.Value,
                 textAlign: Numeric ? TextAlign.center : TextAlign.start,
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: WindowsTextFamily,
+                  fontFamilyFallback: WindowsTextFallback,
                   fontSize: Numeric ? 24 : 12.5,
                   letterSpacing: Numeric ? 4 : 0.2,
                   fontWeight: Numeric ? FontWeight.w700 : FontWeight.w400,
@@ -153,6 +179,13 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
             ),
           ),
           const SizedBox(height: 12),
+          Text(
+            '${widget.AutoApprovesPairing ? '配对后可直接远控本机，请只将添加码发给可信的人。' : '请只将添加码发给可信的人。'}'
+            '请对方在「添加设备」中${Numeric ? '输入这 8 位数字' : '粘贴完整添加码'}。'
+            '${widget.AcceptingTailnet && widget.Value.startsWith('LR1:') ? 'Tailscale 首次配对也使用此码，需在本机确认。' : ''}',
+            style: TextStyle(fontSize: 12, height: 1.45, color: T.InkSecondary),
+          ),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -175,7 +208,7 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
                 ),
               ),
               WinUiButton(
-                Label: _ShowQr ? '收起二维码' : '手机扫码',
+                Label: _ShowQr ? '收起二维码' : '显示二维码',
                 Compact: true,
                 OnPressed: () => setState(() => _ShowQr = !_ShowQr),
               ),

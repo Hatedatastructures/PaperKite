@@ -85,7 +85,7 @@ class RelayProfile {
     );
     if (!Offers.contains(Outer.selectedProtocol)) {
       Outer.destroy();
-      throw const MobileIssue('此地址未提供 LanRemote 中继服务。');
+      throw const MobileIssue('此地址未提供 PaperKite 中继服务。');
     }
     return RelayConnection._(Outer, Identity, Address);
   }

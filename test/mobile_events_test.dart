@@ -3,9 +3,9 @@ import 'dart:math' show Random;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/desktop/native_contacts.dart';
-import 'package:lanremote_workspace/mobile/core/native_bridges.dart';
-import 'package:lanremote_workspace/mobile/phone_host/phone_host_bridge.dart';
+import 'package:paperkite_workspace/mobile/desktop/native_contacts.dart';
+import 'package:paperkite_workspace/mobile/core/native_bridges.dart';
+import 'package:paperkite_workspace/mobile/phone_host/phone_host_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

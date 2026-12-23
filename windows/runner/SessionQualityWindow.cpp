@@ -1,6 +1,7 @@
 #include "SessionQualityWindow.hpp"
 
 #include <platform/windows/System.hpp>
+#include <platform/windows/detail/SessionStyle.hpp>
 #include "WorkspaceText.hpp"
 
 #include <dwmapi.h>
@@ -36,23 +37,39 @@ void SessionQualityWindow::Focus()
         SetFocus(Controller->view()->GetNativeWindow());
 }
 
+SessionQualityWindow::Value SessionQualityWindow::Palette() const
+{
+    const auto Accents = lr::windows::detail::ReadWindowAccents();
+    return Value(flutter::EncodableMap{
+        {Value("transparency"), Value(Acrylic_)}, {Value("dark"), Value(DarkTheme)},
+        {Value("accentLight"), Value(Accents.Argb(false))}, {Value("accentDark"), Value(Accents.Argb(true))}});
+}
+
+void SessionQualityWindow::SetDarkTheme(bool Dark)
+{
+    if (std::exchange(DarkTheme, Dark) != Dark && Tool && !Closing_)
+        UpdateMaterial();
+}
+
+void SessionQualityWindow::UpdateMaterial()
+{
+    namespace Style = lr::windows::detail;
+    const auto Colors = Style::SelectSessionPalette(DarkTheme, Style::HighContrast());
+    Acrylic_ = Style::ApplyWin11PopupMaterial(Tool, DarkTheme,
+        !Colors.Contrast && Style::SystemTransparencyEnabled(), Colors.Edge);
+    if (Appearance_)
+    {
+        Appearance_->InvokeMethod("systemChanged", std::make_unique<Value>(Palette()));
+    }
+}
+
 bool SessionQualityWindow::OnCreate()
 {
     // CreatePopup 会先清理旧窗口。每次创建单独持有首帧标记，旧回调不能唤起新窗口。
     Closing_ = false;
     Alive_ = std::make_shared<std::atomic_bool>(true);
     Tool = GetHandle();
-    // 与远控窗口 1/2/3 级弹出菜单完全一致的 Win11 实底圆角材质与边框，杜绝两套视觉材质割裂。
-    const BOOL Dark = DarkTheme ? TRUE : FALSE;
-    DwmSetWindowAttribute(Tool, DWMWA_USE_IMMERSIVE_DARK_MODE, &Dark, sizeof(Dark));
-    constexpr DWORD CornerRound = 2u; // DWMWCP_ROUND
-    DwmSetWindowAttribute(Tool, static_cast<DWMWINDOWATTRIBUTE>(33), &CornerRound, sizeof(CornerRound));
-    constexpr DWORD BackdropNone = 1u; // DWMSBT_NONE
-    DwmSetWindowAttribute(Tool, static_cast<DWMWINDOWATTRIBUTE>(38), &BackdropNone, sizeof(BackdropNone));
-    const COLORREF Edge = DarkTheme ? RGB(0x3D, 0x3D, 0x3D) : RGB(0xE5, 0xE5, 0xE5);
-    DwmSetWindowAttribute(Tool, DWMWA_BORDER_COLOR, &Edge, sizeof(Edge));
-    constexpr MARGINS ZeroMargins{0, 0, 0, 0};
-    DwmExtendFrameIntoClientArea(Tool, &ZeroMargins);
+    UpdateMaterial();
     const auto Bounds = GetClientArea();
     Controller = std::make_unique<flutter::FlutterViewController>(Bounds.right - Bounds.left,
         Bounds.bottom - Bounds.top, Project);
@@ -60,6 +77,16 @@ bool SessionQualityWindow::OnCreate()
         return false;
     auto* Messenger = Controller->engine()->messenger();
     const auto& Codec = flutter::StandardMethodCodec::GetInstance();
+    Appearance_ = std::make_unique<flutter::MethodChannel<Value>>(Messenger, "lanremote/appearance", &Codec);
+    Appearance_->SetMethodCallHandler([this](const auto& Call, auto Result)
+    {
+        if (Call.method_name() == "transparency")
+            Result->Success(Value(Acrylic_));
+        else if (Call.method_name() == "palette")
+            Result->Success(Palette());
+        else
+            Result->NotImplemented();
+    });
     Commands = std::make_unique<flutter::MethodChannel<Value>>(Messenger, "lanremote/workspace", &Codec);
     Events = std::make_unique<flutter::EventChannel<Value>>(Messenger, "lanremote/workspace/events", &Codec);
     Commands->SetMethodCallHandler(
@@ -164,6 +191,9 @@ void SessionQualityWindow::OnDestroy()
         Commands->SetMethodCallHandler(nullptr);
     if (Events)
         Events->SetStreamHandler(nullptr);
+    if (Appearance_)
+        Appearance_->SetMethodCallHandler(nullptr);
+    Appearance_.reset();
     Sink.reset();
     Commands.reset();
     Events.reset();
@@ -173,6 +203,12 @@ void SessionQualityWindow::OnDestroy()
 
 LRESULT SessionQualityWindow::MessageHandler(HWND Window, UINT Message, WPARAM Wparam, LPARAM Lparam) noexcept
 {
+    if (Tool && !Closing_ && lr::windows::detail::MaterialChanged(Message))
+    {
+        UpdateMaterial();
+    }
+    if (Message == WM_ERASEBKGND && Acrylic_)
+        return 1;
     if (Message == WM_ACTIVATE && LOWORD(Wparam) == WA_INACTIVE)
     {
         const HWND Other = reinterpret_cast<HWND>(Lparam);

@@ -111,7 +111,7 @@ namespace lr::windows::detail
     inline constexpr UINT_PTR MoveFlushTimer = 5;
 
     // 顶栏高度与控件布局参数。
-    inline constexpr int CaptionHeight = 34;
+    inline constexpr int CaptionHeight = 40;
     inline constexpr int CaptionInset = 10;
     inline constexpr int MenuWidth = 104;
     inline constexpr int MenuHeight = 26;

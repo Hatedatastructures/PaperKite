@@ -9,13 +9,17 @@
 
 namespace lr::windows
 {
+    namespace
+    {
+        constexpr std::size_t MaxDevicePreferencesBytes = 36 * 1024;
+    }
 
     DevicePreferences LoadDevicePreferences(const std::filesystem::path& Path)
     {
         const auto Plain = LoadUserSettings(Path);
         if (Plain.empty())
             return {};
-        if (Plain.size() > 36 * 1024)
+        if (Plain.size() > MaxDevicePreferencesBytes)
             throw ProtocolError("device preferences are too large");
         std::istringstream Stream(String(Plain));
         std::string Version;
@@ -52,10 +56,15 @@ namespace lr::windows
         Text << "LRDEV1 " << Preferences.size() << '\n';
         for (const auto& [Id, Entry] : Preferences)
         {
+            if (Entry.LastConnected < 0)
+                throw ProtocolError("invalid device connection time");
             Text << Hex(Id) << ' ' << Entry.Pinned << ' ' << Entry.LastConnected << ' '
                  << std::quoted(Entry.Alias.empty() ? std::string{} : CleanName(Entry.Alias)) << '\n';
         }
-        SaveUserSettings(Path, ToBytes(Text.str()));
+        const auto Plain = ToBytes(Text.str());
+        if (!Text || Plain.size() > MaxDevicePreferencesBytes)
+            throw ProtocolError("device preferences are too large");
+        SaveUserSettings(Path, Plain);
     }
 
     VideoConfig LoadQuality(const std::filesystem::path& Path, QualityPolicy* Policy)
@@ -112,7 +121,12 @@ namespace lr::windows
                     {
                         unsigned Follow = 0;
                         if (File >> Follow && Follow <= 1)
+                        {
                             Policy->FollowRefresh = Follow != 0;
+                            // 旧版本读到 Follow 即结束，新版本只识别显式的可选尾字段。
+                            std::string Option;
+                            Policy->DataSaver = (File >> Option) && Option == "saver=1";
+                        }
                     }
                     else if (Policy->Mode == QualityMode::Performance && Value.Fps == AutomaticVideo.Fps)
                     {
@@ -149,7 +163,9 @@ namespace lr::windows
         if (Policy)
             File << " LRP3 " << static_cast<unsigned>(Policy->SizeMode) << ' ' << Policy->AdaptFps << ' '
                  << Policy->AdaptSize << ' ' << Policy->AdaptBitrate << ' '
-                 << static_cast<unsigned>(Policy->Mode) << ' ' << Policy->FollowRefresh;
+                  << static_cast<unsigned>(Policy->Mode) << ' ' << Policy->FollowRefresh;
+        if (Policy && Policy->DataSaver)
+            File << " saver=1";
         File << '\n';
         File.close();
         if (!File || !MoveFileExW(Temporary.c_str(), Path.c_str(), MOVEFILE_REPLACE_EXISTING))

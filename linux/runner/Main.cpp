@@ -22,7 +22,7 @@ namespace
             return;
         }
         State.Window = GTK_WINDOW(gtk_application_window_new(App));
-        gtk_window_set_title(State.Window, "LanRemote");
+        gtk_window_set_title(State.Window, "PaperKite");
         gtk_window_set_default_size(State.Window, 1080, 720);
         g_autoptr(FlDartProject) Project = fl_dart_project_new();
         fl_dart_project_set_dart_entrypoint_arguments(Project, State.DartArgs);
@@ -54,7 +54,7 @@ namespace
 int main(int, char** argv)
 {
     g_set_prgname(APPLICATION_ID);
-    g_set_application_name("LanRemote");
+    g_set_application_name("PaperKite");
     // One writer per desktop session for the user's keyring profile.
     g_autoptr(GtkApplication) App = gtk_application_new(APPLICATION_ID, static_cast<GApplicationFlags>(0));
     Application State{argv + 1, nullptr, nullptr};

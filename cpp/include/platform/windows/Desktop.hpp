@@ -137,6 +137,14 @@ namespace lr::windows
         double InputRttMs = -1;
         bool FastInputActive = false;
         std::wstring Codec;
+        /** @brief 当前连接累计收发字节，仅计入局域网直连。 */
+        std::uint64_t LanBytes = 0;
+        /** @brief 当前连接累计收发字节，仅计入其他网络路径。 */
+        std::uint64_t OtherBytes = 0;
+        /** @brief 当前连接的实时双向速率（字节/秒）；零为实测空闲，负值或缺测不显示。 */
+        double BytesPerSecond = 0;
+        /** @brief 当前连接是否走局域网。 */
+        bool Lan = true;
         bool operator==(const SessionMetrics&) const = default;
     };
 

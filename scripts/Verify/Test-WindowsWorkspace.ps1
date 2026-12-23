@@ -528,8 +528,9 @@ function New-WorkspaceSeed([string]$ProbePath, [string]$PackageRoot, [string]$Pr
     return $Target
 }
 
-function Invoke-WorkspaceApp([string]$Label, [string]$PackageRoot, [string]$PrivateRoot, [scriptblock]$Scenario) {
-    $Executable = Join-Path $PackageRoot 'LanRemote.exe'
+function Invoke-WorkspaceApp([string]$Label, [string]$PackageRoot, [string]$PrivateRoot, [scriptblock]$Scenario,
+    [string]$Product = 'PaperKite') {
+    $Executable = Join-Path $PackageRoot "$Product.exe"
     $Start = New-IsolatedStartInfo $Executable $PrivateRoot $RunArea
     $ProfileDirectory = Join-Path $PrivateRoot 'LanRemote'
     $AppProcess = [Diagnostics.Process]::Start($Start)
@@ -538,7 +539,7 @@ function Invoke-WorkspaceApp([string]$Label, [string]$PackageRoot, [string]$Priv
         $MainWindow = Wait-Workspace "$Label main window" {
             $AppProcess.Refresh()
             $Hwnd = $AppProcess.MainWindowHandle
-            if ($AppProcess.MainWindowTitle -ceq 'LanRemote' -and [LanRemoteWorkspace.Window]::Owned($Hwnd, $AppProcess.Id)) { $Hwnd }
+            if ($AppProcess.MainWindowTitle -ceq $Product -and [LanRemoteWorkspace.Window]::Owned($Hwnd, $AppProcess.Id)) { $Hwnd }
         } 30
         $AppRoot = [Windows.Automation.AutomationElement]::FromHandle($MainWindow)
         $null = Get-WorkspaceControl 'Devices'
@@ -668,14 +669,14 @@ function Test-LegacyWorkspace([string]$LegacyRoot, [string]$CandidateRoot, [stri
     if ($Version -ne '0.3.0' -or $OldHash -ne '5b15b04902ebe36bd9364731a5cace6cb9b2cda76fb197e13cfa7652b9f17cb2' -or $OldHash -eq $Report.candidateExeSha256) {
         throw 'Expected the archived 0.3.0 executable and a different candidate executable.'
     }
-    $OldProfile = Join-Path $RunArea 'upgrade-profile'
+    $OldProfile = Join-Path $RunArea 'TEST-upgrade-profile'
     $OldData = [IO.Directory]::CreateDirectory((Join-Path $OldProfile 'LanRemote')).FullName
     $Trust = Join-Path $OldData 'trust.bin'
     Copy-Item -LiteralPath $FixtureTrust -Destination $Trust
     $SeedHash = (Get-FileHash -LiteralPath $Trust).Hash
     $Video = Join-Path $OldData 'video-settings.txt'
     $ExpectedVideo = 'LR3 1920 1080 60 12000 35 0 0 1000000 0 0'
-    Invoke-WorkspaceApp '0.3.0 writer' $LegacyRoot $OldProfile {
+    Invoke-WorkspaceApp '0.3.0 writer' $LegacyRoot $OldProfile -Product 'LanRemote' -Scenario {
         Assert-WorkspaceReceivingOff
         Select-FixtureRow '书房工作站'
         $Direct = (Get-WorkspaceControl 'DirectSwitch').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
@@ -733,7 +734,7 @@ function Invoke-WindowsWorkspaceAcceptance([string]$Directory, [string]$Probe, [
     $AliasName = 'Workspace QA 影音'
     $Report = [ordered]@{
         result = 'RUNNING'; candidateVersion = (Get-Content -LiteralPath (Join-Path $Candidate 'runtime-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
-        candidateExeSha256 = (Get-FileHash -LiteralPath (Join-Path $Candidate 'LanRemote.exe')).Hash
+        candidateExeSha256 = (Get-FileHash -LiteralPath (Join-Path $Candidate 'PaperKite.exe')).Hash
         candidateZipSha256 = $ZipHash; legacyZipSha256 = $LegacyZipHash; seedToolSha256 = (Get-FileHash -LiteralPath $Tool).Hash
         legacyProfile = 'NOT_RUN'; crossVersionMedia = 'NOT_RUN'; steps = [Collections.Generic.List[object]]::new()
     }
@@ -741,13 +742,13 @@ function Invoke-WindowsWorkspaceAcceptance([string]$Directory, [string]$Probe, [
     Write-WorkspaceReport
     $PreviousDpi = [IntPtr]::Zero
     try {
-        $PairedProfile = Join-Path $RunArea 'paired'
+        $PairedProfile = Join-Path $RunArea 'TEST-paired'
         $PairedData = New-WorkspaceSeed $Tool $Candidate $PairedProfile $RunArea
         Add-WorkspaceEvidence 'external seed created a new DPAPI fixture' @{ peerCountExpected = 3; trustSha256 = (Get-FileHash -LiteralPath (Join-Path $PairedData 'trust.bin')).Hash }
         Initialize-WorkspaceUI
         $PreviousDpi = [LanRemoteWorkspace.Window]::SetThreadDpiAwarenessContext([IntPtr](-4))
         if ($PreviousDpi -eq [IntPtr]::Zero) { throw 'Could not enter per-monitor v2 DPI awareness.' }
-        Invoke-WorkspaceApp 'fresh' $Candidate (Join-Path $RunArea 'fresh') {
+        Invoke-WorkspaceApp 'fresh' $Candidate (Join-Path $RunArea 'TEST-fresh') {
             Assert-WorkspaceReceivingOff
             Assert-WorkspaceRows @() 'fresh workspace has no trusted devices'
             $Counts = (Get-WorkspaceControl 'DeviceCounts').Current.Name

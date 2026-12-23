@@ -32,12 +32,12 @@ Package=${Package:-0}
 )
 
 Bundle="$App/build/linux/x64/release/bundle"
-if [[ ! -x "$Bundle/LanRemote" ]]; then
-    echo "Expected Flutter bundle at $Bundle" >&2
+if [[ ! -x "$Bundle/PaperKite" ]]; then
+    echo "Expected Flutter executable at $Bundle/PaperKite" >&2
     exit 1
 fi
 # Verify the linked ELF, including --as-needed decisions made after CMake configuration.
-Dependencies=$(LC_ALL=C readelf -Wd "$Bundle/LanRemote")
+Dependencies=$(LC_ALL=C readelf -Wd "$Bundle/PaperKite")
 if [[ $Dependencies != *'[libgcc_s.so.1]'*'[libflutter_linux_gtk.so]'* ]]; then
     echo 'Expected libgcc_s before the Flutter engine for C++ exception unwinding.' >&2
     exit 1
@@ -59,6 +59,7 @@ Layout="$Stage/package"
 Doc="$Layout/usr/share/doc/lanremote-viewer"
 mkdir -p -- "$Layout/DEBIAN" "$Layout/usr/bin" "$Layout/usr/lib/lanremote-viewer" "$Layout/usr/share/applications" "$Doc"
 cp -a -- "$Bundle/." "$Layout/usr/lib/lanremote-viewer/"
+install -D -m 644 "$App/assets/icons/paperkite.svg" "$Layout/usr/share/icons/hicolor/scalable/apps/paperkite.svg"
 install -m 644 "$App/linux/QuickStart.md" "$Doc/QUICKSTART.md"
 Sdk=$(dirname -- "$(dirname -- "$(readlink -f "$(command -v flutter)")")")
 install -m 644 "$Sdk/LICENSE" "$Doc/Flutter-LICENSE.txt"
@@ -69,10 +70,10 @@ Version: $Version
 Section: net
 Priority: optional
 Architecture: amd64
-Maintainer: LanRemote
+Maintainer: PaperKite
 Depends: libgtk-3-0t64, libsecret-1-0, libssl3t64, libstdc++6, libgcc-s1, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libgstreamer-plugins-bad1.0-0, gstreamer1.0-gtk3, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-nice, gstreamer1.0-libav, libavahi-client3, libavahi-glib1
 Recommends: gnome-keyring, fonts-noto-cjk, avahi-daemon
-Description: LanRemote LAN remote desktop viewer
+Description: PaperKite LAN remote desktop viewer
  Connects to an authorized device over a private IPv4 network using
  Flutter for the workspace and GStreamer for native video and input.
 EOF
@@ -80,22 +81,22 @@ EOF
 cat > "$Layout/usr/bin/lanremote" <<'EOF'
 #!/bin/sh
 cd /usr/lib/lanremote-viewer
-exec ./LanRemote "$@"
+exec ./PaperKite "$@"
 EOF
 chmod 755 "$Layout/usr/bin/lanremote"
 ln -s ../lib/lanremote-viewer/lanremote-terminal-host "$Layout/usr/bin/lanremote-terminal-host"
 cat > "$Layout/usr/share/applications/com.lanremote.viewer.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=LanRemote
+Name=PaperKite
 Comment=Connect to your computers
 Exec=lanremote
-Icon=computer
+Icon=paperkite
 Terminal=false
 Categories=Network;RemoteAccess;
 EOF
 
-Archive="LanRemote-Viewer-$Version-linux-amd64.deb"
+Archive="PaperKite-Viewer-$Version-linux-amd64.deb"
 dpkg-deb --build --root-owner-group "$Layout" "$Stage/$Archive"
 mv -- "$Stage/$Archive" "$Output/$Archive"
 (cd "$Output" && sha256sum "$Archive" > "$Archive.sha256")

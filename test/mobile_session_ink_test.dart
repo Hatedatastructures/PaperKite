@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/desktop/session_ink.dart';
+import 'package:paperkite_workspace/mobile/desktop/session_ink.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {

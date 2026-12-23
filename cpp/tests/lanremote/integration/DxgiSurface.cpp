@@ -4,6 +4,7 @@
 #include <media/detail/D3d11Memory.hpp>
 #include <media/detail/DirectBuffer.hpp>
 #include <media/detail/DxgiSurface.hpp>
+#include <media/detail/ScreenDelta.hpp>
 #include <media/detail/EncoderControl.hpp>
 #include <media/detail/GstHelpers.hpp>
 
@@ -300,8 +301,42 @@ try
                 const auto* Memory = gst_buffer_peek_memory(gst_sample_get_buffer(Sample.get()), 0);
                 if (GST_MEMORY_FLAG_IS_SET(Memory, GST_D3D11_MEMORY_TRANSFER_NEED_UPLOAD))
                     throw std::runtime_error("presented a stale GPU texture before upload");
+                if (Mode == SurfaceMode::Desktop)
+                {
+                    const auto [W, H] = Sizes[I / 4];
+                    ScreenDelta Delta{1, 1, W, H, {{19, 20, 17, 10, 0xff17b922u}}};
+                    if (!Surface.Present(Sample.get(), &Delta)) throw std::runtime_error("first patch failed");
+                    const auto Before = Surface.CopyCanvas();
+                    Delta.Sequence = 2;
+                    Delta.Rects = {{W - 3, H - 2, 3, 2, 0xffc44ae1u}};
+                    if (!Surface.Present(Sample.get(), &Delta) || !Surface.Present(Sample.get(), nullptr, true))
+                        throw std::runtime_error("second patch or repaint failed");
+                    const auto After = Surface.CopyCanvas();
+                    if (!Before || !After || After->Width != W || After->Height != H)
+                        throw std::runtime_error("missing composited surface");
+                    for (unsigned Y = 0; Y < H; ++Y)
+                    {
+                        for (unsigned X = 0; X < W; ++X)
+                        {
+                            const auto Pos = (Y * W + X) * 4;
+                            const auto* Pixel = After->Pixels.data() + Pos;
+                            if (X >= W - 3 && Y >= H - 2)
+                            {
+                                if (Pixel[0] != 0xe1 || Pixel[1] != 0x4a || Pixel[2] != 0xc4)
+                                    throw std::runtime_error("last pixel not updated");
+                            }
+                            else if (std::memcmp(Before->Pixels.data() + Pos, Pixel, 4) ||
+                                (X >= 19 && X < 36 && Y >= 20 && Y < 30 &&
+                                    (Pixel[0] != 0x22 || Pixel[1] != 0xb9 || Pixel[2] != 0x17)))
+                                throw std::runtime_error("region changed an unrelated pixel");
+                        }
+                    }
+                    if (!Surface.Present(Sample.get()) || Surface.CopyCanvas())
+                        throw std::runtime_error("video failed to replace old overlay");
+                }
             }
-            std::cout << (Mode == SurfaceMode::Phone ? "Phone " : "Desktop ") << Format << " 32/32\n";
+            std::cout << (Mode == SurfaceMode::Phone ? "Phone " : "Desktop with lossless regions and readback ")
+                      << Format << " 32/32\n";
         }
     }
     return 0;

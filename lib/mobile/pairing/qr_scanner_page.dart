@@ -13,7 +13,7 @@ import '../core/native_bridges.dart';
 part 'qr_overlay_painter.dart';
 part 'qr_scanner_controls.dart';
 
-/// 扫码页返回结果：要么扫到有效的 LanRemote 添加码，要么用户切换为手动输入。
+/// 扫码页返回识别到的添加码或切换到手动输入的请求。
 class QrScanResult {
   const QrScanResult.Code(this.Code) : SwitchToManual = false;
   const QrScanResult.Manual() : Code = null, SwitchToManual = true;
@@ -22,8 +22,8 @@ class QrScanResult {
   final bool SwitchToManual;
 }
 
-/// 校验扫码文本是否为 LanRemote 合法配对/中继添加码。
-bool IsLanRemotePairCode(String Value) {
+/// 识别 LR1、LR2 或八位中继添加码，具体字段在配对时校验。
+bool IsPairingCode(String Value) {
   final Trimmed = Value.trim();
   return Trimmed.startsWith('LR1:') ||
       Trimmed.startsWith('LR2:') ||
@@ -33,7 +33,7 @@ bool IsLanRemotePairCode(String Value) {
 /// 大厂级动态贴合扫码页（融合 iOS 相机 + ColorOS 17 流体视觉）：
 /// - 全屏沉浸相机 + 动态镂空暗角遮罩
 /// - 120Hz 阻尼弹簧实时驱动矩形四角框：发现二维码时直接飞跃缩放并贴合至二维码真实位置
-/// - 识别到有效 LanRemote 码后触发锁定脉冲、翠绿高光与触觉确认，随后自动完成配对
+/// - 识别到添加码后触发锁定脉冲、翠绿高光与触觉确认，随后自动开始配对
 class QrScannerPage extends StatefulWidget {
   const QrScannerPage({super.key, this.AllowManualSwitch = false});
 
@@ -247,7 +247,7 @@ class _QrScannerPageState extends State<QrScannerPage>
     Barcode? AnyQr;
     for (final Code in Capture.barcodes) {
       final Raw = Code.rawValue;
-      if (Raw != null && IsLanRemotePairCode(Raw)) {
+      if (Raw != null && IsPairingCode(Raw)) {
         ValidCode = Code;
         break;
       }
@@ -289,7 +289,7 @@ class _QrScannerPageState extends State<QrScannerPage>
       return;
     }
 
-    // 非 LanRemote 二维码也实时贴合追踪并温和提示，手感连贯不卡死
+    // 扫到其他二维码时继续跟踪并提示用户。
     if (Mapped != null) {
       setState(() {
         _TargetRect = Mapped;
@@ -559,7 +559,7 @@ class _QrScannerPageState extends State<QrScannerPage>
                             TextValue: _Locked
                                 ? '已识别添加码，正在建立安全配对…'
                                 : _TrackingForeign
-                                ? '非 LanRemote 添加码，请扫描电脑端二维码'
+                                ? '请扫描电脑端 PaperKite 的添加码'
                                 : '将电脑端二维码放入取景区域，自动贴合识别',
                             AccentColor: _Locked
                                 ? const Color(0xFF00D67E)

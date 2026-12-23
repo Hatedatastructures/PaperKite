@@ -7,7 +7,7 @@ param(
     [string]$InterfaceAlias,
     [Parameter(Mandatory = $true)]
     [ipaddress]$LocalAddress,
-    [string]$ApplicationPath = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'LanRemote.exe'),
+    [string]$ApplicationPath,
     [switch]$Internet,
     [switch]$PublicPairing,
     [string[]]$RemoteAddress = @('Internet4')
@@ -17,6 +17,12 @@ $ErrorActionPreference = 'Stop'
 if ($LocalAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
     [Net.IPAddress]::IsLoopback($LocalAddress)) {
     throw 'Choose the IPv4 address used to receive remote desktop connections.'
+}
+if (!$ApplicationPath) {
+    $ApplicationPath = Join-Path $PSScriptRoot 'PaperKite.exe'
+    if (!(Test-Path -LiteralPath $ApplicationPath -PathType Leaf) -and (Split-Path -Leaf $PSScriptRoot) -eq 'Deploy') {
+        $ApplicationPath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'PaperKite.exe'
+    }
 }
 $Exe = [IO.Path]::GetFullPath($ApplicationPath)
 $Names = [Security.Cryptography.SHA256]::Create()
@@ -36,7 +42,7 @@ if ($Action -eq 'Remove') {
     return
 }
 
-if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "LanRemote.exe was not found at $Exe." }
+if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "PaperKite.exe was not found at $Exe." }
 $NetworkProfile = Get-NetConnectionProfile -InterfaceAlias $InterfaceAlias
 $Address = Get-NetIPAddress -InterfaceIndex $NetworkProfile.InterfaceIndex -IPAddress $LocalAddress.ToString() -AddressFamily IPv4
 if ($Address.PrefixLength -lt 1 -or $Address.PrefixLength -gt 31) {
@@ -70,11 +76,11 @@ foreach ($Protocol in 'TCP','UDP') {
         LocalPort = $Ports
         EdgeTraversalPolicy = 'Block'
     }
-    if ($PSCmdlet.ShouldProcess("$Exe $InterfaceAlias $($Sources -join ',') $Protocol $($Ports -join ',')", 'Allow LanRemote traffic')) {
+    if ($PSCmdlet.ShouldProcess("$Exe $InterfaceAlias $($Sources -join ',') $Protocol $($Ports -join ',')", 'Allow PaperKite traffic')) {
         if (Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue) {
             Set-NetFirewallRule @Rule -Confirm:$false | Out-Null
         } else {
-            New-NetFirewallRule @Rule -DisplayName "LanRemote ($Protocol$Suffix $InterfaceAlias $LocalAddress)" -Confirm:$false | Out-Null
+            New-NetFirewallRule @Rule -DisplayName "PaperKite ($Protocol$Suffix $InterfaceAlias $LocalAddress)" -Confirm:$false | Out-Null
         }
     }
 }

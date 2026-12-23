@@ -261,7 +261,7 @@ auto WorkspaceBridge::State::CommonViewerCallbacks()
 }
 
 auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Address,
-    win::ConnectionOrigin Origin, std::optional<lr::Digest> AssistanceKey, bool LanAccount, bool TrustedLan)
+    win::ConnectionOrigin Origin, std::optional<lr::Digest> AssistanceKey, win::runtime::ViewerPath Path)
     -> void
 {
     const auto RequestedAt = lr::Clock::now();
@@ -275,7 +275,7 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     ViewerEnded_ = false;
     Closing_ = false;
     Target_ = workspace::ViewerTarget{
-        Peer.Fingerprint, Address, Origin, AssistanceKey, Peer.Name, LanAccount, TrustedLan};
+        Peer.Fingerprint, Address, Origin, AssistanceKey, Peer.Name, Path};
     Quality_ = DefaultQuality_;
     QualityPolicy_ = DefaultPolicy_;
 
@@ -337,7 +337,9 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
             {
                 if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
                 {
-                    Service_->ChangeQuality(lr::AutomaticVideo, Gen, Policy);
+                    auto Next = Policy;
+                    Next.DataSaver = Service_->Snapshot().Session.ConfiguredPolicy.DataSaver;
+                    Service_->ChangeQuality(lr::AutomaticVideo, Gen, Next);
                 }
             });
     };
@@ -472,7 +474,7 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     Session->SetPreferences(SessionUi_);
     Session->SetDarkTheme(DarkMode_);
     // 在独立高优先级 Win32 UI 线程运行远控会话窗口，彻底脱离 Flutter 主线程卡顿影响。
-    Session->Create(L"LanRemote · " + win::Wide(Peer.Name),
+    Session->Create(L"PaperKite · " + win::Wide(Peer.Name),
         reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)), true);
     Viewer_ = std::move(Session);
     RegisterCursorWindow(Viewer_.get());
@@ -535,20 +537,32 @@ auto WorkspaceBridge::State::ConnectViewer(lr::Clock::time_point RequestedAt)
     ClipboardNotice_.clear();
     Viewer_->Update(L"正在验证设备…", 0, 0, false);
     SetTimer(Window_, workspace::ConnectionDeadline, 1000, nullptr);
-    if (Target_->LanAccount)
+    if (Target_->Path == win::runtime::ViewerPath::AccountLan)
     {
         Service_->ConnectLanAccount(Target_->Peer, Target_->Address, Target_->Name, Quality_,
             Viewer_->RenderHandle(), ViewerStarted_, QualityPolicy_);
     }
-    else if (Target_->TrustedLan)
+    else if (Target_->Path == win::runtime::ViewerPath::TrustedLan)
     {
         Service_->ConnectTrustedLan(Target_->Peer, Target_->Address, Target_->Name, Quality_,
             Viewer_->RenderHandle(), ViewerStarted_, QualityPolicy_);
     }
     else if (Target_->Origin == win::ConnectionOrigin::Paired)
     {
+        const bool Discovered = Target_->Path == win::runtime::ViewerPath::PairedLan;
+        lr::IPv4 TailnetHint{};
+        if (Discovered && Internet_.TailnetEnabled && Tailnet_.Network &&
+            win::runtime::AllowsLan(Internet_.RouteMode))
+        {
+            const auto Seen = FindNearby(Tailnet_.Devices, Target_->Peer);
+            if (Seen != Tailnet_.Devices.end() && Seen->Tailnet && Seen->Address.Port == lr::ControlPort &&
+                win::RouteMatches(*Tailnet_.Network, Seen->Address.Ip))
+            {
+                TailnetHint = Seen->Address.Ip;
+            }
+        }
         Service_->Connect(Target_->Peer, Target_->Address, Quality_, Viewer_->RenderHandle(),
-            ViewerStarted_, QualityPolicy_);
+            ViewerStarted_, QualityPolicy_, Discovered, TailnetHint);
     }
     else
     {
@@ -573,13 +587,16 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
         const bool Ready = Streaming && !Info.MediaRecovering && !Info.TransitionStill;
         const auto InputNotice =
             Ready && Info.VideoTransition.empty() ? workspace::RemoteInputNotice(Info) : std::wstring_view{};
-        auto Status = Ready ? std::wstring(win::RouteText(Info.Route)) + L" · " +
+        auto Status = Ready ? (Info.TailnetPeer.Value ? win::Wide(Tailnet_.RouteText(Info.TailnetPeer))
+                                                     : std::wstring(win::RouteText(Info.Route))) + L" · " +
                 std::to_wstring(Info.Video.Width) + L"×" + std::to_wstring(Info.Video.Height)
                             : win::PhaseText(Info.Phase);
         if (Ready)
         {
             Quality_ = Info.ConfiguredVideo;
             QualityPolicy_ = Info.ConfiguredPolicy;
+            if (QualityPolicy_.DataSaver && Info.DamageSupported && !Info.Recording && Info.Video.DynamicSaver)
+                Status += Info.Video.RegionsEnabled ? L" · 动态省流" : L" · 静止去重";
             if (!Info.QualityFallback.empty())
             {
                 Status = win::StatusText(Info.QualityFallback);
@@ -594,7 +611,7 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
                                       .count();
             try
             {
-                win::SaveDevicePreferences(Profile_ / L"device-preferences.bin", Preferences_);
+                win::SaveDevicePreferences(DeviceFile_.ForSave(), Preferences_);
             }
             catch (const std::exception&)
             {
@@ -715,8 +732,9 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
         Viewer_->Update(Status, Info.Video.Width, Info.Video.Height, Ready, false,
             {Info.ClipboardSupported && !Info.ClipboardPending, Info.AudioShared, Info.AudioMuted,
                 Info.Display, Info.Displays, Info.Generation, Info.File.Available,
-                {HudSendFps, HudRecvFps, Info.BitrateKbps / 1000., HudRttMs, HudDropped, HudFrames,
-                    Info.SignalingRttMs, Info.InputRttMs, Info.FastInputActive, CodecName},
+                {HudSendFps, HudRecvFps, Info.Traffic.VideoMbps, HudRttMs, HudDropped, HudFrames,
+                    Info.SignalingRttMs, Info.InputRttMs, Info.FastInputActive, CodecName,
+                    Info.Traffic.LanBytes, Info.Traffic.OtherBytes, Info.Traffic.BytesPerSecond, Info.Traffic.Lan},
                 Info.ClipboardSync, Info.RelativePointer, Info.SourceWidth, Info.SourceHeight,
                 Info.TransitionStill, !InputNotice.empty(), Info.InputPaused, Info.ConfiguredPolicy.Mode,
                 Info.DisplayStreamsSupported, DetachedIds,

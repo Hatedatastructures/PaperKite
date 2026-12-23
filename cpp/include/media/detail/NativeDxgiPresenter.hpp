@@ -12,6 +12,8 @@
 
 namespace lr::media
 {
+    namespace detail { struct ScreenDelta; }
+    struct VideoStill;
     /** @brief 桌面端使用 Flip Discard，在支持时允许撕裂。保留上一帧供窗口重绘。 */
     class NativeDxgiPresenter
     {
@@ -24,6 +26,8 @@ namespace lr::media
 
         /** @brief 窗口缩放或 WM_PAINT 时立即用最近一帧重绘，杜绝黑边闪烁。 */
         auto Expose() noexcept -> void;
+        auto ApplyRegion(const detail::ScreenDelta& Delta, GstClockTime Pts) noexcept -> bool;
+        [[nodiscard]] auto CopyCanvas() const -> std::shared_ptr<const VideoStill>;
 
         /** @brief 停止回调并释放所有 DXGI/D3D11 资源（析构前幂等调用）。 */
         auto Stop() noexcept -> void;

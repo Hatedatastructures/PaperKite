@@ -328,7 +328,9 @@ class DevicesSliver extends StatelessWidget {
             child: Text(Device.Pinned ? '取消置顶' : '置顶'),
           ),
         ],
-        if (Device.Trusted && !Device.Hub)
+        if (Device.Trusted &&
+            !Device.Hub &&
+            (!Windowed || View.Tailnet == null))
           const PopupMenuItem(value: 'address', child: Text('手动 IPv4')),
         if (Device.Trusted)
           const PopupMenuItem(value: 'revoke', child: Text('撤销信任')),

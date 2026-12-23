@@ -149,7 +149,11 @@ class PairedDevice {
 
   PairedDevice Merge(PairedDevice? Previous) {
     if (Previous == null || Previous.Fingerprint != Fingerprint) return this;
-    final Direct = HasLan ? this : Previous.HasLan ? Previous : this;
+    final Direct = HasLan
+        ? this
+        : Previous.HasLan
+        ? Previous
+        : this;
     return PairedDevice(
       Name,
       Direct.Address,
@@ -161,11 +165,19 @@ class PairedDevice {
     );
   }
 
-  Future<LanLink> Open(DeviceIdentity Identity, {bool PreferRelay = false}) async {
+  Future<LanLink> Open(
+    DeviceIdentity Identity, {
+    bool PreferRelay = false,
+  }) async {
     final Hub = Relay;
     if (HasLan && (!PreferRelay || Hub == null)) {
       try {
-        final Link = await LanLink.Open(Address, Port, Fingerprint, Identity.Context());
+        final Link = await LanLink.Open(
+          Address,
+          Port,
+          Fingerprint,
+          Identity.Context(),
+        );
         try {
           if (AccountLanSecret != null && AccountLanSecret!.length == 32) {
             final Proof = ComputeAccountLanProof(
@@ -302,7 +314,9 @@ class MobilePairing {
     _Link = Link;
     try {
       if (_Cancelled) throw const MobileIssue('配对已取消。');
-      final Name = utf8.encode('LanRemote Mobile');
+      final Name = utf8.encode(
+        DeviceIdentity.PairingName(Platform.operatingSystem),
+      );
       await Link.Send(Code.Named ? WireKind.PairNamed : WireKind.Pair, [
         Name.length,
         ...Name,

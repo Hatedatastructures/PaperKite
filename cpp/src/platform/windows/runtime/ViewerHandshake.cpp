@@ -83,8 +83,13 @@ namespace lr::windows
     {
         auto& Current = Loop.ActiveSession;
         auto& Wire = Attempt.Wire;
-        const auto LocalRoute = Attempt.Lan ? Route(Loop.TargetAddress.Ip) : std::nullopt;
-        if (Attempt.Lan && !LocalRoute)
+        Attempt.DialingLan = Attempt.Lan && !Attempt.Reuse;
+        auto LocalRoute = !Attempt.Lan ? std::nullopt
+            : Loop.InitialRoute ? std::exchange(Loop.InitialRoute, std::nullopt)
+                                : Route(Loop.TargetAddress.Ip);
+        if (Attempt.Lan && (!LocalRoute || (Current->TailnetHint.Value &&
+                Loop.TargetAddress.Ip == Current->TailnetHint &&
+                (!LocalRoute->Tailscale || !Options.Internet.TailnetEnabled))))
         {
             throw std::runtime_error("active LAN interface became unavailable");
         }
@@ -108,14 +113,44 @@ namespace lr::windows
             }
             else
             {
-                co_await Wire->Connect(
-                    LocalRoute ? LocalRoute->Address : IPv4{}, Loop.TargetAddress,
-                    runtime::WireWait);
+                // 仅在有独立可用后备路径时缩短过期地址的 TCP 等待，认证和确认仍保留原期限。
+                const bool CanSwitch = Attempt.DialingLan && Current->TailnetHint.Value &&
+                    Loop.TargetAddress.Ip != Current->TailnetHint && Options.Internet.TailnetEnabled;
+                const auto Wait = Attempt.DialingLan && (Attempt.NextRoute || CanSwitch)
+                    ? std::chrono::milliseconds(1250) : runtime::WireWait;
+                bool Switch = false;
+                try
+                {
+                    co_await Wire->Connect(LocalRoute ? LocalRoute->Address : IPv4{}, Loop.TargetAddress, Wait);
+                }
+                catch (const boost::system::system_error&)
+                {
+                    if (!CanSwitch || Current->Stopped || Closing || !Options.Internet.TailnetEnabled ||
+                        !CanUseRoute(MediaRoute::Lan) || !Trust.Find(Current->Peer))
+                    {
+                        throw;
+                    }
+                    LocalRoute = Route(Current->TailnetHint);
+                    if (!LocalRoute || !LocalRoute->Tailscale)
+                    {
+                        throw;
+                    }
+                    Switch = true;
+                }
+                if (Switch)
+                {
+                    Wire->Close();
+                    Wire = std::make_shared<ControlChannel>(Io.get_executor(), Client, false);
+                    Current->Wire = Wire;
+                    Loop.TargetAddress.Ip = Current->TailnetHint;
+                    co_await Wire->Connect(LocalRoute->Address, Loop.TargetAddress, runtime::WireWait);
+                }
+                Attempt.DialingLan = false;
             }
             co_await Wire->Handshake(
                 [Fingerprint = Current->Peer](const Digest& Got) { return Fingerprint == Got; },
                 runtime::WireWait);
-            if (Loop.LanAccount)
+            if (Attempt.Lan && Loop.LanAccount)
             {
                 if (!AccountLanSecret_)
                 {
@@ -129,6 +164,8 @@ namespace lr::windows
             ++Current->Info.ControlConnections;
         }
         Attempt.Authenticated = true;
+        Current->Info.TailnetPeer = LocalRoute && LocalRoute->Tailscale && !Attempt.ViaHub
+            ? Loop.TargetAddress.Ip : IPv4{};
         Current->Info.SetupMs.Authenticated = Attempt.ElapsedMs();
         if (Loop.FollowSource && !Loop.SourceChecked && Wire->ExtendedSession() && !Attempt.Reuse)
         {
@@ -175,9 +212,10 @@ namespace lr::windows
             Attempt.Selected.Chroma);
         Current->Info.MediaBufferMs = Attempt.Selected.JitterMs;
         // The wire's nonzero budget enables congestion feedback, including in unlimited mode.
-        Attempt.Selected.NetworkKbps = Current->QualityPolicy.AdaptBitrate
-            ? (Attempt.Selected.NetworkKbps ? Attempt.Selected.NetworkKbps : MaxNetworkKbps)
-            : 0;
+        if (Current->QualityPolicy.AdaptBitrate && !Attempt.Selected.NetworkKbps)
+        {
+            Attempt.Selected.NetworkKbps = MaxNetworkKbps;
+        }
         const bool HdrSink = Options.TestHdr ||
             (Loop.Window && (Loop.Quality.Color != VideoColor::Sdr) &&
                 ReadDisplayInfo(reinterpret_cast<std::uintptr_t>(MonitorFromWindow(
@@ -314,13 +352,19 @@ namespace lr::windows
         std::uint16_t DirectHostPort = 0;
         Digest DirectKey{};
         const bool UseDirectVideo = runtime::StripDirectVideoOffer(Sdp, DirectHostPort, DirectKey);
+        if (UseDirectVideo && (!Attempt.Lan || !Wire->NativeSession() || Wire->ViaHub()))
+        {
+            throw ProtocolError("unexpected direct video offer on a non-local connection");
+        }
         media::Options ViewSetup{false, Attempt.Selected, Attempt.Local, Loop.TargetAddress.Ip,
             Loop.Window, 0, false, {}, {}, Attempt.Ice, AcceptedInfo.EncoderLimitKbps,
             Attempt.Extended, HdrSink, false, 80.f, AcceptedInfo.Audio, Current->Info.AudioMuted};
         ViewSetup.OnFrameActivity = Attempt.MakeFrameActivityWake();
+        ViewSetup.RegionPresentation = Sdp.find(runtime::DamageAttribute) != std::string::npos;
         ViewSetup.PreparedDevice = std::move(PreparedDevice);
         if (UseDirectVideo)
         {
+            Attempt.DirectVideo = true;
             ViewSetup.DirectLanKey = DirectKey;
             ViewSetup.DirectLanPeer = lr::Address{Loop.TargetAddress.Ip, DirectHostPort};
         }
@@ -337,6 +381,7 @@ namespace lr::windows
             Sdp.erase(Position, Attribute.size());
             return true;
         };
+        Current->Info.DamageSupported = RemoveAttribute(runtime::DamageAttribute);
         Attempt.ScreenModesSupported =
             Wire->NativeSession() && RemoveAttribute(runtime::ScreenModesAttribute);
         Attempt.ScreenScalesSupported =
@@ -345,7 +390,8 @@ namespace lr::windows
             Wire->ExtendedSession() && RemoveAttribute(runtime::InputPermissionAttribute);
         const bool OffersRichClipboard = RemoveAttribute(runtime::RichClipboardAttribute);
         Attempt.OffersFastInput =
-            Wire->NativeSession() && RemoveAttribute(runtime::FastInputAttribute);
+            Wire->NativeSession() && RemoveAttribute(runtime::FastInputAttribute) &&
+            !Current->Info.Proxied && CanUseRoute(MediaRoute::Lan) && !Options.TestPattern;
         Current->Info.SasAvailable = RemoveAttribute(runtime::SasAttribute);
         Current->RichClipboardSupported = AcceptedInfo.Clipboard && OffersRichClipboard &&
             Options.ClipboardOwner != nullptr && !Options.TestReadClipboard;
@@ -402,7 +448,8 @@ namespace lr::windows
         }
         co_await Wire->Write(Kind::Answer, ToBytes(Answer), runtime::WireWait);
         Current->Info.SetupMs.AnswerSent = Attempt.ElapsedMs();
-        co_await WaitForMedia(*Attempt.Endpoint, Wire, true);
+        co_await WaitForMedia(*Attempt.Endpoint, Wire, true,
+            Attempt.DirectVideo && !Loop.RetriedLanVideo && !Loop.LanAccount && !Loop.TrustedLan);
         Current->Info.TransitionStill.reset();
         Current->Info.InputCovered = false;
         Current->Info.InputPaused = false;
@@ -426,6 +473,8 @@ namespace lr::windows
             Loop.Rollback.reset();
         }
         Current->Media = Attempt.Endpoint.get();
+        if (Current->Info.DamageSupported && (Current->QualityPolicy.DataSaver || Current->Info.FullFps))
+            Current->QueuePerformance();
         Current->Ready = true;
         Current->InputTarget = 0;
         if (!Current->CaptureCursorVisible)
@@ -450,8 +499,11 @@ namespace lr::windows
                                              .count();
         }
         Status.clear();
+        // 通过中转配对的历史地址代表服务本身。局域网候选只用于本次会话，
+        // 若覆盖历史地址，下次发现同一台设备时会误判为拨打中转服务。
         if (const auto* Known = Trust.Find(Current->Peer);
-            !Attempt.ViaHub && Known && Known->Address != Loop.TargetAddress)
+            !Attempt.ViaHub && !Current->Info.TailnetPeer.Value && Known && !Known->HubCertificate &&
+                Known->Address != Loop.TargetAddress)
         {
             try
             {

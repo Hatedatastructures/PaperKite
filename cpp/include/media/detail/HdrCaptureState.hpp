@@ -156,6 +156,8 @@ namespace lr::media
         ~CaptureState();
 
         CaptureState(const CaptureState&) = delete;
+        std::atomic<bool> DynamicSaver{false};
+        std::uint64_t CaptureSequence = 0;
         CaptureState& operator=(const CaptureState&) = delete;
 
         /** @brief 非阻塞申请一个池内缓冲。借用期间调用方持有 Mutex。 */
@@ -172,6 +174,7 @@ namespace lr::media
         [[nodiscard]] auto FinishCapture(detail::BufferPtr Output, Clock::time_point Now) -> GstBuffer*
         {
             GST_BUFFER_DURATION(Output.get()) = GST_SECOND / std::max(1u, Config.Fps);
+            GST_BUFFER_OFFSET(Output.get()) = ++CaptureSequence;
             if (!SourceHdr)
                 LastFrame.reset(gst_buffer_ref(Output.get()));
             LastPush = Now;

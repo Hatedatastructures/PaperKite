@@ -1,4 +1,5 @@
 #include "WindowChrome.hpp"
+#include <platform/windows/detail/WindowMaterial.hpp>
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -11,34 +12,7 @@
 namespace
 {
     constexpr UINT_PTR KViewSubclass = 1;
-#ifndef DWMWA_SYSTEMBACKDROP_TYPE
-    constexpr DWORD KSystemBackdropType = 38;
-    constexpr DWORD KBackdropNone = 1;       // DWMSBT_NONE
-    constexpr DWORD KBackdropMica = 2;       // DWMSBT_MAINWINDOW (Windows 11 原生设置透明效果 Mica)
-#else
-    constexpr DWORD KSystemBackdropType = DWMWA_SYSTEMBACKDROP_TYPE;
-    constexpr DWORD KBackdropNone = DWMSBT_NONE;
-    constexpr DWORD KBackdropMica = DWMSBT_MAINWINDOW;
-#endif
-
-    bool ReadSystemTransparencyEnabled()
-    {
-        HIGHCONTRASTW Contrast{sizeof(Contrast)};
-        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(Contrast), &Contrast, 0) &&
-            (Contrast.dwFlags & HCF_HIGHCONTRASTON))
-        {
-            return false;
-        }
-        DWORD Value = 1;
-        DWORD Size = sizeof(Value);
-        if (RegGetValueW(HKEY_CURRENT_USER,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &Value, &Size) == ERROR_SUCCESS)
-        {
-            return Value != 0;
-        }
-        return true;
-    }
+    namespace Material = lr::windows::detail;
 
     int ButtonIndex(LRESULT Hit)
     {
@@ -118,9 +92,8 @@ WindowChrome::~WindowChrome()
 
 void WindowChrome::Enable()
 {
-    HIGHCONTRASTW Contrast{sizeof(Contrast)};
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(Contrast), &Contrast, 0) &&
-        (Contrast.dwFlags & HCF_HIGHCONTRASTON))
+    Active_ = GetActiveWindow() == Window;
+    if (Material::HighContrast())
         return;
     Enabled = SetWindowSubclass(View, ViewProc, KViewSubclass, reinterpret_cast<DWORD_PTR>(this));
     if (!Enabled)
@@ -132,7 +105,8 @@ void WindowChrome::Enable()
 
 void WindowChrome::ApplyBackdrop()
 {
-    TransparencyEnabled_ = ReadSystemTransparencyEnabled();
+    const bool AllowMica = Enabled && !Material::HighContrast() && Material::SystemTransparencyEnabled();
+    TransparencyEnabled_ = Material::SetWindowMaterial(Window, AllowMica ? DWMSBT_MAINWINDOW : DWMSBT_NONE);
     // 开启 Win11 真 Mica 透明时，移除 WS_SYSMENU 以避免 DWM 在透明标题栏后方重绘原生残影最小化/关闭按钮；
     // Flutter 自绘标题栏仍通过 WM_NCHITTEST / SC_MINIMIZE / SC_CLOSE 完整驱动窗口交互与圆角阴影。
     const LONG_PTR Style = GetWindowLongPtrW(Window, GWL_STYLE);
@@ -141,10 +115,6 @@ void WindowChrome::ApplyBackdrop()
     {
         SetWindowLongPtrW(Window, GWL_STYLE, DesiredStyle);
     }
-    const MARGINS Margins = TransparencyEnabled_ ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
-    DwmExtendFrameIntoClientArea(Window, &Margins);
-    const DWORD Backdrop = TransparencyEnabled_ ? KBackdropMica : KBackdropNone;
-    DwmSetWindowAttribute(Window, KSystemBackdropType, &Backdrop, sizeof(Backdrop));
     SetWindowPos(Window, nullptr, 0, 0, 0, 0,
         SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     InvalidateRect(Window, nullptr, TRUE);
@@ -222,6 +192,32 @@ LRESULT CALLBACK WindowChrome::ViewProc(HWND View, UINT Message, WPARAM Wparam, 
 
 std::optional<LRESULT> WindowChrome::HandleMessage(UINT Message, WPARAM Wparam, LPARAM Lparam)
 {
+    if (Message == WM_ACTIVATE)
+    {
+        // 失焦只切换内容层的实色回退，不重建窗口边框。
+        Active_ = LOWORD(Wparam) != WA_INACTIVE && !HIWORD(Wparam);
+    }
+    if (Material::MaterialChanged(Message) || (Message == WM_ACTIVATE && Active_))
+    {
+        const bool Contrast = Material::HighContrast();
+        if (Enabled && Contrast)
+        {
+            Enabled = false;
+            RemoveWindowSubclass(View, ViewProc, KViewSubclass);
+            ApplyBackdrop();
+            Publish();
+        }
+        else if (!Enabled && !Contrast)
+        {
+            Enable();
+            Publish();
+        }
+        else if (Enabled && (Message == WM_DWMCOMPOSITIONCHANGED || Message == WM_THEMECHANGED ||
+                                 Material::SystemTransparencyEnabled() != TransparencyEnabled_))
+        {
+            ApplyBackdrop();
+        }
+    }
     if (!Enabled)
         return std::nullopt;
     switch (Message)
@@ -230,22 +226,6 @@ std::optional<LRESULT> WindowChrome::HandleMessage(UINT Message, WPARAM Wparam, 
         if (TransparencyEnabled_)
             return 1;
         break;
-    case WM_SETTINGCHANGE:
-    case WM_DWMCOLORIZATIONCOLORCHANGED:
-    case WM_THEMECHANGED: {
-        bool Relevant = Message != WM_SETTINGCHANGE || Wparam == SPI_SETHIGHCONTRAST;
-        if (!Relevant && Lparam != 0)
-            Relevant = std::wstring_view(reinterpret_cast<const wchar_t*>(Lparam)) == L"ImmersiveColorSet";
-        if (Relevant)
-        {
-            const bool Next = ReadSystemTransparencyEnabled();
-            if (Next != TransparencyEnabled_)
-            {
-                ApplyBackdrop();
-            }
-        }
-        break;
-    }
     case WM_NCCALCSIZE:
         return 0;
     case WM_NCHITTEST:

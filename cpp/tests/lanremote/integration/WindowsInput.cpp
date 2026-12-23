@@ -1,7 +1,11 @@
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/detail/desktop/Pointer.hpp>
 #include <platform/windows/detail/display/CcdTopology.hpp>
+#include <platform/windows/detail/SessionIcons.hpp>
 #include <platform/windows/detail/SessionStyle.hpp>
+
+#include "../../../../windows/runner/WorkspaceFrame.hpp"
+#include "MenuPreview.hpp"
 
 #include <windows.h>
 
@@ -173,6 +177,56 @@ namespace lr::windows
         return true;
     }
 } // namespace lr::windows
+
+/// 合成工作区覆盖常用缩放、负坐标副屏、任务栏变化和最小化后恢复，不访问实际桌面。
+static auto CheckWorkspaceFrames()
+    -> void
+{
+    using lr::windows::detail::WorkspaceFrame;
+    constexpr auto Standard = WorkspaceFrame({0, 0, 1920, 1032}, 96);
+    static_assert(Standard.left == 500 && Standard.top == 176 && Standard.right == 1420 &&
+        Standard.bottom == 856);
+    constexpr auto FourK = WorkspaceFrame({0, 0, 3840, 2088}, 144);
+    static_assert(FourK.left == 1230 && FourK.top == 534 && FourK.right - FourK.left == 1380 &&
+        FourK.bottom - FourK.top == 1020);
+    constexpr auto FullFourK = WorkspaceFrame({0, 0, 3840, 2160}, 144);
+    static_assert(FullFourK.right - FullFourK.left == 1380 && FullFourK.bottom - FullFourK.top == 1020);
+    constexpr auto Large = WorkspaceFrame({0, 0, 3840, 2160}, 96);
+    static_assert(Large.right - Large.left == 1035 && Large.bottom - Large.top == 765);
+    constexpr auto Capped = WorkspaceFrame({0, 0, 7680, 4320}, 96);
+    static_assert(Capped.right - Capped.left == 1104 && Capped.bottom - Capped.top == 816);
+    constexpr auto Small = WorkspaceFrame({0, 0, 1366, 720}, 144);
+    static_assert(Small.left == 215 && Small.top == 14 && Small.right == 1151 && Small.bottom == 706);
+    constexpr auto Short = WorkspaceFrame({0, 0, 1280, 680}, 192);
+    static_assert(Short.right - Short.left == 1000 && Short.bottom - Short.top == 654);
+    constexpr auto Narrow = WorkspaceFrame({0, 0, 600, 1120}, 144);
+    static_assert(Narrow.right - Narrow.left == 576 && Narrow.bottom - Narrow.top == 615);
+
+    constexpr RECT Secondary{-1680, 40, 0, 1020};
+    constexpr auto Moved = WorkspaceFrame(Secondary, 120, &FourK);
+    static_assert(Moved.left == -1169 && Moved.top == 151 && Moved.right == -19 && Moved.bottom == 1001);
+    constexpr auto Restored = WorkspaceFrame({-1680, 40, 0, 800}, 120, &Moved);
+    static_assert(Restored.left == Moved.left && Restored.top == 55 && Restored.bottom == 785);
+
+    for (const auto Work : {Secondary, RECT{-720, -1200, 0, 0}, RECT{51, 37, 1417, 770},
+             RECT{0, 0, 1920, 1032}, RECT{0, 0, 3840, 2160}, RECT{0, 0, 7680, 4224}})
+    {
+        for (const UINT Dpi : {0u, 96u, 120u, 144u, 168u, 192u, 240u, 384u})
+        {
+            const auto Frame = WorkspaceFrame(Work, Dpi);
+            const auto Left = Frame.left - Work.left;
+            const auto Top = Frame.top - Work.top;
+            Check(Left > 0 && Top > 0 && Frame.left < Frame.right && Frame.top < Frame.bottom &&
+                    Work.right - Frame.right - Left >= 0 && Work.right - Frame.right - Left <= 1 &&
+                    Work.bottom - Frame.bottom - Top >= 0 && Work.bottom - Frame.bottom - Top <= 1,
+                "workspace must start centered with space around all four edges");
+            const auto Again = WorkspaceFrame(Work, Dpi, &Frame);
+            Check(Again.left == Frame.left && Again.top == Frame.top && Again.right == Frame.right &&
+                    Again.bottom == Frame.bottom,
+                "repeated workspace notifications moved the window");
+        }
+    }
+}
 
 /** @brief db196cb 仅构造内存快照，验证已有屏幕可重排、移动，但不可消失或改变尺寸。 */
 static auto CheckDisplaySnapshots(std::mt19937& Random) -> void
@@ -356,7 +410,7 @@ static auto CheckCaptionPixels() -> void
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                     DEFAULT_PITCH, L"Segoe UI");
                 Check(Font != nullptr, "caption font");
-                Canvas.RenderText(nullptr, Font, L"LanRemote   01:54:23   120 fps",
+                Canvas.RenderText(nullptr, Font, L"PaperKite   01:54:23   120 fps",
                     {Px(10), 0, Canvas.Width - 3 * Px(42), Canvas.Height}, Colors.Text,
                     DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
                 GdiFlush();
@@ -378,10 +432,179 @@ static auto CheckCaptionPixels() -> void
     std::cout << "32 caption layouts with visible text passed\n";
 }
 
+/** @brief 只创建隐藏窗口，复用正式菜单的框架逻辑，检查客户区、主题切换和焦点。 */
+static auto CheckMenuFrame(HWND Owner)
+    -> void
+{
+    namespace Style = lr::windows::detail;
+    WNDCLASSW Class{};
+    Class.hInstance = GetModuleHandleW(nullptr);
+    Class.lpszClassName = L"PaperKite.MenuFrame.Test";
+    Class.style = CS_DROPSHADOW;
+    Class.lpfnWndProc = [](HWND Popup, UINT Message, WPARAM WParam, LPARAM LParam) -> LRESULT
+    {
+        if (const auto Result = Style::MenuFrame(Popup, Message, WParam, LParam, true))
+        {
+            return *Result;
+        }
+        return DefWindowProcW(Popup, Message, WParam, LParam);
+    };
+    Check(RegisterClassW(&Class) != 0, "menu class registration");
+    const auto Previous = GetActiveWindow();
+    const auto Focus = GetFocus();
+    HWND Menus[3]{};
+    for (auto& Popup : Menus)
+    {
+        Popup = CreateWindowExW(Style::MenuExtendedStyle, Class.lpszClassName, L"PaperKite menu",
+            Style::MenuWindowStyle, 0, 0, 354, 512, Owner, nullptr, Class.hInstance, nullptr);
+        Check(Popup && !IsWindowVisible(Popup) && (GetWindowLongPtrW(Popup, GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
+                (GetWindowLongPtrW(Popup, GWL_STYLE) & WS_CAPTION) == WS_CAPTION,
+            "hidden popup must retain its compositor frame without activation");
+        for (const auto Glass : {true, false, true})
+        {
+            const bool Acrylic = Style::ApplyWin11PopupMaterial(Popup, false, Glass, RGB(221, 221, 221));
+            Check(Glass || !Acrylic, "disabled menu retained a transparent material");
+            RECT Bounds{};
+            Check(GetClientRect(Popup, &Bounds) && Bounds.right == 354 && Bounds.bottom == 512 &&
+                    SendMessageW(Popup, WM_NCHITTEST, 0, MAKELPARAM(4, 4)) == HTCLIENT &&
+                    SendMessageW(Popup, WM_MOUSEACTIVATE, reinterpret_cast<WPARAM>(Owner), 0) == MA_NOACTIVATE,
+                "menu title bar changed client geometry or intercepted input");
+        }
+    }
+    Check(Style::SameMenuOwner(Menus[0], Owner) && Style::SameMenuOwner(Menus[0], Menus[2]) &&
+            !Style::SameMenuOwner(Menus[0], nullptr), "menu activation group");
+    Check(SendMessageW(Menus[0], WM_NCACTIVATE, FALSE, reinterpret_cast<LPARAM>(Menus[1])) &&
+            GetActiveWindow() == Previous && GetFocus() == Focus, "menu material changed focus");
+    for (auto Popup : Menus)
+    {
+        Check(!IsWindowVisible(Popup), "menu test must stay hidden");
+        DestroyWindow(Popup);
+    }
+    UnregisterClassW(Class.lpszClassName, Class.hInstance);
+}
+
+/** @brief 在独立的隐藏窗口上验证 DWM 材质的打开、关闭和恢复，不改系统开关。 */
+static auto CheckWindowMaterial() -> void
+{
+    namespace Style = lr::windows::detail;
+    const auto Accents = Style::ReadWindowAccents();
+    std::cout << "Windows palette light=" << std::hex << Accents.Argb(false) << " dark=" << Accents.Argb(true)
+              << std::dec << '\n';
+    Check(Style::SelectSessionPalette(false, false).Accent == Accents.Light &&
+            Style::SelectSessionPalette(true, false).Accent == Accents.Dark, "native window ignores Windows palette");
+    const Style::WindowAccents Fixture{RGB(18, 100, 60), RGB(107, 233, 162)};
+    Check(static_cast<std::uint32_t>(Fixture.Argb(false)) == 0xff12643cu &&
+            static_cast<std::uint32_t>(Fixture.Argb(true)) == 0xff6be9a2u, "accent channel byte order");
+    Check(Style::MaterialChanged(WM_SETTINGCHANGE) && Style::MaterialChanged(WM_DWMCOMPOSITIONCHANGED) &&
+            Style::MaterialChanged(WM_THEMECHANGED) && !Style::MaterialChanged(WM_PAINT),
+        "appearance notification routing");
+    const auto Window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"PaperKite material",
+        WS_OVERLAPPEDWINDOW, 0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(Window != nullptr, "hidden material window");
+    const auto Probe = [&](DWM_SYSTEMBACKDROP_TYPE Kind)
+    {
+        const auto Enabled = Style::SetWindowMaterial(Window, Kind);
+        DWM_SYSTEMBACKDROP_TYPE Actual = DWMSBT_AUTO;
+        const auto Query = DwmGetWindowAttribute(Window, DWMWA_SYSTEMBACKDROP_TYPE, &Actual, sizeof(Actual));
+        Check(!IsWindowVisible(Window), "material probe must stay hidden");
+        Check(Kind != DWMSBT_NONE || !Enabled, "disabled material must be opaque");
+        if (SUCCEEDED(Query))
+        {
+            Check(Actual == (Enabled ? Kind : DWMSBT_NONE), "DWM backdrop state disagrees with host");
+        }
+        std::cout << "DWM requested=" << Kind << " enabled=" << Enabled << " reported=" << Actual << '\n';
+    };
+    Probe(DWMSBT_MAINWINDOW);
+    Probe(DWMSBT_NONE);
+    Probe(DWMSBT_TRANSIENTWINDOW);
+    Probe(DWMSBT_NONE);
+    Probe(DWMSBT_MAINWINDOW);
+    CheckMenuFrame(Window);
+    DestroyWindow(Window);
+}
+
+/** @brief 在画布中单独重绘一行，验证与菜单底色无接缝、图标双色、对比度回退和预乘透明度。 */
+static auto CheckMenuPixels() -> void
+{
+    namespace Style = lr::windows::detail;
+    using Style::GlassSurface;
+    for (const bool Dark : {false, true})
+    {
+        const auto System = Style::SelectSessionPalette(Dark, true);
+        const auto Opaque = Style::MenuBackground(System, true);
+        Check(Opaque.Alpha == 255 && Opaque.Fill == GetSysColor(COLOR_WINDOW) &&
+                Style::MenuSecondary(System, true) == GetSysColor(COLOR_HIGHLIGHTTEXT) &&
+                Style::MenuDanger(System, true) == GetSysColor(COLOR_HIGHLIGHTTEXT) &&
+                System.RowInk(true, System.Text) == GetSysColor(COLOR_HIGHLIGHTTEXT),
+            "contrast mode must preserve Windows colors");
+        const auto Colors = Style::SelectSessionPalette(Dark, false);
+        Check(Colors.Chrome == Style::Tint(Dark ? 0x202020 : 0xF3F3F3), "window fallback tint changed");
+        for (const auto Color : {Colors.Canvas, Colors.Field, Colors.Hover, Colors.Edge, Colors.Selection})
+        {
+            Check(GetRValue(Color) == GetGValue(Color) && GetGValue(Color) == GetBValue(Color),
+                "window surfaces must not add chroma to Mica");
+        }
+        for (const bool Glass : {false, true})
+        {
+            for (const auto Dpi : {96, 120, 144, 192, 288, 384})
+            {
+                const auto Px = [Dpi](int Dip) { return MulDiv(Dip, Dpi, 96); };
+                const int Size = Px(16);
+                const int Top = Px(41);
+                const int Height = Px(110);
+                const int Width = Px(48);
+                const auto Material = Style::MenuBackground(Colors, Glass);
+                GlassSurface Menu(nullptr, Width, Height, Material);
+                GlassSurface Row(nullptr, Width, Px(34), Material);
+                Check(Menu.Pixels && Row.Pixels, "menu surface allocation");
+                const auto TopAlpha = Menu.Pixels[0] >> 24;
+                const auto BottomAlpha = Menu.Pixels[(Height - 1) * Menu.Stride] >> 24;
+                const unsigned ExpectedAlpha = Glass ? (Dark ? 201u : 214u) : 255u;
+                Check(TopAlpha == ExpectedAlpha && BottomAlpha == ExpectedAlpha &&
+                        Material.Fill == Style::Tint(Dark ? 0x2C2C2C : 0xFCFCFC),
+                    "session flyout must match the workspace fill from top to bottom");
+                for (int Y = 0; Y < Row.Height; ++Y)
+                {
+                    Check(Row.Pixels[Y * Row.Stride] == Menu.Pixels[(Y + Top) * Menu.Stride],
+                        "menu child changed the background");
+                }
+                const RECT Bounds{0, 0, Width, Row.Height};
+                const int Center = Row.Height / 2 * Row.Stride + Width / 2;
+                const auto Base = Row.Pixels[Center];
+                Style::HighlightRow(Row, Bounds, static_cast<float>(Px(4)), Colors, false);
+                Check(Row.Pixels[Center] != Base && Row.Pixels[0] == Menu.Pixels[Top * Menu.Stride],
+                    "rounded hover fill");
+                Style::SessionMark(Row, Bounds, Size).Draw(Style::SessionIcon::Picture, Colors.Muted, Colors.Accent);
+                bool Outline = false;
+                bool Accent = false;
+                for (int Y = 0; Y < Row.Height; ++Y)
+                {
+                    for (int X = 0; X < Width; ++X)
+                    {
+                        const auto Pixel = Row.Pixels[Y * Row.Stride + X];
+                        const auto Alpha = Pixel >> 24;
+                        Check(Alpha >= Material.Alpha && (Pixel & 255) <= Alpha &&
+                                ((Pixel >> 8) & 255) <= Alpha && ((Pixel >> 16) & 255) <= Alpha,
+                            "menu pixel is not premultiplied");
+                        Outline |= Pixel == GlassSurface::Premul(Colors.Muted, 255);
+                        Accent |= Pixel == GlassSurface::Premul(Colors.Accent, 255);
+                    }
+                }
+                Check(Accent && (Outline || Dpi < 192), "two-tone icon lost strokes");
+            }
+        }
+    }
+    std::cout << "24 menu layouts with shared color, alpha and icon checks passed\n";
+}
+
 int main()
 try
 {
+    CheckWorkspaceFrames();
     CheckCaptionPixels();
+    CheckWindowMaterial();
+    CheckMenuPixels();
+    MenuPreview::Verify();
     CheckPointerMoves();
     InputInjector Injector;
     Check(!Injector.Apply(Down, SecondScreen) && Calls.empty(),

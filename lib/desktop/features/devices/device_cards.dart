@@ -73,9 +73,14 @@ class WindowsDeviceEntries extends StatelessWidget {
                             : ValueKey(RowKey),
                         Label: Device.Name,
                         System: Device.System,
-                        Description: Device.Availability,
+                        Description: Device.PhoneHost
+                            ? Device.Availability
+                            : Device.Tailnet
+                            ? '${View.Presence(Device)}，Tailscale 组网'
+                            : View.Presence(Device),
+                        Tailnet: Device.Tailnet,
                         Selected: identical(Selected, Device),
-                        Online: Device.Nearby || Device.AccountOnline,
+                        Online: View.IsOnline(Device),
                         Pinned: Device.Pinned,
                         Open: () => Select(Device),
                       );
@@ -107,6 +112,7 @@ class WindowsDeviceEntries extends StatelessWidget {
     bool IsAll = false,
     required bool Selected,
     bool Online = false,
+    bool Tailnet = false,
     bool Pinned = false,
     required VoidCallback Open,
   }) {
@@ -127,19 +133,17 @@ class WindowsDeviceEntries extends StatelessWidget {
             semanticLabel: Name,
             onPressed: Open,
             builder: (Context, States) {
-              final Bg = States.isPressed
-                  ? T.SubtlePressed
-                  : Selected
-                  ? T.Accent.withValues(alpha: 0.10)
-                  : States.isHovered
-                  ? T.SubtleHover
-                  : Colors.transparent;
+              final Bg = T.NavigationFill(
+                Selected: Selected,
+                Hovered: States.isHovered,
+                Pressed: States.isPressed,
+              );
               return AnimatedContainer(
                 duration: const Duration(milliseconds: 90),
                 height: 36,
                 decoration: BoxDecoration(
                   color: Bg,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(5),
                 ),
                 child: Stack(
                   alignment: Alignment.centerLeft,
@@ -158,17 +162,17 @@ class WindowsDeviceEntries extends StatelessWidget {
                         ),
                       ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 6, 0),
+                      padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
                       child: Row(
                         children: [
                           if (IsAll) ...[
                             const SizedBox(width: 12),
                             FluentLineIcon(
                               WorkspaceSymbols.LayoutGrid,
-                              SizeValue: 17,
+                              SizeValue: 16,
                               Active: Selected,
                             ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 10),
                           ] else ...[
                             Container(
                               width: 6,
@@ -183,12 +187,12 @@ class WindowsDeviceEntries extends StatelessWidget {
                             ),
                             OsDeviceIcon(
                               System,
-                              SizeValue: 17,
+                              SizeValue: 16,
                               ColorOverride: Selected
                                   ? T.Accent
                                   : T.InkSecondary,
                             ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 10),
                           ],
                           Expanded(
                             child: Text(
@@ -197,13 +201,19 @@ class WindowsDeviceEntries extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 13,
-                                color: Selected ? T.Accent : T.Ink,
-                                fontWeight: Selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
+                                color: T.Ink,
+                                fontWeight: FontWeight.w400,
                               ),
                             ),
                           ),
+                          if (Tailnet) ...[
+                            const SizedBox(width: 6),
+                            FluentLineIcon(
+                              WorkspaceSymbols.Globe,
+                              SizeValue: 13,
+                              ColorValue: T.InkSecondary,
+                            ),
+                          ],
                           if (Pinned) ...[
                             const SizedBox(width: 4),
                             Icon(
@@ -299,9 +309,44 @@ class DeviceActionMenu extends StatelessWidget {
   @override
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
+    PopupMenuItem<String> Command(String Value, String Label, IconData Glyph) =>
+        PopupMenuItem<String>(
+          value: Value,
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+          child: Row(
+            children: [
+              FluentLineIcon(Glyph, SizeValue: 16),
+              const SizedBox(width: 11),
+              Flexible(
+                child: Builder(
+                  builder: (MenuContext) => Text(
+                    Label,
+                    style: TextStyle(
+                      color: FluentTokens.FromContext(MenuContext).Ink,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
     return PopupMenuButton<String>(
       tooltip: '管理 ${Device.Name}',
-      icon: Icon(WorkspaceSymbols.EllipsisVertical, size: 18, color: T.Ink),
+      icon: FluentLineIcon(
+        WorkspaceSymbols.Ellipsis,
+        SizeValue: 16,
+        ColorValue: T.IconInk,
+      ),
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 3),
+      constraints: const BoxConstraints(minWidth: 194, maxWidth: 276),
+      color: Colors.transparent,
+      menuPadding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(5),
       style: IconButton.styleFrom(
         minimumSize: const Size(32, 32),
         padding: EdgeInsets.zero,
@@ -309,27 +354,34 @@ class DeviceActionMenu extends StatelessWidget {
       ),
       onSelected: (Action) => Manage(Device, Action),
       itemBuilder: (_) => [
-        const PopupMenuItem(value: 'details', child: Text('设备详情')),
-        if (Device.Trusted || Device.Account) ...[
-          if (View.SupportsDevicePreferences) ...[
-            const PopupMenuItem(value: 'rename', child: Text('编辑备注')),
-            PopupMenuItem(
-              value: 'pin',
-              child: Text(Device.Pinned ? '取消置顶' : '置顶'),
-            ),
+        WinUiMenuGroup<String>(
+          Items: [
+            Command('details', '设备详情', WorkspaceSymbols.Info),
+            if (Device.Trusted || Device.Account) ...[
+              if (View.SupportsDevicePreferences) ...[
+                Command('rename', '编辑备注', WorkspaceSymbols.Pencil),
+                Command(
+                  'pin',
+                  Device.Pinned ? '取消置顶' : '置顶',
+                  WorkspaceSymbols.Pin,
+                ),
+              ],
+              const PopupMenuDivider(height: 9),
+              if (View.SupportsHosting && Device.Trusted)
+                Command(
+                  'direct',
+                  Device.Direct ? '恢复逐次确认' : '允许直接访问本机',
+                  WorkspaceSymbols.ShieldCheck,
+                ),
+              if (Device.Trusted && !Device.Hub && View.Tailnet == null)
+                Command('address', '手动 IPv4', WorkspaceSymbols.Globe),
+              if (Device.Trusted)
+                Command('revoke', '撤销信任', WorkspaceSymbols.LockKeyhole),
+              if (Device.Account)
+                Command('accountRemove', '移出账号', WorkspaceSymbols.User),
+            ],
           ],
-          if (View.SupportsHosting && Device.Trusted)
-            PopupMenuItem(
-              value: 'direct',
-              child: Text(Device.Direct ? '恢复逐次确认' : '允许直接访问本机'),
-            ),
-          if (Device.Trusted && !Device.Hub)
-            const PopupMenuItem(value: 'address', child: Text('手动 IPv4')),
-          if (Device.Trusted)
-            const PopupMenuItem(value: 'revoke', child: Text('撤销信任')),
-          if (Device.Account)
-            const PopupMenuItem(value: 'accountRemove', child: Text('移出账号')),
-        ],
+        ),
       ],
     );
   }
@@ -367,9 +419,8 @@ class DeviceDirectoryView extends StatelessWidget {
         : Devices.where(
             (Device) => switch (Filter) {
               WorkbenchDirectoryFilter.All => true,
-              WorkbenchDirectoryFilter.Online =>
-                Device.Nearby || Device.AccountOnline,
-              WorkbenchDirectoryFilter.Lan => Device.Nearby,
+              WorkbenchDirectoryFilter.Online => View.IsOnline(Device),
+              WorkbenchDirectoryFilter.Lan => Device.Nearby && !Device.Tailnet,
               WorkbenchDirectoryFilter.Pinned => Device.Pinned,
             },
           ).toList(growable: false);
@@ -377,9 +428,7 @@ class DeviceDirectoryView extends StatelessWidget {
         ? View.OnlineDesktops
         : Filter == WorkbenchDirectoryFilter.Online
         ? Filtered.length
-        : Devices.where(
-            (Device) => Device.Nearby || Device.AccountOnline,
-          ).length;
+        : Devices.where(View.IsOnline).length;
 
     final Filters = WinUiSegmentedControl<WorkbenchDirectoryFilter>(
       Selected: Filter,
@@ -545,8 +594,11 @@ class _DeviceRow extends StatelessWidget {
     final T = FluentTokens.FromContext(Context);
     final Detail = [
       if (Device.System.isNotEmpty) Device.System,
-      Device.Availability,
-      if (Device.Address.isNotEmpty) Device.Address,
+      Device.PhoneHost ? Device.Availability : View.Presence(Device),
+      if (Device.Tailnet)
+        'Tailscale 组网'
+      else if (Device.Address.isNotEmpty)
+        Device.Address,
     ].join('  ·  ');
     final Info = InkWell(
       onTap: () => Select(Device),
@@ -563,7 +615,7 @@ class _DeviceRow extends StatelessWidget {
                 color: T.SubCard,
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: OsDeviceIcon(Device.System, SizeValue: 24),
+              child: OsDeviceIcon(Device.System, SizeValue: 20),
             ),
             const SizedBox(width: 14),
             Expanded(

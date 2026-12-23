@@ -90,12 +90,12 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "LanRemote" "\0"
-            VALUE "FileDescription", "LanRemote" "\0"
+            VALUE "CompanyName", "PaperKite" "\0"
+            VALUE "FileDescription", "PaperKite" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "LanRemote" "\0"
-            VALUE "OriginalFilename", "LanRemote.exe" "\0"
-            VALUE "ProductName", "LanRemote" "\0"
+            VALUE "InternalName", "PaperKite" "\0"
+            VALUE "OriginalFilename", "PaperKite.exe" "\0"
+            VALUE "ProductName", "PaperKite" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

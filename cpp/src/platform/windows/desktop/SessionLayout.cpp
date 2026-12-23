@@ -64,10 +64,12 @@ namespace lr::windows
         {
             return;
         }
-        const int LimitWidth =
-            static_cast<int>(std::min(InitialSourceWidth, static_cast<unsigned>(WorkWidth - FrameWidth)));
-        const int LimitHeight =
-            static_cast<int>(std::min(InitialSourceHeight, static_cast<unsigned>(WorkHeight - FrameHeight)));
+        // 仅初次打开时为工具栏适当增加横向空间，视频等比适配；不改变远端显示模式。
+        const auto Extra = std::min(InitialSourceWidth / 20, static_cast<unsigned>(Scaled(60)));
+        const int LimitWidth = static_cast<int>(std::min(InitialSourceWidth + Extra,
+            static_cast<unsigned>(WorkWidth - FrameWidth)));
+        const int LimitHeight = static_cast<int>(std::min(InitialSourceHeight +
+            MulDiv(Extra, InitialSourceHeight, InitialSourceWidth), static_cast<unsigned>(WorkHeight - FrameHeight)));
         const auto Video = FitVideo({0, 0, LimitWidth, LimitHeight}, InitialSourceWidth, InitialSourceHeight);
         const int Width =
             std::clamp(Video.Width + FrameWidth, std::min(Scaled(400), WorkWidth), WorkWidth);
@@ -202,7 +204,7 @@ namespace lr::windows
             return false;
         }
 
-        // 紧凑单行顶栏：[会话时长] [主显示器] [屏2] ... [+] [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
+        // 会话时长、显示器和新增按钮之后依次展示帧率、码率、延迟、预估和本次流量。
         const int StatusW = std::min(std::max(1, DockLeft - 2 * Pad), Scaled(Ready ? 100 : 118));
         DeferItem(Batch, Status, nullptr, Pad, 0, StatusW, Height, true);
 
@@ -219,10 +221,11 @@ namespace lr::windows
             [](const DisplayMode& D) { return D.IsVirtual && !D.Primary; });
         const bool ShowAddButton = ExtendVirtualCount < 9 && Displays.size() < MaxSessionDisplays &&
             static_cast<bool>(Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays);
-        const int AddW = ShowAddButton ? Scaled(26) : 0;
+        const int AddW = ShowAddButton ? Scaled(detail::MenuHeight) : 0;
         const int MaxTabsRight = DockLeft - Scaled(10);
         // 宽度不足时先缩短标签，给关闭和新增显示器按钮保留独立的命中区。
-        const int AvailTabsW = MaxTabsRight - TabsStartX - AddW - (ShowAddButton ? Gap : 0);
+        const int TabLimit = std::max(TabsStartX, MaxTabsRight - AddW - (ShowAddButton ? Gap : 0));
+        const int AvailTabsW = TabLimit - TabsStartX;
         const int PerTabCap = std::max(Scaled(54),
             (AvailTabsW - Gap * std::max(0, Count - 1)) / std::max(1, Count));
         int VisibleTabRight = TabsStartX;
@@ -245,7 +248,7 @@ namespace lr::windows
             const int NaturalTabW = Scaled(Name.size() <= 4 ? 96 : 112) +
                 (ClosableVirtual ? Scaled(16) : 0);
             const int TabW = std::min(NaturalTabW, PerTabCap);
-            if (CursorX + TabW + AddW > MaxTabsRight)
+            if (CursorX + TabW > TabLimit)
             {
                 DeferItem(Batch, Target, nullptr, 0, 0, 1, 1, false);
                 continue;
@@ -257,14 +260,15 @@ namespace lr::windows
         TabBounds = VisibleTabRight > TabsStartX
             ? RECT{TabsStartX, TabTop, VisibleTabRight, TabTop + TabH}
             : RECT{};
-        if (ShowTabs && ShowAddButton && CursorX + AddW <= MaxTabsRight)
+        const bool PlacedAdd = ShowTabs && ShowAddButton && CursorX + AddW <= MaxTabsRight;
+        if (PlacedAdd)
         {
             if ((IsWindowEnabled(NewDisplay) != FALSE) != Ready)
             {
                 EnableWindow(NewDisplay, Ready);
             }
             DeferItem(Batch, NewDisplay, HWND_TOP, CursorX, TabTop, AddW, TabH, true);
-            CursorX += AddW + Gap;
+            CursorX += AddW;
         }
         else
         {
@@ -273,10 +277,12 @@ namespace lr::windows
 
         if (MetricsLabel)
         {
-            const int MetricsLeft = CursorX + Scaled(4);
             const int MetricsRight = DockLeft - Scaled(10);
-            const bool ShowMetrics = Ready && MetricsRight - MetricsLeft >= Scaled(96);
-            DeferItem(Batch, MetricsLabel, nullptr, MetricsLeft, 0, MetricsRight - MetricsLeft, Height,
+            const int Spacer = PlacedAdd && MetricsRight - CursorX >= Scaled(480) ? 2 * AddW : Scaled(8);
+            const int MetricsLeft = CursorX + Spacer;
+            const int Available = std::max(0, MetricsRight - MetricsLeft);
+            const bool ShowMetrics = Ready && !CanRetry && Available >= Scaled(48);
+            DeferItem(Batch, MetricsLabel, nullptr, MetricsLeft, 0, std::max(1, Available), Height,
                 ShowMetrics);
         }
         if (Batch)

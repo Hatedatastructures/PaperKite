@@ -32,6 +32,7 @@ namespace workspace
             {"address", Row.Address.Ip.Value ? Row.Address.Ip.Str() : std::string{}},
             {"trusted", Row.Trusted},
             {"nearby", Row.Nearby},
+            {"tailnet", Row.Tailnet},
             {"hub", Row.Hub},
             {"pinned", Row.Pinned},
             {"direct", Row.Direct},
@@ -135,6 +136,7 @@ namespace workspace
             {"adaptFps", Policy.AdaptFps},
             {"adaptSize", Policy.AdaptSize},
             {"adaptBitrate", Policy.AdaptBitrate},
+            {"dataSaver", Policy.DataSaver},
             {"mode", Policy.Mode == lr::QualityMode::Performance       ? "performance"
                         : Policy.Mode == lr::QualityMode::Compatibility ? "compatibility"
                                                                         : "custom"},
@@ -506,43 +508,6 @@ namespace workspace
         return Error;
     }
 
-    auto LocalSystemTransparent()
-        -> bool
-    {
-        HIGHCONTRASTW Contrast{sizeof(Contrast)};
-        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(Contrast), &Contrast, 0) &&
-            (Contrast.dwFlags & HCF_HIGHCONTRASTON))
-        {
-            return false;
-        }
-        DWORD RegValue = 1;
-        DWORD Size = sizeof(RegValue);
-        if (RegGetValueW(HKEY_CURRENT_USER,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency",
-                RRF_RT_REG_DWORD, nullptr, &RegValue, &Size) == ERROR_SUCCESS)
-        {
-            return RegValue != 0;
-        }
-        return true;
-    }
-
-    auto LocalSystemAccent()
-        -> std::int32_t
-    {
-        DWORD Abgr = 0;
-        DWORD Size = sizeof(Abgr);
-        std::int32_t Argb = static_cast<std::int32_t>(0xFF0078D4u);
-        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor",
-                RRF_RT_REG_DWORD, nullptr, &Abgr, &Size) == ERROR_SUCCESS)
-        {
-            const std::uint32_t Red = Abgr & 0xFFu;
-            const std::uint32_t Green = (Abgr >> 8) & 0xFFu;
-            const std::uint32_t Blue = (Abgr >> 16) & 0xFFu;
-            Argb = static_cast<std::int32_t>(0xFF000000u | (Red << 16) | (Green << 8) | Blue);
-        }
-        return Argb;
-    }
-
     auto AdapterGuid(unsigned Index)
         -> std::string
     {
@@ -594,7 +559,7 @@ namespace workspace
         PWSTR Known = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FolderId, 0, nullptr, &Known)) && Known)
         {
-            Base = std::filesystem::path(Known) / L"LanRemote";
+            Base = std::filesystem::path(Known) / L"PaperKite";
             CoTaskMemFree(Known);
         }
         else

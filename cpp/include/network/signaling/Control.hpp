@@ -99,6 +99,14 @@ namespace lr
         asio::awaitable<Kind> ReadInto(Bytes& Body, Duration Timeout);
         void Close();
 
+        /** @brief 仅会话 I/O 线程调用，取走上次采样以来已成功传输的双向应用帧字节。 */
+        [[nodiscard]] auto TakeTraffic() noexcept -> std::uint64_t
+        {
+            const auto Result = Traffic_;
+            Traffic_ = 0;
+            return Result;
+        }
+
         [[nodiscard]] bool Open()
         {
             return Socket().is_open();
@@ -135,6 +143,7 @@ namespace lr
         asio::ssl::stream<ControlTransport> Stream;
         asio::steady_timer Timer;
         std::uint64_t Operation = 0;
+        std::uint64_t Traffic_ = 0;
         bool Server;
         bool RejectedIdentity = false;
         bool CapabilitiesNegotiated = false, NativeNegotiated = false;

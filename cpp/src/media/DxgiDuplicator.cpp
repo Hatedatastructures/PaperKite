@@ -500,7 +500,7 @@ namespace lr::media
             }
             DXGI_OUTDUPL_FRAME_INFO FrameInfo{};
             ComPtr<IDXGIResource> Resource;
-            const bool ConstantActive = ConstantFps.load(std::memory_order_relaxed);
+            const bool ConstantActive = ConstantFps.load(std::memory_order_relaxed) && !DynamicSaver.load();
             const UINT WaitMs = CanvasInitialized ? (ConstantActive ? 1u : 2u) : 20u;
             const HRESULT AcquireHr = DxgiDupl->AcquireNextFrame(WaitMs, &FrameInfo,
                 Resource.GetAddressOf());

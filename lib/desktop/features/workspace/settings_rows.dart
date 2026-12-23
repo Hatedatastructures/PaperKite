@@ -2,12 +2,216 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
 import '../../widgets/winui3/winui3_controls.dart';
+import '../../core/workspace.dart';
 import '../../core/workspace_controller.dart';
 import '../../core/workspace_icons.dart';
 import '../../widgets/workspace/workspace_widgets.dart';
+import '../devices/connection_records.dart';
+import 'tailnet_settings.dart';
 import 'windows_settings_panel.dart';
 
 enum _Category { Network, Device, Account }
+
+/// 默认画质仅在设置中修改，不影响正在进行的会话。
+class DesktopQualityPreference extends StatelessWidget {
+  const DesktopQualityPreference(this.Model, {super.key});
+  final WorkspaceController Model;
+
+  @override
+  Widget build(BuildContext Context) {
+    final View = Model.View!;
+    final Mode = View.Quality.Mode;
+    if (Mode == null) return const SizedBox.shrink();
+    final Description = switch (Mode) {
+      'performance' => '自动选择编码器，跟随远端分辨率',
+      'compatibility' => '使用 H.264，优先保留原分辨率',
+      _ => '自定义 · ${View.Quality.Summary}',
+    };
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.Image,
+          Title: '默认画质',
+          Description: Description,
+          Trailing: WinUiSegmentedControl<String?>(
+            Selected: Mode,
+            OnChanged: Model.Busy('quality') || Model.Busy('saver')
+                ? null
+                : (Next) {
+                    if (Next != null && Next != Mode) {
+                      Model.Run('quality', 'quality', {'mode': Next});
+                    }
+                  },
+            Segments: const [
+              (Value: 'performance', Label: '高性能', Icon: null),
+              (Value: 'compatibility', Label: '兼容模式', Icon: null),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: CommandIssue(Model, 'quality'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 省流只调整重复画面和局部更新的发送方式。
+class _DataSaverRow extends StatelessWidget {
+  const _DataSaverRow(this.Model, this.Enabled);
+  final WorkspaceController Model;
+  final bool Enabled;
+
+  @override
+  Widget build(BuildContext Context) {
+    final View = Model.View!;
+    final Viewing = View.Active && !View.Hosting && !View.FilesOnly;
+    final Transferring = Viewing && !View.File.CanSend;
+    final Changing =
+        Viewing && (!View.Ready || View.VideoTransition.isNotEmpty);
+    final Pending =
+        Viewing && !Changing && View.SessionQuality.DataSaver != Enabled;
+    final Busy =
+        Model.Busy('quality') ||
+        Model.Busy('saver') ||
+        Changing ||
+        Transferring;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.Gauge,
+          Title: '省流模式',
+          Description: Transferring
+              ? '文件传输结束后可切换'
+              : Changing
+              ? '正在连接或切换画面，请稍候'
+              : Viewing && Enabled && View.DamageSupported == false
+              ? '已保存。请更新被控端以启用动态省流'
+              : Viewing && Enabled && View.Recording
+              ? '录屏期间暂停，录制结束后自动恢复'
+              : Pending
+              ? '已保存，当前会话尚未切换。重新连接后生效。'
+              : '静止时减少传输，优先局部刷新，保留所选画质和帧率',
+          Trailing: fluent.ToggleSwitch(
+            key: const ValueKey('desktop-data-saver'),
+            checked: Enabled,
+            semanticLabel: '省流模式',
+            onChanged: Busy
+                ? null
+                : (Value) =>
+                      Model.Run('saver', 'quality', {'dataSaver': Value}),
+          ),
+        ),
+        if (Model.Issue('saver') != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: CommandIssue(Model, 'saver'),
+          ),
+      ],
+    );
+  }
+}
+
+/// 外观偏好走独立通道，设备快照读取失败时也可切换。
+class AppearanceRow extends StatelessWidget {
+  const AppearanceRow({
+    super.key,
+    required this.Appearance,
+    this.ChangeAppearance,
+    this.AppearanceIssue,
+  });
+  final ThemeMode Appearance;
+  final ValueChanged<ThemeMode>? ChangeAppearance;
+  final String? AppearanceIssue;
+
+  @override
+  Widget build(BuildContext Context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      WinUiSettingsRow(
+        IconValue: WorkspaceSymbols.Palette,
+        Title: '界面主题',
+        Description: '应用于主窗口和远控会话',
+        Trailing: WinUiThemePicker(
+          Selected: Appearance,
+          OnChanged: ChangeAppearance,
+        ),
+      ),
+      if (AppearanceIssue case final Issue?)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          child: InlineNotice(Issue, Error: true),
+        ),
+    ],
+  );
+}
+
+/// 单台设备一步打开；多台时先在同一套磨砂菜单里选机，再打开有独立焦点的地址弹窗。
+class _ManualConnection extends StatelessWidget {
+  const _ManualConnection(this.Devices, this.Open, this.RelayOnly);
+
+  final List<RemoteDevice> Devices;
+  final ValueChanged<RemoteDevice>? Open;
+  final bool RelayOnly;
+
+  @override
+  Widget build(BuildContext Context) {
+    final Single = Devices.length == 1;
+    final RowValue = WinUiSettingsRow(
+      Title: '手动 IPv4',
+      Description: RelayOnly
+          ? '当前连接方式不允许直连'
+          : Single
+          ? '指定 ${Devices.single.Name} 的本次连接地址'
+          : '指定已配对电脑的本次连接地址',
+      IconValue: WorkspaceSymbols.Monitor,
+      Trailing: Open == null
+          ? null
+          : SettingsNavTrailing(Label: Single ? '输入地址' : '选择电脑'),
+      OnTap: Open != null && Single ? () => Open!(Devices.single) : null,
+    );
+    if (Single || Open == null) return RowValue;
+    return PopupMenuButton<RemoteDevice>(
+      key: const ValueKey('manual-device-picker'),
+      tooltip: '选择已配对电脑',
+      position: PopupMenuPosition.under,
+      constraints: const BoxConstraints(minWidth: 194, maxWidth: 300),
+      color: Colors.transparent,
+      menuPadding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(5),
+      onSelected: Open,
+      itemBuilder: (_) => [
+        WinUiMenuGroup<RemoteDevice>(
+          Items: [
+            for (final D in Devices)
+              PopupMenuItem<RemoteDevice>(
+                value: D,
+                height: 34,
+                child: Text(
+                  Devices.any(
+                        (Other) => Other.Id != D.Id && Other.Name == D.Name,
+                      )
+                      ? '${D.Name} · ${D.Id.substring(0, D.Id.length.clamp(0, 8))}'
+                      : D.Name,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: FluentTokens.FromContext(Context).Ink,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+        ),
+      ],
+      child: RowValue,
+    );
+  }
+}
 
 class SettingsRows extends StatelessWidget {
   const SettingsRows(
@@ -21,6 +225,11 @@ class SettingsRows extends StatelessWidget {
     this.ChangeAppearance,
     this.AppearanceIssue,
     this.NetworkPreferencesValue,
+    this.NetworkRequest = 0,
+    this.OpenManual,
+    this.OpenReceive,
+    this.OpenDevice,
+    this.OpenDirectory,
     this.Account,
   });
   final WorkspaceController Model;
@@ -30,6 +239,10 @@ class SettingsRows extends StatelessWidget {
   final ValueChanged<ThemeMode>? ChangeAppearance;
   final String? AppearanceIssue;
   final NetworkPreferences? NetworkPreferencesValue;
+  final int NetworkRequest;
+  final ValueChanged<RemoteDevice>? OpenManual;
+  final VoidCallback? OpenReceive, OpenDirectory;
+  final ValueChanged<RemoteDevice>? OpenDevice;
   final Widget? Account;
 
   Widget _Row(
@@ -69,7 +282,10 @@ class SettingsRows extends StatelessWidget {
         NetworkPreferencesValue ??
         (Network != null && Network.HasOptions
             ? NetworkPreferences(
+                key: ValueKey((View.NetworkUnavailable, View.NetworkReadOnly)),
                 Value: Network,
+                HubEnabled: View.Hub['enabled'] == true,
+                NeedsConfirmation: View.NetworkUnavailable,
                 OnSave: (Changes) => Model.Submit('network', Changes),
               )
             : null);
@@ -82,76 +298,54 @@ class SettingsRows extends StatelessWidget {
           : View.Hub['enabled'] == true
           ? (View.Accepting ? '等待服务注册' : '可发起中转连接')
           : '尚未启用';
-      final QualityMode = View.Quality.Mode;
-      final QualityDesc = switch (QualityMode) {
-        'performance' => '自动选择编码器，跟随远端分辨率',
-        'compatibility' => '使用 H.264，优先保留原分辨率',
-        _ => '当前使用自定义画质 · ${View.Quality.Summary}',
-      };
-
       final GeneralRows = <Widget>[
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            WinUiSettingsRow(
-              IconValue: WorkspaceSymbols.Palette,
-              Title: '界面主题',
-              Description: '应用于主窗口和远控会话',
-              Trailing: WinUiThemePicker(
-                Selected: Appearance,
-                OnChanged: ChangeAppearance,
-              ),
-            ),
-            if (AppearanceIssue case final Issue?)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-                child: InlineNotice(Issue, Error: true),
-              ),
-          ],
+        AppearanceRow(
+          Appearance: Appearance,
+          ChangeAppearance: ChangeAppearance,
+          AppearanceIssue: AppearanceIssue,
         ),
-        if (QualityMode != null)
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              WinUiSettingsRow(
-                IconValue: WorkspaceSymbols.Image,
-                Title: '默认画质',
-                Description: QualityDesc,
-                Trailing: WinUiSegmentedControl<String?>(
-                  Selected:
-                      QualityMode == 'performance' ||
-                          QualityMode == 'compatibility'
-                      ? QualityMode
-                      : null,
-                  OnChanged: Model.Busy('quality')
-                      ? null
-                      : (Next) {
-                          if (Next != null && Next != QualityMode) {
-                            Model.Run('quality', 'quality', {'mode': Next});
-                          }
-                        },
-                  Segments: const [
-                    (Value: 'performance', Label: '高性能', Icon: null),
-                    (Value: 'compatibility', Label: '兼容模式', Icon: null),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                child: CommandIssue(Model, 'quality'),
-              ),
-            ],
+        if (View.Quality.Mode != null) DesktopQualityPreference(Model),
+        if (View.Quality.DataSaver case final bool Enabled)
+          _DataSaverRow(Model, Enabled),
+        if (View.FileReceiving case final bool Enabled) ...[
+          WinUiSettingsRow(
+            IconValue: WorkspaceSymbols.FileDown,
+            Title: '接收文件',
+            Description: Enabled ? '收到文件时询问保存位置，每次都需要本机确认' : '拒绝新文件，不影响从本机发送',
+            Trailing: fluent.ToggleSwitch(
+              key: const ValueKey('desktop-file-receiving'),
+              semanticLabel: '接收文件',
+              checked: Enabled,
+              onChanged: Model.Busy('fileReceiving')
+                  ? null
+                  : (Next) => Model.Run('fileReceiving', 'setFileReceiving', {
+                      'enabled': Next,
+                    }),
+            ),
           ),
+          if (Model.Issue('fileReceiving') != null)
+            CommandIssue(Model, 'fileReceiving'),
+        ],
       ];
 
-      final NetworkRows = <Widget>[
+      final Retry = Model.Busy('reloadPreferences')
+          ? null
+          : () => Model.Run('reloadPreferences', 'reloadPreferences');
+      final ManualDevices = View.DesktopDevices.where(
+        (D) => D.Trusted && !D.Hub && !D.PhoneHost,
+      ).toList(growable: false);
+      final CanSpecify =
+          !View.RelayOnly && View.CanConnect && !View.NetworkUnavailable;
+      final Advanced = <Widget>[
         if (View.SupportsHosting && View.Interfaces.isNotEmpty)
           WinUiSettingsRow(
             IconValue: WorkspaceSymbols.Network,
             Title: '局域网接口',
-            Description: View.Accepting ? '关闭本机接收后可更换接口' : '选择本机接收与发现使用的网卡',
+            Description: View.Accepting
+                ? '关闭本机接收后可更换接口'
+                : View.Tailnet != null
+                ? '选择局域网接收接口，Tailscale 由纸鸢自动识别'
+                : '选择接收网卡。使用 Tailscale 时请选择组网地址',
             Trailing: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 224),
               child: fluent.ComboBox<String>(
@@ -178,18 +372,30 @@ class SettingsRows extends StatelessWidget {
                     fluent.ComboBoxItem<String>(
                       value: Address,
                       child: Text(
-                        Address,
+                        View.MeshInterfaces.contains(Address)
+                            ? '$Address · 组网'
+                            : Address,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: T.Ink),
                       ),
                     ),
                 ],
-                onChanged: View.Accepting ? null : Model.ChooseInterface,
+                onChanged: View.Accepting || View.InterfaceReadOnly
+                    ? null
+                    : Model.ChooseInterface,
               ),
             ),
           ),
-        if (View.SupportsHub)
+        if (View.Tailnet != null &&
+            OpenManual != null &&
+            ManualDevices.isNotEmpty)
+          _ManualConnection(
+            ManualDevices,
+            CanSpecify ? OpenManual : null,
+            View.RelayOnly,
+          ),
+        if (View.SupportsHub && !View.NetworkReadOnly)
           WinUiSettingsRow(
             IconValue: WorkspaceSymbols.Globe,
             Title: '自建服务',
@@ -200,10 +406,43 @@ class SettingsRows extends StatelessWidget {
             ),
             OnTap: Hub,
           ),
-        if (NetworkEditor != null) NetworkEditor,
+        if (NetworkEditor != null && !View.NetworkReadOnly) NetworkEditor,
+      ];
+      final NetworkRows = <Widget>[
+        if (View.NetworkReadOnly || View.InterfaceReadOnly)
+          InlineNotice(
+            '网络或网卡设置暂时只读，原文件已保留。关闭占用文件的程序后可重试。',
+            ActionLabel: '重新读取',
+            Action: Retry,
+          )
+        else if (View.NetworkUnavailable)
+          const InlineNotice('原网络设置无法读取，自动接收已暂停。请打开下方「网络偏好」，确认连接方式并保存。'),
+        if (View.InterfaceNeedsSetup && !View.InterfaceReadOnly)
+          const InlineNotice('原网卡设置不可用。请选择网卡，再到「本机接收」开启远控。'),
+        if (Model.Issue('reloadPreferences') != null)
+          CommandIssue(Model, 'reloadPreferences'),
+        if (View.Tailnet != null) ...[
+          TailnetSettings(
+            Model,
+            OpenReceive: OpenReceive,
+            OpenDevice: OpenDevice,
+            OpenDirectory: OpenDirectory,
+          ),
+          if (Advanced.isNotEmpty)
+            AdvancedNetworkSettings(
+              key: const ValueKey('advanced-network'),
+              Rows: Advanced,
+              Recovering: View.NetworkUnavailable || View.InterfaceNeedsSetup,
+            ),
+        ] else
+          ...Advanced,
       ];
 
       final DeviceRows = <Widget>[
+        if (View.PreferencesLocked) ...[
+          InlineNotice('部分设置暂时只读，已保留原件。', ActionLabel: '重新读取', Action: Retry),
+          CommandIssue(Model, 'reloadPreferences'),
+        ],
         WinUiSettingsRow(
           IconValue: WorkspaceSymbols.Monitor,
           Title: '设备名称',
@@ -230,13 +469,56 @@ class SettingsRows extends StatelessWidget {
         WinUiSettingsRow(
           IconValue: WorkspaceSymbols.Activity,
           Title: '连接诊断',
-          Description: '查看会话阶段和服务消息',
+          Description: View.RecoveredPreferences.isEmpty
+              ? '查看会话阶段和服务消息'
+              : '部分本地偏好使用了恢复设置，查看详情',
           Trailing: const SettingsNavTrailing(Label: '查看状态'),
           OnTap: Technical,
         ),
+        if (View.SupportsConnectionHistory) ...[
+          WinUiSettingsRow(
+            IconValue: WorkspaceSymbols.CircleAlert,
+            Title: '本地与卡顿日志',
+            Description: '查看异常连接与卡顿时间，日志轮换保存，不超过 10 MB',
+            Trailing: const SettingsNavTrailing(Label: '查看记录'),
+            OnTap: () => showDialog<void>(
+              context: Context,
+              builder: (Panel) => AlertDialog(
+                title: const Text('本地与卡顿日志'),
+                content: SizedBox(
+                  width: 560,
+                  child: SingleChildScrollView(child: ConnectionRecords(Model)),
+                ),
+                actions: [
+                  WinUiButton(
+                    Label: '关闭',
+                    OnPressed: () => Navigator.pop(Panel),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          WinUiSettingsRow(
+            IconValue: WorkspaceSymbols.ShieldCheck,
+            Title: '允许上传错误摘要',
+            Description: '在日志中预览并手动提交到自建服务，不上传设备名、文件、屏幕或原始日志',
+            Trailing: fluent.ToggleSwitch(
+              key: const ValueKey('desktop-allow-report'),
+              semanticLabel: '允许上传错误摘要',
+              checked: View.ReportAllowed,
+              onChanged: Model.Busy('report') || View.Hosting
+                  ? null
+                  : (Next) => Model.Run('report', 'setReportAllowed', {
+                      'enabled': Next,
+                    }),
+            ),
+          ),
+          if (Model.Issue('report') != null) CommandIssue(Model, 'report'),
+        ],
       ];
 
       return WindowsSettingsPanel(
+        NetworkRequest: NetworkRequest,
         General: GeneralRows,
         Network: NetworkRows,
         Device: DeviceRows,

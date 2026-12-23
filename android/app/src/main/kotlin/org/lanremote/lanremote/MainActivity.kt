@@ -183,11 +183,12 @@ class MainActivity : FlutterFragmentActivity() {
                     var SavedName: String? = null
                     try {
                         val Stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                        val FileName = "LanRemote_$Stamp.png"
+                        val FileName = "PaperKite_$Stamp.png"
                         val Values = ContentValues().apply {
                             put(MediaStore.Images.Media.DISPLAY_NAME, FileName)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                             if (Build.VERSION.SDK_INT >= 29) {
+                                // 沿用已有相册，升级后新旧截屏仍在同一目录。
                                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LanRemote")
                                 put(MediaStore.Images.Media.IS_PENDING, 1)
                             }

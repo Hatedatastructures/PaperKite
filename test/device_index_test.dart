@@ -1,10 +1,10 @@
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/device_directory.dart';
-import 'package:lanremote_workspace/mobile/core/device_index.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/desktop/core/workspace.dart';
+import 'package:paperkite_workspace/mobile/core/device_directory.dart';
+import 'package:paperkite_workspace/mobile/core/device_index.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/desktop/core/workspace.dart';
 
 void main() {
   test('设备按状态分组与逐项搜索相同，查询后更新状态和备注仍保序', () {

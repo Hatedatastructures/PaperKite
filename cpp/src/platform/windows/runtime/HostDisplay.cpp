@@ -63,7 +63,8 @@ namespace lr::windows
         std::string Offer;
         std::optional<Rejection> Failure;
         std::optional<Digest> DirectKey;
-        if (Request.Route == MediaRoute::Lan && !Options.TestPattern && Wire->NativeSession())
+        if (Main->DirectVideo && Request.Route == MediaRoute::Lan && !Options.TestPattern &&
+            !Wire->ViaHub() && Wire->NativeSession())
         {
             DirectKey = runtime::RandomDigest();
         }
@@ -124,11 +125,17 @@ namespace lr::windows
             throw ProtocolError("expected additional display answer");
         }
         auto AnswerSdp = String(Answer.Body);
-        if (const auto PeerDirectPort = runtime::StripDirectVideoAnswer(AnswerSdp))
+        const auto PeerDirectPort = runtime::StripDirectVideoAnswer(AnswerSdp);
+        if (PeerDirectPort.has_value() != DirectKey.has_value())
+        {
+            throw ProtocolError("unexpected additional display video answer");
+        }
+        if (PeerDirectPort)
         {
             Stream.Endpoint->SetDirectLanPeer(Address{Remote, *PeerDirectPort});
         }
         Stream.Endpoint->SetRemote(AnswerSdp);
+        if (Main->Info.ConfiguredPolicy.DataSaver) Stream.Endpoint->SetDamageMode(true, false);
         if (Main->Stopped)
         {
             co_await runtime::CloseEndpoint(Stream.Endpoint, Ice.Route == MediaRoute::TurnTls);

@@ -37,8 +37,9 @@ namespace lr::media
             return false;
         }
         const auto PlainBytes = static_cast<std::size_t>(OutLen + FinalLen);
-        CipherAndTag.resize(PlainBytes);
-        std::memcpy(CipherAndTag.data(), FramePlainSlab_.data(), PlainBytes);
+        // 仅在完整校验成功后交付载荷。原接收缓冲区留作下次复用。
+        FramePlainSlab_.resize(PlainBytes);
+        CipherAndTag.swap(FramePlainSlab_);
         return true;
     }
 

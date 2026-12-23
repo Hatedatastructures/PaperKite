@@ -374,7 +374,7 @@ auto main(int Argc, char** Argv)
     lr::phone::PhoneConnectOptions Options;
     Options.Address = *Target;
     Options.PhoneName = "FrameCheck";
-    Options.ClientName = "LanRemote FrameCheck";
+    Options.ClientName = "PaperKite FrameCheck";
     Options.StartScreenOff = GetEnvironmentVariableW(L"LR_TEST_SCREEN_OFF", nullptr, 0) > 0;
     Options.OnStatus = [](std::string Status) { std::printf("status %s\n", Status.c_str()); };
     Controller.Connect(std::move(Options));

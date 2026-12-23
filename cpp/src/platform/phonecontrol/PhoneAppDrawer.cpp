@@ -16,11 +16,10 @@ namespace lr::phone::detail
 {
     namespace
     {
+        namespace Style = lr::windows::detail;
         constexpr wchar_t DrawerClassName[] = L"LanRemote.PhoneAppDrawer";
         constexpr UINT IdSearchEdit = 2001;
         constexpr UINT IdAppList = 2002;
-        constexpr DWORD DwmAttrDarkMode = 20;
-        constexpr DWORD DwmAttrCornerPref = 33;
 
         auto Utf8ToWide(std::string_view Text)
             -> std::wstring
@@ -62,17 +61,7 @@ namespace lr::phone::detail
             , OnSelect_(std::move(OnSelect))
         {
             RegisterClassOnce();
-            const auto Colors = lr::windows::detail::SelectSessionPalette(DarkTheme_, lr::windows::detail::HighContrast());
-            BgColor_ = Colors.Canvas;
-            SurfaceColor_ = Colors.Field;
-            BorderColor_ = Colors.Edge;
-            TextPrimary_ = Colors.Text;
-            TextSub_ = Colors.Muted;
-            HoverColor_ = Colors.Hover;
-            AccentColor_ = Colors.Accent;
-
-            BgBrush_ = CreateSolidBrush(BgColor_);
-            SurfaceBrush_ = CreateSolidBrush(SurfaceColor_);
+            Colors_ = Style::SelectSessionPalette(DarkTheme_, Style::HighContrast());
 
             Hwnd_ = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -81,11 +70,6 @@ namespace lr::phone::detail
                 0, 0, 320, 420,
                 Owner_, nullptr, GetModuleHandleW(nullptr), this);
             if (!Hwnd_) return;
-
-            const BOOL Dark = DarkTheme_ ? TRUE : FALSE;
-            (void)DwmSetWindowAttribute(Hwnd_, DwmAttrDarkMode, &Dark, sizeof(Dark));
-            const DWORD CornerRound = 2; // DWMWCP_ROUND
-            (void)DwmSetWindowAttribute(Hwnd_, DwmAttrCornerPref, &CornerRound, sizeof(CornerRound));
 
             SearchEdit_ = CreateWindowExW(
                 0, L"EDIT", L"",
@@ -105,11 +89,7 @@ namespace lr::phone::detail
                 10, 50, 300, 360,
                 Hwnd_, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(IdAppList)),
                 GetModuleHandleW(nullptr), nullptr);
-            if (DarkTheme_)
-            {
-                (void)SetWindowTheme(ListBox_, L"DarkMode_Explorer", nullptr);
-                (void)SetWindowTheme(SearchEdit_, L"DarkMode_CFD", nullptr);
-            }
+            ApplyDrawerTheme();
             OldListProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
                 ListBox_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&PhoneAppDrawer::ListSubProc)));
             SetPropW(ListBox_, L"LRDrawer", this);
@@ -128,8 +108,6 @@ namespace lr::phone::detail
             if (FontTitle_) DeleteObject(FontTitle_);
             if (FontSub_) DeleteObject(FontSub_);
             if (FontEdit_) DeleteObject(FontEdit_);
-            if (BgBrush_) DeleteObject(BgBrush_);
-            if (SurfaceBrush_) DeleteObject(SurfaceBrush_);
         }
 
         auto ShowAt(int ScreenX, int ScreenY, unsigned Dpi)
@@ -181,6 +159,16 @@ namespace lr::phone::detail
             return Hwnd_ != nullptr && IsWindowVisible(Hwnd_) != FALSE;
         }
 
+        auto SetDarkTheme(bool Dark)
+            -> void
+        {
+            DarkTheme_ = Dark;
+            if (Hwnd_)
+            {
+                ApplyDrawerTheme();
+            }
+        }
+
         auto SetApps(const std::vector<PhoneAppEntry>& Apps)
             -> void
         {
@@ -192,6 +180,17 @@ namespace lr::phone::detail
         }
 
     private:
+        // EDIT 和 LISTBOX 自己擦除背景，统一保持不透明，避免像素值为零的系统文字透底。
+        auto ApplyDrawerTheme() -> void
+        {
+            Colors_ = Style::SelectSessionPalette(DarkTheme_, Style::HighContrast());
+            const bool Dark = DarkTheme_ && !Colors_.Contrast;
+            Style::ApplyWin11PopupMaterial(Hwnd_, Dark, false, Colors_.Contrast ? DWMWA_COLOR_DEFAULT : Colors_.Edge);
+            SetWindowTheme(ListBox_, Dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+            SetWindowTheme(SearchEdit_, Dark ? L"DarkMode_CFD" : nullptr, nullptr);
+            RedrawWindow(Hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        }
+
         auto Scale(int Dip) const
             -> int
         {
@@ -394,6 +393,19 @@ namespace lr::phone::detail
 
             switch (Msg)
             {
+            case WM_NCDESTROY:
+                Self->Hwnd_ = nullptr;
+                break;
+            case WM_SETTINGCHANGE:
+            case WM_SYSCOLORCHANGE:
+            case WM_DWMCOMPOSITIONCHANGED:
+            case WM_DWMCOLORIZATIONCOLORCHANGED:
+            case WM_THEMECHANGED:
+                if (Self->ListBox_ && Self->SearchEdit_)
+                {
+                    Self->ApplyDrawerTheme();
+                }
+                break;
             case WM_ACTIVATE:
                 if (LOWORD(WParam) == WA_INACTIVE)
                 {
@@ -405,32 +417,23 @@ namespace lr::phone::detail
                 HDC Dc = reinterpret_cast<HDC>(WParam);
                 RECT Rc{};
                 GetClientRect(Hwnd, &Rc);
-                FillRect(Dc, &Rc, Self->BgBrush_);
-                // Draw clean rounded search input frame
+                const auto& Colors = Self->Colors_;
+                Style::Fill(Dc, Rc, Colors.Canvas);
                 const int Pad = Self->Scale(12);
                 const int EditH = Self->Scale(28);
-                HPEN Pen = CreatePen(PS_SOLID, 1, Self->BorderColor_);
-                HGDIOBJ OldPen = SelectObject(Dc, Pen);
-                HGDIOBJ OldBrush = SelectObject(Dc, Self->SurfaceBrush_);
-                RoundRect(Dc, Pad, Pad, Rc.right - Pad, Pad + EditH, Self->Scale(7), Self->Scale(7));
-                SelectObject(Dc, OldBrush);
-                SelectObject(Dc, OldPen);
-                DeleteObject(Pen);
+                Style::RoundedBox(Dc, {Pad, Pad, Rc.right - Pad, Pad + EditH}, Self->Scale(4),
+                    Colors.Field, Colors.Edge);
                 return 1;
             }
             case WM_CTLCOLOREDIT:
-            {
-                HDC Dc = reinterpret_cast<HDC>(WParam);
-                SetTextColor(Dc, Self->TextPrimary_);
-                SetBkColor(Dc, Self->SurfaceColor_);
-                return reinterpret_cast<LRESULT>(Self->SurfaceBrush_);
-            }
             case WM_CTLCOLORLISTBOX:
             {
                 HDC Dc = reinterpret_cast<HDC>(WParam);
-                SetTextColor(Dc, Self->TextPrimary_);
-                SetBkColor(Dc, Self->BgColor_);
-                return reinterpret_cast<LRESULT>(Self->BgBrush_);
+                const auto Fill = Msg == WM_CTLCOLOREDIT ? Self->Colors_.Field : Self->Colors_.Canvas;
+                SetTextColor(Dc, Self->Colors_.Text);
+                SetBkColor(Dc, Fill);
+                SetDCBrushColor(Dc, Fill);
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
             case WM_COMMAND:
                 if (LOWORD(WParam) == IdSearchEdit && HIWORD(WParam) == EN_CHANGE)
@@ -449,10 +452,16 @@ namespace lr::phone::detail
                 const bool Selected = (Dis->itemState & ODS_SELECTED) != 0;
                 const bool Hovered = static_cast<int>(Dis->itemID) == Self->HoverIdx_;
 
-                HBRUSH Fill = CreateSolidBrush((Selected || Hovered) ? Self->HoverColor_ : Self->BgColor_);
-                FillRect(Dis->hDC, &Dis->rcItem, Fill);
-                DeleteObject(Fill);
-
+                const auto& Colors = Self->Colors_;
+                const bool Hot = Selected || Hovered;
+                Style::Fill(Dis->hDC, Dis->rcItem, Colors.Canvas);
+                if (Hot)
+                {
+                    auto Card = Dis->rcItem;
+                    InflateRect(&Card, -Self->Scale(1), -Self->Scale(1));
+                    Style::RoundedBox(Dis->hDC, Card, Self->Scale(4), Colors.Hover, Colors.Hover);
+                }
+                const auto Saved = SaveDC(Dis->hDC);
                 SetBkMode(Dis->hDC, TRANSPARENT);
                 RECT TitleRc = Dis->rcItem;
                 TitleRc.left += Self->Scale(10);
@@ -460,7 +469,7 @@ namespace lr::phone::detail
                 TitleRc.top += Self->Scale(4);
                 TitleRc.bottom = TitleRc.top + Self->Scale(20);
                 SelectObject(Dis->hDC, Self->FontTitle_);
-                SetTextColor(Dis->hDC, Row.Pinned ? Self->AccentColor_ : Self->TextPrimary_);
+                SetTextColor(Dis->hDC, Colors.RowInk(Hot, Row.Pinned && !Colors.Contrast ? Colors.Accent : Colors.Text));
                 DrawTextW(Dis->hDC, Row.Label.c_str(), static_cast<int>(Row.Label.size()), &TitleRc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -470,9 +479,10 @@ namespace lr::phone::detail
                 SubRc.top = TitleRc.bottom;
                 SubRc.bottom -= Self->Scale(3);
                 SelectObject(Dis->hDC, Self->FontSub_);
-                SetTextColor(Dis->hDC, Self->TextSub_);
+                SetTextColor(Dis->hDC, Colors.RowInk(Hot, Colors.Muted));
                 DrawTextW(Dis->hDC, Row.Sub.c_str(), static_cast<int>(Row.Sub.size()), &SubRc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                RestoreDC(Dis->hDC, Saved);
                 return TRUE;
             }
             default:
@@ -490,15 +500,7 @@ namespace lr::phone::detail
         bool DarkTheme_ = true;
         unsigned Dpi_ = 96;
         int HoverIdx_ = -1;
-        COLORREF BgColor_ = 0;
-        COLORREF SurfaceColor_ = 0;
-        COLORREF BorderColor_ = 0;
-        COLORREF TextPrimary_ = 0;
-        COLORREF TextSub_ = 0;
-        COLORREF HoverColor_ = 0;
-        COLORREF AccentColor_ = 0;
-        HBRUSH BgBrush_ = nullptr;
-        HBRUSH SurfaceBrush_ = nullptr;
+        Style::SessionPalette Colors_{};
         HFONT FontTitle_ = nullptr;
         HFONT FontSub_ = nullptr;
         HFONT FontEdit_ = nullptr;
@@ -519,6 +521,15 @@ namespace lr::phone::detail
         -> void
     {
         if (Drawer) Drawer->ShowAt(ScreenX, ScreenY, Dpi);
+    }
+
+    auto SetPhoneAppDrawerDarkTheme(PhoneAppDrawer* Drawer, bool Dark)
+        -> void
+    {
+        if (Drawer)
+        {
+            Drawer->SetDarkTheme(Dark);
+        }
     }
 
     auto SetPhoneAppDrawerItems(PhoneAppDrawer* Drawer, const std::vector<PhoneAppEntry>& Apps)

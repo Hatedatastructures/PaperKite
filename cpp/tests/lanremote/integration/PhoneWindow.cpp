@@ -4,6 +4,8 @@
 #include <platform/phonecontrol/detail/PhoneWire.hpp>
 
 #include <windows.h>
+#include <dwmapi.h>
+#include <platform/windows/detail/WindowMaterial.hpp>
 
 #include <atomic>
 #include <iostream>
@@ -56,8 +58,29 @@ int main()
         const auto Parent = Stage ? GetParent(Stage) : nullptr;
         wchar_t Text[512]{};
         const bool Correct = Parent && !IsWindowVisible(Parent) && IsWindowEnabled(Stage) &&
-            GetWindowTextW(Parent, Text, 512) > 0 && Text == L"LanRemote 手机远控 · " + Name;
+            GetWindowTextW(Parent, Text, 512) > 0 && Text == L"PaperKite 手机远控 · " + Name;
+        for (const bool Night : {false, true, false})
+        {
+            SetPhoneWindowDarkTheme(Window, Night);
+            BOOL Dark = !Night;
+            const BOOL Expected = Night && !lr::windows::detail::HighContrast();
+            const auto Until = GetTickCount64() + 1500;
+            while (Parent && GetTickCount64() < Until)
+            {
+                if (FAILED(DwmGetWindowAttribute(Parent, DWMWA_USE_IMMERSIVE_DARK_MODE, &Dark, sizeof(Dark))) ||
+                    Dark == Expected)
+                    break;
+                Sleep(5);
+            }
+            if (Dark != Expected || IsWindowVisible(Parent))
+            {
+                std::cerr << "phone window did not switch theme while hidden\n";
+                ClosePhoneWindow(Window);
+                return 1;
+            }
+        }
         ClosePhoneWindow(Window);
+        SetPhoneWindowDarkTheme(Window, true);
         ClosePhoneWindow(Window);
         if (!Correct || Closed != 1 || PhoneWindowRenderHwnd(Window) || Disabled != (I + 1) * 4)
         {
@@ -66,5 +89,5 @@ int main()
             return 1;
         }
     }
-    std::cout << "32 hidden phone titles, 128 child controls, single close notification passed\n";
+    std::cout << "32 hidden phone titles, 96 theme updates, 128 child controls, single close notification passed\n";
 }

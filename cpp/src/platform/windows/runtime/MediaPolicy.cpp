@@ -214,7 +214,7 @@ namespace lr::windows::runtime
             {
                 // 自动码率感知本机物理网卡协商速率：保留 20% 头部余量（百兆网口自动封顶 80 Mbps 防路由器排队膨胀，
                 // 千兆/2.5G/Wi-Fi 6 则继续畅享 200~500 Mbps）。
-                const unsigned SafeAutoCap = std::max(15000u, (LocalLinkKbps * 80u) / 100u);
+                const auto SafeAutoCap = static_cast<unsigned>(std::uint64_t{LocalLinkKbps} * 4 / 5);
                 Result.Kbps = std::min(Result.Kbps, SafeAutoCap);
             }
             return Result;
@@ -304,7 +304,7 @@ namespace lr::windows::runtime
         unsigned ParsedPort = 0;
         const auto PortStr = Value.substr(0, Colon);
         const auto KeyStr = Value.substr(Colon + 1);
-        if (PortStr.empty() || KeyStr.size() != 64)
+        if (PortStr.empty() || PortStr.size() > 5 || KeyStr.size() != 64)
         {
             return false;
         }
@@ -366,7 +366,7 @@ namespace lr::windows::runtime
         }
         const auto PortStr = std::string_view(Sdp).substr(
             Pos + DirectVideoAnswerPrefix.size(), End - (Pos + DirectVideoAnswerPrefix.size()));
-        if (PortStr.empty())
+        if (PortStr.empty() || PortStr.size() > 5)
         {
             return {};
         }

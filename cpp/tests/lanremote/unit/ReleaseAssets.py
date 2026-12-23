@@ -28,7 +28,7 @@ def link_order(repo):
 
 
 def main():
-    repo = Path(__file__).resolve().parents[3]
+    repo = Path(__file__).resolve().parents[4]
     link_order(repo)
     workflow = repo / ".github/workflows/release.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["publish"]["steps"]
@@ -42,16 +42,20 @@ def main():
                 for i in range(1 + rng.randrange(3)):
                     folder = root / "release-assets" / ("nested/" * rng.randrange(6)) / "test files"
                     folder.mkdir(parents=True, exist_ok=True)
-                    name = f"fixture {trial}-{i}.{extension}"
+                    name = f"PaperKite-fixture {trial}-{i}.{extension}"
                     data = rng.randbytes(rng.randrange(1024))
                     (folder / name).write_bytes(data)
                     expected[name] = sha256(data).hexdigest()
                     (folder / (name + ".sha256")).write_text(expected[name])
             (root / "release-assets/ignore.log").write_text("not an asset")
+            (root / "release-assets/LanRemote-stale.zip").write_bytes(b"stale")
+            (root / "release-assets/LanRemote-stale.zip.sha256").write_text("stale")
             run(["bash", "-eo", "pipefail", "-c", script], cwd=root, check=True, capture_output=True)
             output = root / "publish-files"
             manifest = (output / "SHA256SUMS.txt").read_text().splitlines()
-            assert sorted(manifest) == sorted(f"{digest}  {name}" for name, digest in expected.items())
+            # GNU sha256sum defaults to binary mode (*) on Git Bash and text mode (space) on Linux.
+            assert all(line[64:66] in ("  ", " *") for line in manifest)
+            assert sorted((line[66:], line[:64]) for line in manifest) == sorted(expected.items())
             assert set(p.name for p in output.iterdir()) == (
                 set(expected) | {n + ".sha256" for n in expected} | {"SHA256SUMS.txt"})
             for name, digest in expected.items():

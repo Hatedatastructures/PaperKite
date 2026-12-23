@@ -7,6 +7,7 @@
 #include <base/AsyncRuntime.hpp>
 #include <gst/d3d11/gstd3d11.h>
 #include <gst/video/videooverlay.h>
+#include <gst/video/video-event.h>
 #endif
 
 #include <algorithm>
@@ -149,11 +150,15 @@ namespace lr::media
         const auto Pad = detail::StaticPad(Target, PadName);
         gst_pad_add_probe(
             Pad.get(), GST_PAD_PROBE_TYPE_BUFFER,
-            +[](GstPad*, GstPadProbeInfo*, gpointer Data) -> GstPadProbeReturn
+            +[](GstPad*, GstPadProbeInfo* Probe, gpointer Data) -> GstPadProbeReturn
             {
                 auto& Self = *static_cast<EndpointState*>(Data);
 #ifdef _WIN32
                 detail::ElevateMediaThreadPriority();
+                if (Self.Options.Sending && !GST_CLOCK_TIME_IS_VALID(Self.Damage.FirstInput.load()))
+                    Self.Damage.FirstInput = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(Probe));
+#else
+                (void)Probe;
 #endif
                 if (Self.CodecFrames.fetch_add(1, std::memory_order_relaxed) == 0 && !Self.Options.Sending)
                 {
@@ -181,6 +186,9 @@ namespace lr::media
                     if (GST_EVENT_TYPE(Event) == GST_EVENT_CAPS)
                     {
                         Self.PendingCaptureSize = detail::FrameSizeFromCaps(Event);
+#ifdef _WIN32
+                        Self.Damage.Reset = true;
+#endif
                     }
                     return GST_PAD_PROBE_OK;
                 }
@@ -193,6 +201,12 @@ namespace lr::media
 #endif
                 MarkFirst(Self.CaptureTick);
                 Self.CaptureFrames.Publish(Self.PendingCaptureSize);
+#ifdef _WIN32
+                if (Self.Options.TestPattern && Self.Options.TestPixels &&
+                    !Self.PaintTestFrame(GST_PAD_PROBE_INFO_BUFFER(Info))) return GST_PAD_PROBE_DROP;
+                if (Self.Damage.Enabled && Self.FilterCapture(GST_PAD_PROBE_INFO_BUFFER(Info)))
+                    return GST_PAD_PROBE_DROP;
+#endif
                 return GST_PAD_PROBE_OK;
             },
             this, nullptr);
@@ -250,9 +264,11 @@ namespace lr::media
                 {
                     MarkFirst(Self.FirstFrameTick);
                     Self.Frames.Publish(Self.PendingFrameSize);
+                    Self.PresentPicture(GST_PAD_PROBE_INFO_BUFFER(Info));
                     Self.RecordActiveFrameTime(true);
                     return GST_PAD_PROBE_OK;
                 }
+                Self.ObservePicture(GST_PAD_PROBE_INFO_BUFFER(Info));
 #endif
                 Self.RecordActiveFrameTime(false);
                 MarkFirst(Self.FirstFrameTick);
@@ -308,6 +324,15 @@ namespace lr::media
         detail::ConfigureLowLatencyEncoderProperties(Encoder.get(), Options, Plan);
         const auto Capture = detail::BinElement(Video, "capture");
 #ifdef _WIN32
+        Damage.EncodedSize = (Options.Video.MaxWidth << 16) | Options.Video.MaxHeight;
+        const auto EncoderPad = detail::StaticPad(Encoder.get(), "src");
+        gst_pad_add_probe(EncoderPad.get(), GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
+            +[](GstPad*, GstPadProbeInfo* Info, gpointer Data) -> GstPadProbeReturn
+            {
+                if (gst_video_event_is_force_key_unit(GST_PAD_PROBE_INFO_EVENT(Info)))
+                    static_cast<EndpointState*>(Data)->Damage.Reset = true;
+                return GST_PAD_PROBE_OK;
+            }, this, nullptr);
         const bool ShowInitialCursor = Options.PeerPorts == LanPorts::SystemAssigned;
         DesiredCursorCapture.store(ShowInitialCursor, std::memory_order_relaxed);
         CursorCaptured = ShowInitialCursor;
@@ -354,7 +379,7 @@ namespace lr::media
 #ifdef _WIN32
         if (Options.DirectLanKey.has_value())
         {
-            AttachDirectSender(Options.Video.Codec, Plan.Nvenc);
+            AttachDirectSender();
         }
 #endif
         MediaElement = Encoder.release();
@@ -402,14 +427,14 @@ namespace lr::media
                 gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(Sink), FALSE);
             }
         }
+        Backend = detail::LongName(Plan.Factory);
         if (!Plan.DirectVideo)
         {
             Watch(Video, "sink", true);
-            Backend = detail::LongName(Plan.Factory);
         }
         else
         {
-            AttachDirectReceiver(Options.Video.Codec);
+            AttachDirectReceiver();
         }
         WatchCodec(MediaElement, "src");
         Watch(Sink, "sink", false);
@@ -424,10 +449,22 @@ namespace lr::media
     auto Endpoint::EndpointState::ConfigureAudio()
         -> void
     {
+        const auto CountOpus = [this](GstElement* Codec, const char* Name)
+        {
+            const auto Pad = detail::StaticPad(Codec, Name);
+            gst_pad_add_probe(Pad.get(), GST_PAD_PROBE_TYPE_BUFFER,
+                +[](GstPad*, GstPadProbeInfo* Info, gpointer Data) -> GstPadProbeReturn
+                {
+                    static_cast<EndpointState*>(Data)->AudioBytes.fetch_add(
+                        gst_buffer_get_size(GST_PAD_PROBE_INFO_BUFFER(Info)), std::memory_order_relaxed);
+                    return GST_PAD_PROBE_OK;
+                }, this, nullptr);
+        };
         if (Options.Sending)
         {
             Audio = detail::ParseBin(detail::BuildAudioSenderChain());
             gst_bin_add(GST_BIN(Pipeline), Audio);
+            CountOpus(detail::BinElement(Audio, "audio_encoder").get(), "src");
             LinkSender(Audio, AudioRequestPad);
             return;
         }
@@ -436,6 +473,7 @@ namespace lr::media
         AudioOutput = gst_bin_get_by_name(GST_BIN(Audio), "audio_output");
         g_object_set(AudioOutput, "mute", Options.AudioMuted, nullptr);
         const auto Decoder = detail::BinElement(Audio, "audio_decoder");
+        CountOpus(Decoder.get(), "sink");
         const auto Output = detail::StaticPad(Decoder.get(), "src");
         gst_pad_add_probe(
             Output.get(), GST_PAD_PROBE_TYPE_BUFFER,
@@ -452,6 +490,10 @@ namespace lr::media
         -> void
     {
         std::scoped_lock Lock(BitrateMutex);
+#ifdef _WIN32
+        // 直连与 WebRTC 反馈都可能晚于切档到达，只在当前画质目标以内恢复。
+        NextKbps = std::min(NextKbps, DesiredKbps.load(std::memory_order_acquire));
+#endif
         const unsigned Current = TargetKbps.load(std::memory_order_relaxed);
         if (detail::ApplyEncoderBitrate(MediaElement, NextKbps, Current, BitrateInBps))
         {
@@ -533,6 +575,12 @@ namespace lr::media
         auto& S = *State;
 #ifdef _WIN32
         S.SyncCursorCapture();
+        if (S.Options.Sending && S.Damage.Recover.exchange(false) && !S.Stopping)
+        {
+            S.Damage.Reset = true;
+            (void)detail::SendUpstreamForceKeyUnit(S.MediaElement, 0);
+            if (S.NativeCapture) S.NativeCapture->ReplayLastFrame();
+        }
 #endif
         if (S.LinkError)
         {
@@ -572,6 +620,8 @@ namespace lr::media
         }
         const unsigned CleanW = Width >= 64u ? (Width & ~1u) : S.Options.Video.MaxWidth;
         const unsigned CleanH = Height >= 64u ? (Height & ~1u) : S.Options.Video.MaxHeight;
+        S.Damage.Reset = true;
+        S.Damage.EncodedSize = (CleanW << 16) | CleanH;
         const bool SizeChanged = CleanW != S.Options.Video.MaxWidth || CleanH != S.Options.Video.MaxHeight;
         bool Switched = false;
         if (S.NativeCapture)
@@ -655,6 +705,8 @@ namespace lr::media
         Next.Fps = Format.Fps;
         if (FormatChanged)
         {
+            MediaState.Damage.Reset = true;
+            MediaState.Damage.EncodedSize = (Format.Width << 16) | Format.Height;
             // The software path downloads and converts the texture before the encoder.
             if (!detail::ApplyCapsFilter(
                     MediaState.Video, "video_format", detail::RawD3d11VideoCaps(Next), true))
@@ -672,10 +724,6 @@ namespace lr::media
         MediaState.Options.Video.Fps = Next.Fps;
         MediaState.Options.Video.Kbps = Format.Kbps;
         MediaState.DesiredKbps.store(Format.Kbps, std::memory_order_release);
-        if (Format.Kbps >= 50000u && MediaState.Options.Ice.Route == MediaRoute::Lan)
-        {
-            MediaState.Options.Video.NetworkKbps = 0;
-        }
         MediaState.SetBitrate(Format.Kbps);
         return true;
 #else
@@ -801,7 +849,20 @@ namespace lr::media
         const auto Video = S.Frames.Read();
         Result.Frames = Video.Frames;
         Result.RtpBytes = S.RtpBytes;
+#ifdef _WIN32
+        Result.DynamicSaver = S.Damage.Enabled;
+        Result.RegionsEnabled = S.Damage.Regions;
+        Result.RegionBytes = S.Damage.BytesUsed;
+        Result.RegionFrames = S.Damage.Patches;
+        Result.UnchangedFrames = S.Damage.Skipped;
+        Result.RegionRepairs = S.Damage.Repairs;
+        Result.ComparedFrames = S.Damage.Compared;
+        Result.RtpBytes += Result.RegionBytes;
+        Result.Frames += Result.RegionFrames;
+#endif
         Result.AudioBuffers = S.AudioBuffers;
+        Result.AudioBytes = S.AudioBytes.load(std::memory_order_relaxed);
+        Result.InputBytes = S.InputBytes.load(std::memory_order_relaxed);
         Result.FirstFrame = detail::TickToTimePoint<Clock>(S.FirstFrameTick);
         Result.FirstCapture = detail::TickToTimePoint<Clock>(S.CaptureTick);
         Result.FirstKeyframe = detail::TickToTimePoint<Clock>(S.KeyframeTick);
@@ -850,6 +911,10 @@ namespace lr::media
         Result.Dropped += S.DirectDropped.load(std::memory_order_relaxed);
 #endif
         Result.ActiveFps = S.Activity.Rate(S.FrameTime());
+#ifdef _WIN32
+        if (S.Damage.Regions)
+            Result.ActiveFps = std::max(Result.ActiveFps, S.Damage.Activity.Rate(S.FrameTime()));
+#endif
         return Result;
     }
 } // namespace lr::media

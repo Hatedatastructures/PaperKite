@@ -1,4 +1,4 @@
-# LanRemote 执行与验证
+# PaperKite 执行与验证
 
 ## 开始工作
 
@@ -51,7 +51,7 @@
 ```powershell
 $Excluded = '(^|[\\/])(\.dart_tool|\.widget_preview|\.git|build|ephemeral|Generated Files|packages|obj|bin|Evidence|_deps|node_modules|\.vs)([\\/]|$)'
 $Extensions = '\.(cc|cpp|cxx|c|h|hpp|inl|cppm|dart|go|ps1|psm1|sh|py|bat|cmd|rc|wxs|sql)$'
-$Sources = @(rg --files --hidden --no-ignore Include Src Test Scripts Packaging Servers Apps Docs |
+$Sources = @(rg --files --hidden --no-ignore cpp lib test android ios linux windows scripts packaging servers docs |
     Where-Object {
         $_ -match $Extensions -and $_ -notmatch $Excluded -and
         $_ -notmatch '[\\/]generated_plugin_registrant\.'

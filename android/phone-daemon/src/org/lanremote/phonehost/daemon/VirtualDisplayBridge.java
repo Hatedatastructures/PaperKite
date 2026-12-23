@@ -175,7 +175,7 @@ final class VirtualDisplayBridge {
         for (int flags : flagTiers) {
             try {
                 Object builder = builderClass.getConstructor(String.class, int.class, int.class, int.class)
-                        .newInstance("LanRemoteVirtScreen", width, height, safeDpi);
+                        .newInstance("PaperKite Virtual Display", width, height, safeDpi);
                 builderClass.getMethod("setSurface", Surface.class).invoke(builder, surface);
                 builderClass.getMethod("setFlags", int.class).invoke(builder, flags);
                 try {
@@ -186,7 +186,7 @@ final class VirtualDisplayBridge {
                 VirtualDisplay vd = (VirtualDisplay) createMethod.invoke(dm, null, cfg, null, null);
                 if (vd != null && vd.getDisplay() != null) {
                     int vdId = vd.getDisplay().getDisplayId();
-                    System.out.println("LanRemote PhoneDaemon created independent VirtualDisplay id=" + vdId
+                    System.out.println("PaperKite PhoneDaemon created independent VirtualDisplay id=" + vdId
                             + " " + width + "x" + height + "@" + vd.getDisplay().getRefreshRate()
                             + "Hz dpi=" + safeDpi + " flags=0x" + Integer.toHexString(flags));
                     configureLocalImePolicyAsync(vdId);
@@ -219,7 +219,7 @@ final class VirtualDisplayBridge {
                 android.graphics.Point pt = new android.graphics.Point();
                 d.getRealSize(pt);
                 boolean matched = Math.abs(pt.x - width) <= 16 && Math.abs(pt.y - height) <= 16;
-                System.out.println("LanRemote FlexResize id=" + capture.displayId
+                System.out.println("PaperKite FlexResize id=" + capture.displayId
                         + " req=" + width + "x" + height + " actual=" + pt.x + "x" + pt.y
                         + " inPlace=" + matched);
                 return matched;
@@ -359,7 +359,7 @@ final class VirtualDisplayBridge {
                 if (ri == null || ri.activityInfo == null) continue;
                 String pkg = ri.activityInfo.packageName;
                 if (pkg == null || pkg.isEmpty() || !seenPkg.add(pkg)) continue;
-                // Skip LanRemote itself so users don't recursively mirror the host UI
+                // Skip PaperKite itself so users don't recursively mirror the host UI
                 if (pkg.startsWith("org.lanremote.")) continue;
                 String label = resolveCleanLabel(pm, ri);
                 String comp = pkg + "/" + ri.activityInfo.name;
@@ -426,7 +426,7 @@ final class VirtualDisplayBridge {
                         "sh", "-c",
                         "am start --display " + displayId + " --windowingMode 1 --activity-clear-task -f 0x10000000 -a android.settings.SETTINGS >/dev/null 2>&1"
                 }).waitFor();
-                System.out.println("LanRemote VirtualDisplay launch display=" + displayId + " target=android.settings.SETTINGS");
+                System.out.println("PaperKite VirtualDisplay launch display=" + displayId + " target=android.settings.SETTINGS");
                 return true;
             } catch (Throwable ignored) {
                 return false;
@@ -456,7 +456,7 @@ final class VirtualDisplayBridge {
             int n = p.getInputStream().read(buf);
             int code = p.waitFor();
             String out = n > 0 ? new String(buf, 0, n).trim() : "";
-            System.out.println("LanRemote VirtualDisplay launch display=" + displayId + " target=" + comp
+            System.out.println("PaperKite VirtualDisplay launch display=" + displayId + " target=" + comp
                     + " code=" + code + " out=" + out.replace('\n', ' '));
             if (code != 0 || out.contains("Error")) {
                 if (comp.startsWith("com.android.settings")) {

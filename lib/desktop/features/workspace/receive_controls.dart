@@ -8,6 +8,7 @@ import '../../core/workspace_controller.dart';
 import '../../widgets/workspace/workspace_widgets.dart';
 import 'devices_sliver.dart';
 import 'pairing_code_card.dart';
+import 'receive_invite.dart';
 
 class ReceiveControls extends StatefulWidget {
   const ReceiveControls(
@@ -15,32 +16,71 @@ class ReceiveControls extends StatefulWidget {
     super.key,
     required this.ConfigureHub,
     this.Windowed = false,
+    this.Visible = true,
     this.RevokeMobile,
+    this.OpenNetwork,
   });
   final WorkspaceController Model;
   final VoidCallback ConfigureHub;
-  final bool Windowed;
+  final bool Windowed, Visible;
   final DeviceAction? RevokeMobile;
+  final VoidCallback? OpenNetwork;
 
   @override
   State<ReceiveControls> createState() => _ReceiveControlsState();
 }
 
-class _ReceiveControlsState extends State<ReceiveControls> {
+class _ReceiveControlsState extends State<ReceiveControls>
+    with WidgetsBindingObserver {
   // Hub 数字码和 Windows 安装版代理只提供 2 分钟的短期码。
   static const _ShortCodeSeconds = 120;
-  // 便携版局域网码。0 表示永久有效，-1 表示自定义，正数为秒数。
-  int _TtlPreset = 0;
+  // 新宿主默认短期一次性，-2 与用户自定义的可重复两分钟码区分。
+  static const _Once = -2;
+  bool _ChangeDuration = false;
+  late int _TtlPreset =
+      widget.Windowed && widget.Model.View?.LanListening != null ? _Once : 0;
+  ReceiveInvite? _Invite;
   final _CustomValue = TextEditingController(text: '24');
   String _CustomUnit = 'hours'; // minutes | hours | days
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(ReceiveControls Old) {
+    super.didUpdateWidget(Old);
+    if (!widget.Visible || Old.Model != widget.Model) _Invite?.Cancel();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState StateValue) {
+    if (StateValue != AppLifecycleState.resumed) _Invite?.Cancel();
+  }
+
+  @override
   void dispose() {
+    _Invite?.Cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _CustomValue.dispose();
     super.dispose();
   }
 
+  Future<void> _MakeInviteCode() async {
+    if (_Invite != null || !widget.Visible) return;
+    final Invite = ReceiveInvite(widget.Model);
+    setState(() => _Invite = Invite);
+    try {
+      await Invite.Start();
+    } finally {
+      if (mounted) setState(() => _Invite = null);
+    }
+  }
+
   int? _ResolveDurationSeconds() {
+    if (_TtlPreset == _Once) return _ShortCodeSeconds;
     if (_TtlPreset >= 0) return _TtlPreset;
     final Raw = int.tryParse(_CustomValue.text.trim()) ?? 0;
     if (Raw <= 0) return null;
@@ -64,12 +104,17 @@ class _ReceiveControlsState extends State<ReceiveControls> {
     final Duration = View.CanChooseLanCodeDuration
         ? _ResolveDurationSeconds()
         : _ShortCodeSeconds;
+    final Tailnet = View.ReceivingTailnet;
+    final Short = View.CanChooseLanCodeDuration && _TtlPreset == _Once;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (Relay || !Lan)
           WinUiSettingsCard(
-            IconWidget: const Icon(WorkspaceSymbols.Globe, size: 18),
+            IconWidget: const FluentLineIcon(
+              WorkspaceSymbols.Globe,
+              SizeValue: 18,
+            ),
             Title: '中继添加码',
             Description: !View.Accepting
                 ? '开启接收后可生成 2 分钟有效的添加码。'
@@ -94,28 +139,41 @@ class _ReceiveControlsState extends State<ReceiveControls> {
               WorkspaceSymbols.QrCode,
               SizeValue: 18,
             ),
-            Title: Relay || !View.CanChooseLanCodeDuration
+            Title: Relay || Tailnet || Short || !View.CanChooseLanCodeDuration
                 ? '局域网添加码'
                 : '添加码有效期',
             Description: !View.Accepting
                 ? '开启接收后可生成添加码。'
+                : Tailnet
+                ? 'Tailscale 首次配对也使用此码，需在本机确认。'
+                      '${View.CanChooseLanCodeDuration && !Short ? '' : '2 分钟内有效。'}'
+                      '${View.AutoApprovesPairing ? '局域网内持码者可自动配对，请妥善保管。' : ''}'
+                : Short
+                ? '一次性使用，2 分钟内有效。${View.AutoApprovesPairing ? '请只发给可信的人，持码者可直接远控。' : ''}'
                 : View.AutoApprovesPairing
                 ? '同一局域网内，持码者可自动配对并远控'
                 : View.CanChooseLanCodeDuration
                 ? '接收同一局域网的连接'
                 : '仅限同一局域网，2 分钟内有效',
-            Footer: View.CanChooseLanCodeDuration
-                ? _BuildTtlSelector(context)
-                : null,
+            Footer: !View.CanChooseLanCodeDuration
+                ? null
+                : Short && !_ChangeDuration
+                ? WinUiButton(
+                    Label: '更改有效期',
+                    Hyperlink: true,
+                    Compact: true,
+                    OnPressed: () => setState(() => _ChangeDuration = true),
+                  )
+                : _BuildTtlSelector(context),
             Trailing: WinUiButton(
-              Label: Relay ? '生成局域网添加码' : '生成添加码',
+              Label: Relay || Tailnet ? '生成局域网添加码' : '生成添加码',
               Accent: !Relay,
               OnPressed: Enabled && Duration != null
                   ? () => Model.Run('code', 'makeCode', {
                       'public': false,
                       if (Duration > 0 && View.CanChooseLanCodeDuration) ...{
                         'durationSeconds': Duration,
-                        'reusable': true,
+                        'reusable': _TtlPreset != _Once,
                       },
                     })
                   : null,
@@ -131,12 +189,14 @@ class _ReceiveControlsState extends State<ReceiveControls> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         WinUiSegmentedControl<int>(
-          Segments: const [
-            (Value: 0, Label: '永久有效', Icon: null),
+          Segments: [
+            if (widget.Model.View?.LanListening != null)
+              (Value: _Once, Label: '一次性', Icon: null),
             (Value: 600, Label: '10 分钟', Icon: null),
             (Value: 3600, Label: '1 小时', Icon: null),
             (Value: 86400, Label: '24 小时', Icon: null),
             (Value: 604800, Label: '7 天', Icon: null),
+            (Value: 0, Label: '永久有效', Icon: null),
             (Value: -1, Label: '自定义', Icon: null),
           ],
           Selected: _TtlPreset,
@@ -187,6 +247,13 @@ class _ReceiveControlsState extends State<ReceiveControls> {
     final Windowed = widget.Windowed;
     final RevokeMobile = widget.RevokeMobile;
     final View = Model.View!;
+    if (View.PersonalControl) {
+      return InlineNotice(
+        View.ReceiverStateAvailable
+            ? '当前使用个人设备列表。接收服务已就绪，请在托盘退出界面后重新打开纸鸢以管理本机接收。'
+            : '正在使用个人设备列表，接收服务尚未就绪。',
+      );
+    }
     if (View.InstalledReception) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -240,11 +307,18 @@ class _ReceiveControlsState extends State<ReceiveControls> {
     final LanOnly = RouteMode == 'lan';
     final HubEnabled = View.Hub['enabled'] == true;
     final UseRelay = !LanOnly && HubEnabled && View.Hub['online'] == true;
-    final RelayOnly =
-        HubEnabled && const {'relay', 'proxy'}.contains(RouteMode);
+    final RelayOnly = HubEnabled && View.RelayOnly;
     final LanRestricted = View.LanPairingRestricted && !LanOnly;
     final CanUseLan = !RelayOnly && !LanRestricted;
     final HasPairingRoute = UseRelay || CanUseLan;
+    final Paths = [
+      if (CanUseLan) '局域网直连',
+      if (View.ReceivingTailnet) 'Tailscale 组网',
+      if (UseRelay) CanUseLan ? '中继在线' : '仅中继在线',
+    ];
+    final Net = View.Tailnet;
+    final OfferInvite =
+        Windowed && !View.Accepting && ReceiveInvite.Available(View);
     final Content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -267,17 +341,42 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                   SizeValue: 18,
                 ),
                 Title: '允许远控',
-                Description:
-                    '${View.Machine} · ${UseRelay ? (CanUseLan ? '局域网直连 · 中继在线' : '仅中继在线') : (CanUseLan ? '局域网直连' : '等待可用路由')}',
+                Description: Net != null && !View.Accepting
+                    ? '${View.Machine} · 本机接收已关闭'
+                    : '${View.Machine} · ${Paths.isEmpty ? '等待可用路由' : Paths.join(' · ')}',
                 Value: View.Accepting,
-                OnChanged: Model.Busy('accept')
+                OnChanged:
+                    Model.Busy('accept') ||
+                        (!View.Accepting &&
+                            (View.NetworkUnavailable || View.InterfaceReadOnly))
                     ? null
-                    : (Enabled) => Model.Run('accept', 'accept', {
-                        'enabled': Enabled,
-                        'interface': Model.SelectedInterface,
-                      }),
+                    : (Enabled) {
+                        _Invite?.Cancel();
+                        Model.Run('accept', 'accept', {
+                          'enabled': Enabled,
+                          'interface': Model.SelectedInterface,
+                        });
+                      },
               ),
               CommandIssue(Model, 'accept'),
+              if (View.InterfaceReadOnly || View.NetworkReadOnly) ...[
+                InlineNotice(
+                  '本机接收设置暂时只读，已暂停自动接收。',
+                  ActionLabel: '重新读取',
+                  Action: Model.Busy('reloadPreferences')
+                      ? null
+                      : () =>
+                            Model.Run('reloadPreferences', 'reloadPreferences'),
+                ),
+                CommandIssue(Model, 'reloadPreferences'),
+              ] else if (View.NetworkUnavailable || View.InterfaceNeedsSetup)
+                InlineNotice(
+                  View.NetworkUnavailable
+                      ? '原网络设置无法读取，请先确认连接方式。'
+                      : '请选择接收网卡，再开启接收。',
+                  ActionLabel: '检查网络设置',
+                  Action: widget.OpenNetwork,
+                ),
               CommandIssue(Model, 'code'),
               if (View.PairingCodePending)
                 InlineNotice(
@@ -300,12 +399,19 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                       Permanent: View.PairingPermanent,
                       Reusable: View.PairingReusable,
                       AutoApprovesPairing: View.AutoApprovesPairing,
+                      AcceptingTailnet: View.ReceivingTailnet,
                       Windowed: true,
                       Cancel: Model.Busy('code')
                           ? null
                           : () => Model.Run('code', 'cancelCode'),
                     ),
                   ),
+                )
+              else if (_Invite != null)
+                InlineNotice(
+                  View.Accepting ? '正在生成一次性添加码…' : '正在开启本机接收…',
+                  ActionLabel: '取消发码',
+                  Action: _Invite!.Cancel,
                 )
               else if (View.Accepting && !HasPairingRoute)
                 InlineNotice(
@@ -318,12 +424,86 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                       ? ConfigureHub
                       : null,
                 )
+              else if (OfferInvite)
+                WinUiSettingsCard(
+                  IconWidget: const FluentLineIcon(
+                    WorkspaceSymbols.QrCode,
+                    SizeValue: 18,
+                  ),
+                  Title: '邀请对方连接',
+                  Description: View.AutoApprovesPairing
+                      ? '添加码一次有效，2 分钟后过期。局域网内持码者可直接远控。'
+                      : '添加码一次有效，2 分钟后过期。请在本机核对请求。',
+                  Trailing: WinUiButton(
+                    key: const ValueKey('windows-invite'),
+                    Label: '开启接收并生成添加码',
+                    Accent: true,
+                    OnPressed: Model.Busy('accept') || Model.Busy('code')
+                        ? null
+                        : _MakeInviteCode,
+                  ),
+                )
               else
                 _PairingOptions(
                   Enabled: CanMakeCode,
                   Relay: UseRelay,
                   Lan: CanUseLan,
                 ),
+              if (View.FileReceiving case final bool Enabled) ...[
+                WinUiToggleCard(
+                  IconWidget: const FluentLineIcon(WorkspaceSymbols.FileDown),
+                  Title: '接收文件',
+                  Description: '每次接收都要在本机确认保存位置。关闭后仍可发送文件。',
+                  Value: Enabled,
+                  OnChanged: Model.Busy('fileReceiving')
+                      ? null
+                      : (Value) => Model.Run(
+                          'fileReceiving',
+                          'setFileReceiving',
+                          {'enabled': Value},
+                        ),
+                ),
+                CommandIssue(Model, 'fileReceiving'),
+              ],
+              if (View.SupportsUnattendedAccess) ...[
+                WinUiToggleCard(
+                  IconWidget: const FluentLineIcon(
+                    WorkspaceSymbols.ShieldCheck,
+                  ),
+                  Title: '免确认连接',
+                  Description: '仅允许已单独授权的配对设备跳过连接确认',
+                  Value: View.UnattendedAccessEnabled,
+                  OnChanged: View.Active || Model.Busy('unattendedAccess')
+                      ? null
+                      : (Value) => Model.Run(
+                          'unattendedAccess',
+                          'unattendedAccess',
+                          {'enabled': Value},
+                        ),
+                ),
+                CommandIssue(Model, 'unattendedAccess'),
+                if (View.SupportsSecureDesktop) ...[
+                  WinUiToggleCard(
+                    IconWidget: const FluentLineIcon(
+                      WorkspaceSymbols.LockKeyhole,
+                    ),
+                    Title: '允许控制 Windows 安全桌面',
+                    Description: '需先开启免确认连接，允许已授权的会话操作锁屏和 UAC 提示',
+                    Value: View.SecureDesktopEnabled,
+                    OnChanged:
+                        !View.UnattendedAccessEnabled ||
+                            View.Active ||
+                            Model.Busy('secureDesktop')
+                        ? null
+                        : (Value) => Model.Run(
+                            'secureDesktop',
+                            'secureDesktop',
+                            {'enabled': Value},
+                          ),
+                  ),
+                  CommandIssue(Model, 'secureDesktop'),
+                ],
+              ],
               if (View.VirtualAvailable || View.VirtualStatus != null) ...[
                 WinUiSettingsCard(
                   IconWidget: const FluentLineIcon(
@@ -369,10 +549,32 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                 ),
                 CommandIssue(Model, 'virtualInstall'),
               ],
-              if (View.SupportsHub) ...[
+              if (Net != null && widget.OpenNetwork != null)
+                WinUiSettingsCard(
+                  IconWidget: const FluentLineIcon(
+                    WorkspaceSymbols.Globe,
+                    SizeValue: 18,
+                  ),
+                  Title: '异地访问',
+                  Description: !Net.Enabled
+                      ? '通过 Tailscale 自动发现其他电脑'
+                      : View.ReceivingTailnet
+                      ? '本机可接收异地请求，连接仍需授权'
+                      : Net.Connected && !View.Accepting
+                      ? '已连接 Tailscale，请开启上方的「允许远控」'
+                      : '本机异地接收尚未就绪，请检查网络设置',
+                  Trailing: WinUiButton(
+                    Label: '网络设置',
+                    OnPressed: widget.OpenNetwork,
+                  ),
+                )
+              else if (View.SupportsHub) ...[
                 const SectionLabel('连接选项'),
                 WinUiSettingsCard(
-                  IconWidget: const Icon(WorkspaceSymbols.Globe, size: 18),
+                  IconWidget: const FluentLineIcon(
+                    WorkspaceSymbols.Globe,
+                    SizeValue: 18,
+                  ),
                   Title: '自建中继',
                   Description: HubEnabled
                       ? (View.Hub['online'] == true ? '已上线' : '等待上线')
@@ -384,9 +586,9 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                 const SectionLabel('活跃终端'),
                 for (final Terminal in View.Terminals)
                   WinUiSettingsCard(
-                    IconWidget: const Icon(
+                    IconWidget: const FluentLineIcon(
                       WorkspaceSymbols.SquareTerminal,
-                      size: 18,
+                      SizeValue: 18,
                     ),
                     Title:
                         '${Terminal['peer']} · PowerShell ${Terminal['pid']}',

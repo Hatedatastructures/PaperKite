@@ -6,7 +6,7 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const vm = require('node:vm');
 const scripts = ['desktop.js','input.js'].map(name => new vm.Script(
-  readFileSync(join(__dirname, '../../../assets/desktop', name), 'utf8'), {filename:name}));
+  readFileSync(join(__dirname, '../../../../assets/desktop', name), 'utf8'), {filename:name}));
 
 function fixture() {
   const handlers = {}, frames = new Map(), packets = [];

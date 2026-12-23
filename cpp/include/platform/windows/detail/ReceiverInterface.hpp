@@ -6,13 +6,18 @@
 
 #include <platform/windows/System.hpp>
 
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace lr::windows
 {
     /** @brief 网卡稳定标识和优先选用的 IPv4。旧设置只有 IPv4。 */
     struct ReceiverInterfacePreference
     {
+        static constexpr std::string_view Stopped = "stopped";
         std::string Adapter;
         IPv4 Address;
 
@@ -24,7 +29,8 @@ namespace lr::windows
         [[nodiscard]] static auto Decode(std::string_view Text) -> std::optional<ReceiverInterfacePreference>
         {
             constexpr std::string_view Version = "LRINTERFACE1 ";
-            if (Text.empty())
+            // 机器代理区分未配置和明确停用；两者都没有可恢复的网卡地址。
+            if (Text.empty() || Text == Stopped)
             {
                 return std::nullopt;
             }
@@ -38,10 +44,19 @@ namespace lr::windows
                     throw ProtocolError("invalid saved receiver interface");
                 }
                 Adapter = Text.substr(0, Delimiter);
+                for (std::size_t Index = 1; Index < Adapter.size() - 1; ++Index)
+                {
+                    const bool Separator = Index == 9 || Index == 14 || Index == 19 || Index == 24;
+                    constexpr std::string_view HexDigits = "0123456789abcdefABCDEF";
+                    if (Separator ? Adapter[Index] != '-' : HexDigits.find(Adapter[Index]) == HexDigits.npos)
+                    {
+                        throw ProtocolError("invalid saved receiver adapter id");
+                    }
+                }
                 Text.remove_prefix(Delimiter + 1);
             }
             const auto Address = IPv4::Parse(Text);
-            if (!Address)
+            if (!Address || !Address->IsLocalRange())
             {
                 throw ProtocolError("invalid saved receiver interface");
             }

@@ -1,7 +1,10 @@
 #pragma once
 
-#include <windows.h>
-#include <dwmapi.h>
+/** @file
+ * @brief 桌面和手机会话共用的窗口材质、色板及预乘色画布。
+ */
+
+#include "WindowMaterial.hpp"
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -57,6 +60,14 @@ namespace lr::windows::detail
         COLORREF Chrome, Canvas, Field, Hover, Pressed, Edge, Text, Muted, Disabled;
         COLORREF Accent, OnAccent, Selection, OnSelection;
         COLORREF Danger, DangerFill, Send, Receive;
+        bool Contrast = false;
+
+        /** @brief 高对比度高亮行使用系统配对前景色，普通行保留图标与辅助文字原色。 */
+        [[nodiscard]] auto RowInk(bool Highlighted, COLORREF Normal) const noexcept
+            -> COLORREF
+        {
+            return Contrast && Highlighted ? OnSelection : Normal;
+        }
     };
 
     constexpr COLORREF Tint(unsigned Rgb)
@@ -64,28 +75,8 @@ namespace lr::windows::detail
         return RGB(Rgb >> 16, Rgb >> 8, Rgb);
     }
 
-    inline bool HighContrast()
-    {
-        HIGHCONTRASTW Contrast{sizeof(Contrast)};
-        return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(Contrast), &Contrast, 0) &&
-            (Contrast.dwFlags & HCF_HIGHCONTRASTON);
-    }
-
-    inline bool SystemTransparencyEnabled()
-    {
-        DWORD Enabled = 1;
-        DWORD Size = sizeof(Enabled);
-        if (RegGetValueW(HKEY_CURRENT_USER,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &Enabled, &Size) == ERROR_SUCCESS)
-        {
-            return Enabled != 0;
-        }
-        return true;
-    }
-
-    // Windows 11 默认浅色与深色 Fluent 2 色阶（顶栏与窗口默认浅色，悬停/按下显现偏深色圆角矩形）。
-    inline SessionPalette SelectSessionPalette(bool Dark, bool Contrast)
+    // Chrome 与工作区的 Mica 回退使用相同的中性色。壁纸色只由 DWM 提供。
+    inline SessionPalette SelectSessionPalette(bool Dark, bool Contrast, const WindowAccents& Accents)
     {
         if (Contrast)
         {
@@ -93,17 +84,67 @@ namespace lr::windows::detail
             const auto Face = GetSysColor(COLOR_BTNFACE), Highlight = GetSysColor(COLOR_HIGHLIGHT);
             const auto OnHighlight = GetSysColor(COLOR_HIGHLIGHTTEXT);
             return {Face, Canvas, Canvas, Highlight, Highlight, Text, Text, Text, GetSysColor(COLOR_GRAYTEXT),
-                Highlight, OnHighlight, Highlight, OnHighlight, Text, Canvas, Text, Highlight};
+                Highlight, OnHighlight, Highlight, OnHighlight, Text, Canvas, Text, Highlight, true};
         }
         if (Dark)
-            return {Tint(0x202020), Tint(0x242424), Tint(0x2C2C2C), Tint(0x383838), Tint(0x424242),
-                Tint(0x3D3D3D), Tint(0xFFFFFF), Tint(0xC5C5C5), Tint(0x888888), Tint(0x60CDFF),
-                Tint(0x000000), Tint(0x263B4D), Tint(0xFFFFFF), Tint(0xFF99A4), Tint(0x442726),
-                Tint(0x60CDFF), Tint(0x6CCB5F)};
-        return {Tint(0xF3F3F3), Tint(0xF9F9F9), Tint(0xFFFFFF), Tint(0xE5E5E5), Tint(0xDCDCDC),
-            Tint(0xE5E5E5), Tint(0x1A1A1A), Tint(0x606060), Tint(0x9E9E9E), Tint(0x0067C0),
-            Tint(0xFFFFFF), Tint(0xEBF3FC), Tint(0x005A9E), Tint(0xC42B1C), Tint(0xFDE7E9),
-            Tint(0x0067C0), Tint(0x0F7B0F)};
+        {
+            return {Tint(0x202020), Tint(0x2C2C2C), Tint(0x373737), Tint(0x393939), Tint(0x333333),
+                Tint(0x494949), Tint(0xFFFFFF), Tint(0xCFCFCF), Tint(0x9F9F9F), Accents.Dark,
+                Tint(0x101010), Tint(0x404040), Tint(0xFFFFFF), Tint(0xFFADB3), Tint(0x542E3B),
+                Accents.Dark, Tint(0x85D69E)};
+        }
+        return {Tint(0xF3F3F3), Tint(0xF9F9F9), Tint(0xFEFEFE), Tint(0xEEEEEE), Tint(0xF1F1F1),
+            Tint(0xDDDDDD), Tint(0x1A1A1A), Tint(0x5D5D5D), Tint(0x858585), Accents.Light,
+            Tint(0xFFFFFF), Tint(0xEAEAEA), Tint(0x1A1A1A), Tint(0xBA251D), Tint(0xFCE6E8),
+            Accents.Light, Tint(0x0F7B37)};
+    }
+
+    inline auto SelectSessionPalette(bool Dark, bool Contrast)
+        -> SessionPalette
+    {
+        return SelectSessionPalette(Dark, Contrast, Contrast ? WindowAccents{} : ReadWindowAccents());
+    }
+
+    /** @brief 整块弹窗和所有子控件共用同一层底色。明暗变化只来自背后的系统模糊。 */
+    struct SessionBackground
+    {
+        COLORREF Fill;
+        std::uint8_t Alpha = 255;
+    };
+
+    /** @brief 使用工作区 FlyoutFill 的中性底色和不透明度，限制高反差画面对每一行的影响。 */
+    [[nodiscard]] inline auto MenuBackground(const SessionPalette& Colors, bool Acrylic) noexcept
+        -> SessionBackground
+    {
+        if (Colors.Contrast)
+        {
+            return {Colors.Canvas};
+        }
+        const bool Dark = GetRValue(Colors.Text) > GetRValue(Colors.Field);
+        const std::uint8_t Alpha = Dark ? 201 : 214; // 79% / 84%，与无线副屏和设备菜单一致。
+        return {Tint(Dark ? 0x2C2C2C : 0xFCFCFC), Acrylic ? Alpha : std::uint8_t{255}};
+    }
+
+    /** @brief 小字包括分辨率、播放状态和快捷键。深色悬停时提高亮度以对抗最亮的背景。 */
+    [[nodiscard]] inline auto MenuSecondary(const SessionPalette& Colors, bool Highlighted = false) noexcept
+        -> COLORREF
+    {
+        if (Colors.Contrast)
+        {
+            return Colors.RowInk(Highlighted, Colors.Muted);
+        }
+        const bool Dark = GetRValue(Colors.Text) > GetRValue(Colors.Field);
+        return Dark ? Tint(Highlighted ? 0xF9F9F9 : 0xE5E5E5) : Tint(0x484848);
+    }
+
+    [[nodiscard]] inline auto MenuDanger(const SessionPalette& Colors, bool Highlighted) noexcept
+        -> COLORREF
+    {
+        if (Colors.Contrast)
+        {
+            return Colors.RowInk(Highlighted, Colors.Danger);
+        }
+        return Tint(GetRValue(Colors.Text) > GetRValue(Colors.Field) ? 0xFFCACF : 0xA11D16);
     }
 
     inline void Fill(HDC Dc, const RECT& Bounds, COLORREF Color)
@@ -127,6 +168,7 @@ namespace lr::windows::detail
     // 消除每次 WM_DRAWITEM 内核 CreateDIBSection / OpenThemeData 开销，并采用扫描线加速圆角填充。
     struct GlassSurface
     {
+        inline static thread_local unsigned ThemeGeneration = 0;
         struct ScratchBuffer
         {
             HDC MemDc = nullptr;
@@ -207,7 +249,12 @@ namespace lr::windows::detail
         bool Glass = false;
 
         GlassSurface(HDC Target, int W, int H, bool UseGlass, COLORREF OpaqueBg)
-            : Width(std::max(1, W)), Height(std::max(1, H)), Glass(UseGlass)
+            : GlassSurface(Target, W, H, SessionBackground{OpaqueBg, static_cast<std::uint8_t>(UseGlass ? 0 : 255)})
+        {
+        }
+
+        GlassSurface(HDC Target, int W, int H, const SessionBackground& Background)
+            : Width(std::max(1, W)), Height(std::max(1, H)), Glass(Background.Alpha < 255)
         {
             auto& Shared = Pool();
             Borrowed_ = !Shared.InUse &&
@@ -220,9 +267,11 @@ namespace lr::windows::detail
             MemDc = Surface.MemDc;
             Pixels = Surface.Pixels;
             Stride = Surface.CapW;
-            const auto Background = Glass ? 0u : Premul(OpaqueBg, 255);
+            const auto Base = Premul(Background.Fill, Background.Alpha);
             for (int Y = 0; Y < Height; ++Y)
-                std::fill_n(Pixels + static_cast<std::size_t>(Y) * Stride, Width, Background);
+            {
+                std::fill_n(Pixels + static_cast<std::size_t>(Y) * Stride, Width, Base);
+            }
         }
 
         ~GlassSurface()
@@ -375,10 +424,10 @@ namespace lr::windows::detail
                         : 0.0f;
                     const float Qx = X0 + T * Dx, Qy = Y0 + T * Dy;
                     const float Dist = std::sqrt((Px - Qx) * (Px - Qx) + (Py - Qy) * (Py - Qy));
-                    if (Dist <= Half)
+                    if (Dist <= Half - 0.5f)
                         BlendPixel(X, Y, C, 255);
-                    else if (Dist < Half + 0.9f)
-                        BlendPixel(X, Y, C, static_cast<std::uint8_t>(((Half + 0.9f - Dist) / 0.9f) * 255.0f));
+                    else if (Dist < Half + 0.5f)
+                        BlendPixel(X, Y, C, static_cast<std::uint8_t>((Half + 0.5f - Dist) * 255.0f));
                 }
             }
         }
@@ -409,6 +458,7 @@ namespace lr::windows::detail
                     {
                         HTHEME Handle = nullptr;
                         CloseThemeFn Closer = nullptr;
+                        unsigned Generation = 0;
                         ~CachedUxTheme()
                         {
                             if (Handle && Closer)
@@ -416,6 +466,13 @@ namespace lr::windows::detail
                         }
                     };
                     thread_local CachedUxTheme Cached{};
+                    if (Cached.Generation != ThemeGeneration)
+                    {
+                        if (Cached.Handle && Cached.Closer)
+                            Cached.Closer(Cached.Handle);
+                        Cached.Handle = nullptr;
+                        Cached.Generation = ThemeGeneration;
+                    }
                     if (!Cached.Handle)
                     {
                         Cached.Handle = OpenTheme(nullptr, L"CompositedWindow::Window");
@@ -494,19 +551,51 @@ namespace lr::windows::detail
         bool Borrowed_ = false;
     };
 
-    inline void ApplyWin11PopupMaterial(HWND Popup, bool Dark, bool Transparent, COLORREF EdgeColor) noexcept
+    /** @brief 轻量悬停层保留底色明暗，按下加深；高对比度使用系统不透明高亮。 */
+    inline auto HighlightRow(GlassSurface& Surface, const RECT& Bounds, float Radius,
+        const SessionPalette& Colors, bool Pressed, bool Danger = false) noexcept -> void
+    {
+        if (Colors.Contrast)
+        {
+            Surface.FillRoundRect(Bounds, Radius, Colors.Selection, 255);
+            return;
+        }
+        if (Danger)
+        {
+            Surface.FillRoundRect(Bounds, Radius, Colors.DangerFill, Pressed ? 255 : 192);
+            return;
+        }
+        const bool Dark = GetRValue(Colors.Text) > GetRValue(Colors.Field);
+        Surface.FillRoundRect(Bounds, Radius, Colors.Text, Pressed ? (Dark ? 33 : 22) : (Dark ? 19 : 12));
+    }
+
+    /** @brief 分隔线跟随底图明暗和色相。高对比度使用系统纯色。 */
+    inline auto MenuDivider(GlassSurface& Surface, int Inset, int Y, const SessionPalette& Colors) noexcept
+        -> void
+    {
+        const bool Dark = GetRValue(Colors.Text) > GetRValue(Colors.Field);
+        Surface.BlendSpan(Inset, Surface.Width - Inset, Y, Colors.Text, Colors.Contrast ? 255 : Dark ? 25 : 17);
+    }
+
+    /** @brief 对当前弹窗应用圆角和短时背景，仅在两项 DWM 操作均成功时允许透明绘制。 */
+    inline auto ApplyWin11PopupMaterial(HWND Popup, bool Dark, bool Transparent, COLORREF EdgeColor) noexcept
+        -> bool
     {
         if (!Popup)
-            return;
+        {
+            return false;
+        }
         const BOOL DarkMode = Dark ? TRUE : FALSE;
         DwmSetWindowAttribute(Popup, DWMWA_USE_IMMERSIVE_DARK_MODE, &DarkMode, sizeof(DarkMode));
-        constexpr DWORD CornerRound = 2u; // DWMWCP_ROUND — 1/2/3 级菜单统一 Win11 圆角
-        DwmSetWindowAttribute(Popup, static_cast<DWMWINDOWATTRIBUTE>(33), &CornerRound, sizeof(CornerRound));
-        const DWORD Backdrop = Transparent ? 3u /* DWMSBT_TRANSIENTWINDOW (Acrylic) */ : 1u /* DWMSBT_NONE */;
-        DwmSetWindowAttribute(Popup, static_cast<DWMWINDOWATTRIBUTE>(38), &Backdrop, sizeof(Backdrop));
+        constexpr auto CornerRound = DWMWCP_ROUND;
+        DwmSetWindowAttribute(Popup, DWMWA_WINDOW_CORNER_PREFERENCE, &CornerRound, sizeof(CornerRound));
         DwmSetWindowAttribute(Popup, DWMWA_BORDER_COLOR, &EdgeColor, sizeof(EdgeColor));
-        const MARGINS Margins = Transparent ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
-        DwmExtendFrameIntoClientArea(Popup, &Margins);
+        const bool Acrylic = SetWindowMaterial(Popup, Transparent ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE);
+        if (Acrylic)
+        {
+            RefreshMenuBackdrop(Popup);
+        }
+        return Acrylic;
     }
 
 } // namespace lr::windows::detail

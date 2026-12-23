@@ -1,5 +1,6 @@
 #include "FileTransfer.hpp"
 #include <platform/windows/System.hpp>
+#include <platform/windows/ReceiverFiles.hpp>
 
 #include <windows.h>
 
@@ -17,6 +18,8 @@ namespace lr::windows
         constexpr auto CommandWait = std::chrono::seconds{5};
         constexpr auto RecipientWait = std::chrono::seconds{75};
         constexpr auto FileKeepalive = std::chrono::seconds{20};
+        // 独立文件会话没有桌面控制通道通知反向来件。复用现有 FilePoll，不延迟到保活周期。
+        constexpr auto FilePollInterval = std::chrono::seconds{1};
 
         bool Busy(FilePhase Phase)
         {
@@ -166,6 +169,8 @@ namespace lr::windows
         }
 
         FileProgress Progress;
+        std::function<bool()> AllowIncoming;
+        std::shared_ptr<ReceiverFiles> Relay;
         std::shared_ptr<ControlChannel> Wire;
         std::unique_ptr<DiskFile> Source;
         Bytes Bitmap;
@@ -236,6 +241,7 @@ namespace lr::windows
 
         void Interrupt()
         {
+            if (Relay) Relay->Close(Progress.Id);
             if (Wire)
                 Wire->Close();
             if (IdleTimer)
@@ -330,6 +336,74 @@ namespace lr::windows
             Phase(FilePhase::Complete);
         }
 
+        /** @brief 代理只中继内存块，等待用户程序成功落盘回复后才给发送端回执。 */
+        auto ReceiveViaUser() -> asio::awaitable<void>
+        {
+            using Result = ReceiverFiles::Result;
+            const auto Id = Relay->Offer(Progress.Total);
+            struct Lease
+            {
+                ReceiverFiles& Relay;
+                std::uint64_t Id;
+                ~Lease() { if (Id) Relay.Close(Id); }
+            } Cleanup{*Relay, Id};
+            if (!Id)
+            {
+                Phase(FilePhase::Declined);
+                co_await Wire->Write(Kind::FileDecision, Bytes(1, 0), CommandWait);
+                co_return;
+            }
+            Progress.Id = Id;
+            Changed();
+            asio::steady_timer Wait(co_await asio::this_coro::executor);
+            const auto Until = Clock::now() + RecipientWait;
+            while (Wire->Open() && !Closed && Relay->Poll(Id) == Result::Waiting && Clock::now() < Until)
+            {
+                RequireDesktop();
+                Wait.expires_after(std::chrono::milliseconds(40));
+                co_await Wait.async_wait(asio::use_awaitable);
+            }
+            const auto Answer = Relay->Poll(Id);
+            // 零字节收件在轮询确认前就可能已经由用户程序提交，无数据块需要等候。
+            const bool Accepted = (Answer == Result::Accepted || (!Progress.Total && Answer == Result::Committed)) &&
+                !Closed && Wire->Open();
+            co_await Wire->Write(Kind::FileDecision, Bytes(1, Accepted ? 1 : 0), CommandWait);
+            if (!Accepted)
+            {
+                Phase(FilePhase::Declined);
+                co_return;
+            }
+            Phase(FilePhase::Receiving);
+            Bytes Chunk;
+            while (Progress.Transferred < Progress.Total)
+            {
+                const auto Kind = co_await Wire->ReadInto(Chunk, CommandWait);
+                const auto Count = Chunk.size();
+                if (Kind != Kind::FileChunk || !Count || Count > ChunkBytes || Count > Progress.Total - Progress.Transferred)
+                    throw ProtocolError("invalid managed chunk");
+                RequireDesktop();
+                auto Result = Relay->Push(Id, Chunk);
+                const auto Deadline = Clock::now() + CommandWait;
+                while (Result == ReceiverFiles::Result::Full && !Closed && Clock::now() < Deadline)
+                {
+                    Wait.expires_after(std::chrono::milliseconds(2));
+                    co_await Wait.async_wait(asio::use_awaitable);
+                    Result = Relay->Push(Id, Chunk);
+                }
+                if (Result != ReceiverFiles::Result::Accepted) throw ProtocolError("local transfer interrupted");
+                Advance(Count);
+            }
+            const auto Deadline = Clock::now() + CommandWait;
+            while (Relay->Poll(Id) == Result::Accepted && !Closed && Clock::now() < Deadline)
+            {
+                Wait.expires_after(std::chrono::milliseconds(5));
+                co_await Wait.async_wait(asio::use_awaitable);
+            }
+            if (Relay->Poll(Id) != Result::Committed) throw ProtocolError("missing local receipt");
+            co_await Wire->Write(Kind::FileDone, {}, CommandWait);
+            Phase(FilePhase::Complete);
+        }
+
         asio::awaitable<void> Receive(std::span<const std::uint8_t> Body, bool Resumable = false)
         {
             RequireDesktop();
@@ -350,13 +424,18 @@ namespace lr::windows
                 Size = Parsed.second;
             }
             const auto Executor = co_await asio::this_coro::executor;
-            if (HasSource())
+            if (HasSource() || (AllowIncoming && !AllowIncoming()) || (Relay && ResumeOffset))
             {
                 co_await Wire->Write(Kind::FileDecision, Bytes(1, 0), CommandWait);
                 co_return;
             }
             Decision.reset();
             Progress = {true, FilePhase::Incoming, Progress.Id + 1, std::move(Name), Size, ResumeOffset};
+            if (Relay)
+            {
+                co_await ReceiveViaUser();
+                co_return;
+            }
             ConsentTimer.emplace(Executor, RecipientWait);
             Changed();
             using asio::experimental::awaitable_operators::operator||;
@@ -368,7 +447,7 @@ namespace lr::windows
                 throw ProtocolError("file offer was interrupted");
             if (!Wire->Open())
                 co_return;
-            if (!Decision || Decision->empty())
+            if (!Decision || Decision->empty() || (AllowIncoming && !AllowIncoming()))
             {
                 co_await Wire->Write(Kind::FileDecision, Bytes(1, 0), CommandWait);
                 Phase(FilePhase::Declined);
@@ -424,9 +503,12 @@ namespace lr::windows
         }
     };
 
-    FileLink::FileLink(std::function<void()> Changed, std::function<bool()> DesktopAvailable)
+    FileLink::FileLink(std::function<void()> Changed, std::function<bool()> DesktopAvailable,
+        std::function<bool()> AllowIncoming, std::shared_ptr<ReceiverFiles> Relay)
         : Implementation(std::make_unique<State>(std::move(Changed), std::move(DesktopAvailable)))
     {
+        Implementation->AllowIncoming = std::move(AllowIncoming);
+        Implementation->Relay = std::move(Relay);
     }
 
     FileLink::~FileLink() = default;
@@ -456,7 +538,8 @@ namespace lr::windows
         Implementation->LimitKbps = Kbps;
     }
 
-    asio::awaitable<void> FileLink::Run(std::shared_ptr<ControlChannel> Channel, bool Host)
+    asio::awaitable<void> FileLink::Run(std::shared_ptr<ControlChannel> Channel, bool Host,
+        bool FilesOnly)
     {
         auto& State = *Implementation;
         if (State.Closed || Running() || !State.DesktopAvailable())
@@ -483,7 +566,7 @@ namespace lr::windows
                 {
                     if (!State.PeerQueued)
                     {
-                        State.IdleTimer->expires_after(FileKeepalive);
+                        State.IdleTimer->expires_after(FilesOnly ? FilePollInterval : FileKeepalive);
                         co_await State.IdleTimer->async_wait(asio::as_tuple(asio::use_awaitable));
                         if (!Available())
                             break;

@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/device_directory.dart';
+import 'package:paperkite_workspace/mobile/core/device_directory.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

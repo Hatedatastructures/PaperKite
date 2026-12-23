@@ -74,17 +74,36 @@ namespace lr::windows
     }
 
     auto DesktopService::State::WaitForMedia(media::Endpoint& Endpoint,
-        const std::shared_ptr<ControlChannel>& Wire, bool RequireFrames)
+        const std::shared_ptr<ControlChannel>& Wire, bool RequireFrames, bool WatchDirectVideo)
         -> asio::awaitable<void>
     {
         const auto Until = Clock::now() + runtime::SetupWait;
+        std::optional<Clock::time_point> VideoDeadline;
         while (Wire->Open() && Clock::now() < Until)
         {
             Endpoint.Poll();
-            if (Endpoint.Connected() && Endpoint.DataReady() &&
-                (!RequireFrames || Endpoint.HasVideoFrame()))
+            if (Endpoint.Connected() && Endpoint.DataReady())
             {
-                co_return;
+                if (!RequireFrames || Endpoint.HasVideoFrame())
+                {
+                    co_return;
+                }
+                // 仅对双端已建好有序通道却收不到首帧的独立视频端口缩短等待。
+                if (WatchDirectVideo)
+                {
+                    if (!VideoDeadline)
+                    {
+                        VideoDeadline = Clock::now() + std::chrono::milliseconds(1800);
+                    }
+                    else if (Clock::now() >= *VideoDeadline)
+                    {
+                        throw std::runtime_error("local video channel did not deliver the first frame");
+                    }
+                }
+            }
+            else
+            {
+                VideoDeadline.reset();
             }
             co_await runtime::Pause(std::chrono::milliseconds(2));
         }
@@ -669,7 +688,7 @@ namespace lr::windows
         Plan.ToneMapped = Screen.Hdr && Capture.Color == VideoColor::Sdr;
         Capture = runtime::FitVideoConfigToSource(
             Capture, Current->Info.SourceWidth, Current->Info.SourceHeight, Screen.Refresh);
-        Plan.EncoderLimit = NativeDirect
+        Plan.EncoderLimit = NativeDirect && !Capture.NetworkKbps
             ? std::max(VideoBitrateLimit(Capture), 500000u)
             : VideoBitrateLimit(Capture);
         Capture.Kbps = std::min(Capture.Kbps, Plan.EncoderLimit);

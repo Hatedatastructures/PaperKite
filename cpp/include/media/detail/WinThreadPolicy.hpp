@@ -38,6 +38,8 @@ namespace lr::media::detail
 
     private:
         void* MmcssHandle_ = nullptr;
+        int PreviousPriority_ = 0;
+        bool RestorePriority_ = false;
         bool HighResTimer_ = false;
     };
 } // namespace lr::media::detail

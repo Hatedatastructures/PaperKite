@@ -22,7 +22,7 @@ namespace lr::media::detail
         unsigned InflateWindows = 0;
 
         explicit DirectSenderBbr(unsigned InitialDesiredKbps) noexcept
-            : LastDesiredKbps(std::clamp(InitialDesiredKbps, 5000u, 500000u)),
+            : LastDesiredKbps(std::clamp(InitialDesiredKbps, 500u, 500000u)),
               BbrKbps(LastDesiredKbps)
         {
         }
@@ -33,7 +33,7 @@ namespace lr::media::detail
             bool ConstantBitrate = false) noexcept
             -> std::optional<unsigned>
         {
-            const unsigned MaxTarget = std::clamp(DesiredKbps, 5000u, 500000u);
+            const unsigned MaxTarget = std::clamp(DesiredKbps, 500u, 500000u);
             if (MaxTarget != LastDesiredKbps)
             {
                 LastDesiredKbps = MaxTarget;
@@ -44,8 +44,10 @@ namespace lr::media::detail
                 BbrKbps = MaxTarget;
                 LastBbrChange = NowCtrl;
             }
-            const unsigned FloorKbps = std::min(12000u, MaxTarget);
-            const unsigned CleanDropFloor = std::min(MaxTarget, 25000u);
+            // 低码率会话仍可在拥塞时退让，恢复上限始终是本次协商值。
+            const bool LowRate = MaxTarget < 5000u;
+            const unsigned FloorKbps = LowRate ? 500u : std::min(12000u, MaxTarget);
+            const unsigned CleanDropFloor = LowRate ? FloorKbps : std::min(MaxTarget, 25000u);
             BbrKbps = std::min(BbrKbps, MaxTarget);
             const double RttMs = static_cast<double>(Feedback.RttUs) / 1000.0;
             // 15 秒滑动重置 MinRttMs，防止早期极低 RTT 样本导致无线路由轻度漂移后永久误判拥塞。
@@ -154,7 +156,7 @@ namespace lr::media::detail
                     BottleneckKbps >= FloorKbps ? std::min(MaxTarget, BottleneckKbps) : MaxTarget;
                 // 若此前因轻度抖动降过码，只要存在实际活动流量（>=6 Mbps）且零丢包即可平稳恢复至 SoftCap；
                 // 静止桌面（RxKbps == 0）绝不反弹突破瓶颈上限。
-                const bool ActiveTraffic = Feedback.RxKbps >= 6000u;
+                const bool ActiveTraffic = Feedback.RxKbps >= (LowRate ? MaxTarget / 5u : 6000u);
                 const bool Saturated = Feedback.RxKbps >= std::max(FloorKbps, (BbrKbps * 55u) / 100u);
                 if (!ActiveTraffic || BbrKbps >= MaxTarget)
                 {
@@ -166,7 +168,7 @@ namespace lr::media::detail
                 if (BbrKbps < SoftCap && CleanWindows >= 3)
                 {
                     CleanWindows = 0;
-                    BbrKbps = std::min(SoftCap, (BbrKbps * 110u) / 100u + 4000u);
+                    BbrKbps = std::min(SoftCap, (BbrKbps * 110u) / 100u + (LowRate ? 100u : 4000u));
                     return TryApply(BbrKbps, false);
                 }
                 if (Saturated && BottleneckKbps >= FloorKbps && SoftCap < MaxTarget)

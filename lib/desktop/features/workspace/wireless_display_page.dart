@@ -38,54 +38,48 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
         final Anchor = widget.Anchor.mounted
             ? widget.Anchor.findRenderObject() as RenderBox?
             : null;
-        final Point =
-            Anchor?.localToGlobal(Anchor.size.bottomRight(Offset.zero)) ??
-            Offset(Bounds.maxWidth, 44);
+        final Origin = Anchor != null && Anchor.attached && Anchor.hasSize
+            ? Anchor.localToGlobal(Anchor.size.bottomRight(Offset.zero))
+            : Offset(Bounds.maxWidth, 44);
+        final Point = Origin.isFinite ? Origin : Offset(Bounds.maxWidth, 44);
         final Width = math.min(330.0, math.max(0.0, Bounds.maxWidth - 16));
         final Left = (Point.dx + 4 - Width).clamp(
           8.0,
           math.max(8.0, Bounds.maxWidth - Width - 8),
         );
         return Padding(
-          padding: EdgeInsets.fromLTRB(Left.toDouble(), Point.dy + 5, 8, 10),
+          padding: EdgeInsets.fromLTRB(
+            Left.toDouble(),
+            (Point.dy + 5).clamp(0.0, math.max(0.0, Bounds.maxHeight - 88)),
+            8,
+            10,
+          ),
           child: Align(
             alignment: Alignment.topLeft,
-            child: Container(
+            child: SizedBox(
               key: const ValueKey('wireless-display-flyout'),
               width: Width,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: T.ShadowColor.withValues(alpha: .16),
-                    blurRadius: 26,
-                    offset: const Offset(0, 8),
-                  ),
-                  BoxShadow(
-                    color: T.ShadowColor.withValues(alpha: .07),
-                    blurRadius: 4,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
-              ),
+              // 与设备菜单共用同一套 Material 阴影，避免把面板自身的投影采进背景模糊。
               child: Material(
-                color: T.CardBg,
+                color: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                elevation: PopupMenuTheme.of(Context).elevation ?? 8,
+                shadowColor: T.ShadowColor,
+                shape: PopupMenuTheme.of(Context).shape,
                 clipBehavior: Clip.antiAlias,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: T.ControlStroke),
-                ),
-                child: AnimatedSize(
-                  duration: Animations
-                      ? const Duration(milliseconds: 145)
-                      : Duration.zero,
-                  alignment: Alignment.topCenter,
-                  curve: Curves.easeOutCubic,
-                  child: SingleChildScrollView(
-                    primary: false,
-                    child: ListenableBuilder(
-                      listenable: _Model,
-                      builder: (Context, _) => _Content(Context, T),
+                child: WinUiFlyout(
+                  Child: AnimatedSize(
+                    duration: Animations
+                        ? const Duration(milliseconds: 145)
+                        : Duration.zero,
+                    alignment: Alignment.topCenter,
+                    curve: Curves.easeOutCubic,
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: ListenableBuilder(
+                        listenable: _Model,
+                        builder: (Context, _) => _Content(Context, T),
+                      ),
                     ),
                   ),
                 ),
@@ -133,11 +127,15 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
         : View.InstalledReception
         ? '请在被控端管理中检查本机接收和虚拟显示器。'
         : !View.Accepting
-        ? '开启本机接收后，就能把手机或平板用作电脑的第二块屏幕。'
+        ? '开启本机接收，用手机或平板扩展电脑桌面。'
         : !View.VirtualAvailable
         ? '使用手机或平板扩展桌面前，请检查本机虚拟显示驱动。'
         : '在手机或平板上选择「${View.Machine}」，\n轻点「无线副屏」扩展桌面。';
-    final Muted = TextStyle(fontSize: 12.5, height: 1.5, color: T.InkSecondary);
+    final Muted = TextStyle(
+      fontSize: 13,
+      height: 1.5,
+      color: Color.lerp(T.InkSecondary, T.Ink, .3),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -186,7 +184,7 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
             padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
             child: Row(
               children: [
-                Icon(WorkspaceSymbols.Tablet, color: T.Accent, size: 22),
+                const FluentLineIcon(WorkspaceSymbols.Tablet, SizeValue: 18),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -246,7 +244,7 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
             Padding(
               padding: const EdgeInsets.fromLTRB(17, 5, 16, 12),
               child: Text(
-                Mobile.isEmpty ? '登录同一账号或配对后，手机和平板会显示在这里。' : '暂未发现在线的手机或平板',
+                Mobile.isEmpty ? '配对或登录同一账号后即可看到移动设备。' : '暂未发现在线的手机或平板',
                 style: Muted,
               ),
             )
@@ -342,7 +340,7 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
         ? '请先在电脑上开启本机接收。'
         : !View.VirtualAvailable
         ? '请先在本机接收中检查虚拟显示驱动。'
-        : '在「${Device.Name}」打开 LanRemote，进入「我的设备」。找不到这台电脑时，请先配对或登录同一账号。';
+        : '在「${Device.Name}」打开 PaperKite，进入「我的设备」。找不到这台电脑时，请先配对或登录同一账号。';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Material(
@@ -366,7 +364,7 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
                         color: T.SubCard,
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child: OsDeviceIcon(Device.System, SizeValue: 18),
+                      child: OsDeviceIcon(Device.System, SizeValue: 16),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -425,7 +423,12 @@ class _WirelessDisplayFlyoutState extends State<WirelessDisplayFlyout> {
       padding: const EdgeInsets.fromLTRB(18, 11, 16, 10),
       child: Row(
         children: [
-          Icon(Symbol, size: 17, color: T.InkSecondary),
+          FluentLineIcon(
+            Symbol,
+            SizeValue: 16,
+            Disabled: Action == null,
+            ColorValue: Action == null ? T.InkTertiary : null,
+          ),
           const SizedBox(width: 11),
           Expanded(
             child: Text(

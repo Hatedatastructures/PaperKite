@@ -15,6 +15,7 @@ class WindowsDevicesWorkbench extends StatefulWidget {
   const WindowsDevicesWorkbench({
     super.key,
     required this.Model,
+    required this.Visible,
     required this.Search,
     required this.FocusValue,
     required this.SelectedId,
@@ -22,7 +23,10 @@ class WindowsDevicesWorkbench extends StatefulWidget {
     required this.DeviceRail,
     required this.Select,
     required this.ShowDirectory,
+    required this.Receive,
+    required this.OpenNetwork,
     required this.Add,
+    required this.Paste,
     required this.Manage,
     this.SessionBanner,
     this.FeedbackBanner,
@@ -33,9 +37,9 @@ class WindowsDevicesWorkbench extends StatefulWidget {
   final TextEditingController Search;
   final FocusNode FocusValue;
   final Object? SelectedId;
-  final bool Browse, DeviceRail;
+  final bool Browse, DeviceRail, Visible;
   final ValueChanged<RemoteDevice> Select;
-  final VoidCallback ShowDirectory, Add;
+  final VoidCallback ShowDirectory, OpenNetwork, Add, Paste, Receive;
   final DeviceAction Manage;
   final SessionArea? SessionBanner;
   final Widget? FeedbackBanner, ConnectionIssueBanner;
@@ -76,6 +80,7 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
             );
             final Embed =
                 Selected != null &&
+                !Selected.PhoneHost &&
                 Bounds.maxWidth >= 480 * Scale &&
                 widget.SessionBanner?.CanEmbed(Selected) == true;
             final Gutter = ((Bounds.maxWidth - MaxContentWidth) / 2).clamp(
@@ -94,22 +99,6 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                   ),
                 if (!Embed && widget.SessionBanner != null)
                   widget.SessionBanner!,
-                if (Embed && View.File.Stage != 'idle')
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: WinUiSurface(
-                      Radius: 8,
-                      PaddingValue: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      Child: FileControls(
-                        widget.Model,
-                        View.Generation,
-                        InlineTransfer: true,
-                      ),
-                    ),
-                  ),
                 if (widget.FeedbackBanner case final Banner?) Banner,
                 CommandIssue(widget.Model, 'devices'),
               ],
@@ -172,8 +161,13 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                                     Model: widget.Model,
                                     View: View,
                                     Device: Selected,
+                                    Visible: widget.Visible,
+                                    OpenNetwork: widget.OpenNetwork,
                                     Session: Embed
                                         ? widget.SessionBanner!.OnDeviceCover()
+                                        : null,
+                                    OpenSessionFiles: Embed
+                                        ? widget.SessionBanner!.OpenFiles
                                         : null,
                                     Manage: widget.Manage,
                                   )
@@ -181,6 +175,9 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                                     View: View,
                                     PageHeight: Bounds.maxHeight,
                                     Add: widget.Add,
+                                    Paste: widget.Paste,
+                                    Receive: widget.Receive,
+                                    OpenNetwork: widget.OpenNetwork,
                                   ),
                           ),
                       ],
@@ -219,7 +216,7 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                 child: Tooltip(
                   message: Device == null
                       ? Title
-                      : '$Title · ${Device.Availability}',
+                      : '$Title · ${Device.PhoneHost ? Device.Availability : View.Presence(Device)}',
                   excludeFromSemantics: true,
                   child: WinUiPage.Title(context, Title),
                 ),
@@ -235,6 +232,20 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
             ],
           ),
         ),
+        if (Device != null && Wide && View.CanConnect) ...[
+          WinUiIconButton(
+            Label: '添加设备',
+            IconValue: WorkspaceSymbols.Plus,
+            OnPressed: widget.Add,
+          ),
+        ],
+        if (Device != null && !Device.PhoneHost) ...[
+          const SizedBox(width: 12),
+          WinUiStatusBadge(
+            Label: View.Presence(Device),
+            Active: View.IsOnline(Device),
+          ),
+        ],
         if (Device != null && Device.PhoneHost) ...[
           const SizedBox(width: 6),
           PhoneActivationButton(

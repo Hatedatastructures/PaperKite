@@ -11,16 +11,27 @@ class WindowsSettingsPanel extends StatefulWidget {
     required this.General,
     required this.Network,
     required this.Device,
+    this.NetworkRequest = 0,
   });
 
   final List<Widget> General, Network, Device;
+  final int NetworkRequest;
 
   @override
   State<WindowsSettingsPanel> createState() => _WindowsSettingsPanelState();
 }
 
 class _WindowsSettingsPanelState extends State<WindowsSettingsPanel> {
-  _SettingsSection _Section = _SettingsSection.General;
+  late _SettingsSection _Section = widget.NetworkRequest > 0
+      ? _SettingsSection.Network
+      : _SettingsSection.General;
+
+  @override
+  void didUpdateWidget(WindowsSettingsPanel Old) {
+    super.didUpdateWidget(Old);
+    if (Old.NetworkRequest != widget.NetworkRequest)
+      _Section = _SettingsSection.Network;
+  }
 
   @override
   Widget build(BuildContext Context) {

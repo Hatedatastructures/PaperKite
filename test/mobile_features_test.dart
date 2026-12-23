@@ -3,20 +3,20 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/theme/coloros_style.dart';
-import 'package:lanremote_workspace/mobile/tools/dev_preview_page.dart';
-import 'package:lanremote_workspace/mobile/desktop/game_overlay.dart';
-import 'package:lanremote_workspace/mobile/core/lan_link.dart';
-import 'package:lanremote_workspace/mobile/core/live_island.dart';
-import 'package:lanremote_workspace/mobile/home/mobile_home.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/core/native_bridges.dart';
-import 'package:lanremote_workspace/mobile/pairing/qr_scanner_page.dart';
-import 'package:lanremote_workspace/mobile/core/relay.dart';
-import 'package:lanremote_workspace/mobile/core/task_center.dart';
-import 'package:lanremote_workspace/mobile/terminal/terminal_client.dart';
-import 'package:lanremote_workspace/mobile/core/transfer_queue.dart';
-import 'package:lanremote_workspace/mobile/core/udp_lan_discovery.dart';
+import 'package:paperkite_workspace/mobile/theme/coloros_style.dart';
+import 'package:paperkite_workspace/mobile/tools/dev_preview_page.dart';
+import 'package:paperkite_workspace/mobile/desktop/game_overlay.dart';
+import 'package:paperkite_workspace/mobile/core/lan_link.dart';
+import 'package:paperkite_workspace/mobile/core/live_island.dart';
+import 'package:paperkite_workspace/mobile/home/mobile_home.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/native_bridges.dart';
+import 'package:paperkite_workspace/mobile/pairing/qr_scanner_page.dart';
+import 'package:paperkite_workspace/mobile/core/relay.dart';
+import 'package:paperkite_workspace/mobile/core/task_center.dart';
+import 'package:paperkite_workspace/mobile/terminal/terminal_client.dart';
+import 'package:paperkite_workspace/mobile/core/transfer_queue.dart';
+import 'package:paperkite_workspace/mobile/core/udp_lan_discovery.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -254,10 +254,10 @@ void main() {
   });
 
   test('QrScannerPage corner mapping fits small/large QR codes accurately within viewport', () {
-    expect(IsLanRemotePairCode('LR1:192.168.3.75:45862:aa:bb'), isTrue);
-    expect(IsLanRemotePairCode('LR2:192.168.3.75:443:aa:bb:cc'), isTrue);
-    expect(IsLanRemotePairCode('12345678'), isTrue);
-    expect(IsLanRemotePairCode('https://example.com'), isFalse);
+    expect(IsPairingCode('LR1:192.168.3.75:45862:aa:bb'), isTrue);
+    expect(IsPairingCode('LR2:192.168.3.75:443:aa:bb:cc'), isTrue);
+    expect(IsPairingCode('12345678'), isTrue);
+    expect(IsPairingCode('https://example.com'), isFalse);
 
     // Small QR code located in top-left quadrant of 720x1280 portrait camera frame
     final SmallRect = MapBarcodeCornersToViewport(

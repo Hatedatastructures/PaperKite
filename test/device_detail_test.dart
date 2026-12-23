@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/theme/coloros_style.dart';
-import 'package:lanremote_workspace/mobile/device/device_detail_page.dart';
-import 'package:lanremote_workspace/mobile/core/device_directory.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/theme/coloros_style.dart';
+import 'package:paperkite_workspace/mobile/device/device_detail_page.dart';
+import 'package:paperkite_workspace/mobile/core/device_directory.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {

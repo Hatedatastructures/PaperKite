@@ -144,14 +144,15 @@ jobs:
         run: |
           VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           mkdir -p dist/android
-          APK="dist/android/LanRemote-${VERSION}-android-arm64.apk"
+          APK="dist/android/PaperKite-${VERSION}-android-arm64.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
           (cd dist/android && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lanremote-android-apk
-          path: dist/android/*
+          name: paperkite-android-apk
+          path: dist/android/PaperKite-*-android-arm64.apk*
+          if-no-files-found: error
           retention-days: 14
 
   linux-viewer:
@@ -185,8 +186,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lanremote-linux-deb
-          path: dist/linux/*
+          name: paperkite-linux-deb
+          path: dist/linux/PaperKite-Viewer-*-linux-amd64.deb*
+          if-no-files-found: error
           retention-days: 14
 
   windows-client:
@@ -296,7 +298,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cmake --preset windows-x64-shell -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_receiver_view_tests LanRemoteReceiverService LanRemoteReceiverAgent
+          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_receiver_view_tests PaperKiteReceiverService PaperKiteReceiverAgent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "C:\deps\openssl-msvc\bin;C:\deps\gst-msvc\bin;$env:PATH"
           foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_regression_tests.exe', 'lr_win_input_tests.exe', 'lr_fast_input_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
@@ -340,11 +342,14 @@ jobs:
           $wixDll = Get-ChildItem -Path (Join-Path $wixRoot 'tool') -Recurse -Filter 'wix.dll' | Select-Object -First 1 -ExpandProperty FullName
           $fwDll = Get-ChildItem -Path (Join-Path $wixRoot 'firewall') -Recurse -Filter 'WixToolset.Firewall.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
           $utilDll = Get-ChildItem -Path (Join-Path $wixRoot 'util') -Recurse -Filter 'WixToolset.Util.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
-          $zipArchive = Get-ChildItem -Path 'dist\windows' -Filter 'LanRemote-*-win11-x64.zip' | Select-Object -First 1 -ExpandProperty FullName
+          $version = (Select-String -LiteralPath 'pubspec.yaml' -Pattern '^version:\s*(\d+\.\d+\.\d+)').Matches.Groups[1].Value
+          $zipArchive = "dist\windows\PaperKite-$version-win11-x64.zip"
+          .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $zipArchive -Mode Integrity
           .\scripts\Package\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lanremote-windows-x64
-          path: dist/windows/*
+          name: paperkite-windows-x64
+          path: dist/windows/PaperKite-*-win11-x64.*
+          if-no-files-found: error
           retention-days: 14

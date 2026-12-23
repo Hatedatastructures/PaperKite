@@ -11,6 +11,7 @@
 #include "PreviewSnapshot.hpp"
 #include "PrivacyScreen.hpp"
 #include "Runtime/Helpers.hpp"
+#include "runtime/ConnectionJournal.hpp"
 #include "Runtime/InputRoute.hpp"
 
 #include <array>
@@ -55,6 +56,7 @@ namespace lr::windows
         TlsContext Server;
         TlsContext Client;
         std::filesystem::path DiagnosticPath;
+        ConnectionJournal Journal;
         Bytes PairReceipts;
         asio::io_context Io;
         asio::executor_work_guard<asio::io_context::executor_type> KeepAlive;
@@ -63,10 +65,28 @@ namespace lr::windows
         std::shared_ptr<Tcp::acceptor> Listener;
         std::shared_ptr<Tcp::acceptor> PairListener;
         std::optional<Interface> ListenInterface;
+        std::optional<Interface> TailnetCandidate_;
+        std::optional<Interface> TailnetBound_;
+        std::shared_ptr<Tcp::acceptor> TailnetListener_;
+        std::shared_ptr<Tcp::acceptor> TailnetPairListener_;
+        std::vector<std::weak_ptr<ControlChannel>> TailnetChannels_;
         std::vector<std::shared_ptr<ControlChannel>> Incoming;
         std::shared_ptr<ControlChannel> PairingClient;
+        /** @brief 各类一次性查询独占通道，切换封面不取消用户正在打开的硬件详情。 */
+        struct DeviceQuery
+        {
+            Kind Request;
+            std::shared_ptr<ControlChannel> Wire;
+            Digest Peer{};
+
+            auto Stop() -> void;
+        };
+        DeviceQuery Hardware_{Kind::HostInfoReq, {}};
+        DeviceQuery Wallpaper_{Kind::PreviewSnapshotReq, {}};
         bool PairingCancelled = false;
         std::string PairedDevice;
+        std::int64_t PairRequestId = 0;
+        std::string PairedId;
         std::shared_ptr<HubLink> Registration;
         std::shared_ptr<HubLink> EnrollmentLink;
         asio::steady_timer HubRetry{Io};
@@ -94,6 +114,14 @@ namespace lr::windows
         terminal::TerminalHost Terminals{[this] { Update(); }, InputDesktopIsDefault};
         PrivacyController Privacy_;
         PreviewSampler Preview_;
+        struct WallpaperCache
+        {
+            std::mutex Mutex;
+            PreviewSampler Sampler;
+            PreviewSampler Detail{WallpaperSize::Detail};
+            PreviewSampler Native{WallpaperSize::Native};
+        };
+        std::shared_ptr<WallpaperCache> WallpaperCache_ = std::make_shared<WallpaperCache>();
         DevPreviewHost DevPreview_;
         GameLibrary Games_;
         PairingWindow Tokens;
@@ -111,6 +139,8 @@ namespace lr::windows
         std::string Status;
         bool Closing = false;
         std::atomic_bool LocalInteraction{false};
+        std::mutex InteractionMutex;
+        bool UserDialog = false, FilePrompt = false;
         std::atomic<std::uint64_t> InputGeneration{0};
         // 同一把锁排序快通道首发和普通通道入队，重传在发送器内部调度。
         std::mutex InputMutex;
@@ -166,6 +196,9 @@ namespace lr::windows
             -> void;
         auto CloseDirectListener()
             -> void;
+        auto CloseTailnet() -> void;
+        auto RefreshTailnet() -> void;
+        auto BindTailnetPairing() -> void;
         auto StopListening()
             -> void;
         auto PrepareVideo(bool Sending)
@@ -173,11 +206,23 @@ namespace lr::windows
         auto Shutdown()
             -> void;
 
+        // --- DeviceHardware.cpp ---
+        struct DeviceReply
+        {
+            Message Data{};
+            std::string Error;
+        };
+        /** @brief 核对授权及指纹后请求设备信息。只有明确拒绝扩展格式的旧版可以重试小图。 */
+        auto ReadDeviceData(DeviceQuery& Query, Digest Id, std::optional<Address> Nearby,
+            std::optional<Digest> Cached = {}, WallpaperSize Size = WallpaperSize::Native)
+            -> asio::awaitable<DeviceReply>;
+
         // --- ServiceSession.cpp ---
         auto CloseSession(bool Revoking = false)
             -> void;
         auto StopFiles(runtime::Session& Current)
             -> void;
+        /** @brief 文件收发沿用当前交互桌面检查。 */
         [[nodiscard]] auto CreateFileLink()
             -> std::shared_ptr<FileLink>;
 
@@ -243,9 +288,10 @@ namespace lr::windows
         // --- Account.cpp ---
         auto AccountCommand(std::string Command, bool Directory = false)
             -> asio::awaitable<std::vector<std::string>>;
-        auto PersistAccount()
+        /** @brief 仅允许显式登录在备份损坏原件后提交新凭据，后台恢复和重试默认关闭。 */
+        auto PersistAccount(bool ExplicitLogin = false)
             -> void;
-        auto AcceptAccount(std::string User, HubAuth Auth)
+        auto AcceptAccount(std::string User, HubAuth Auth, bool ExplicitLogin = false)
             -> void;
         [[nodiscard]] auto SavedAccount() const
             -> std::pair<std::string, std::optional<Digest>>;
@@ -260,10 +306,19 @@ namespace lr::windows
             -> asio::awaitable<void>;
         auto LoadAccountLanCache()
             -> void;
-        auto SaveAccountLanCache(std::string_view User, std::optional<Digest> Secret)
+        auto SaveAccountLanCache(std::string_view User, std::optional<Digest> Secret,
+            bool ExplicitLogin = false)
             -> void;
-        auto ApplyAccountLanCredentials(std::string User, std::optional<Digest> Secret)
-            -> void;
+        /**
+         * @brief 提交局域网账号变更，持久化失败时清除内存授权。
+         * @param User 账号名，清除时为空字符串。
+         * @param Secret 已派生的凭据，清除时为空值。
+         * @param ExplicitLogin 是否由用户当前明确登录触发。
+         * @return 本次保存是否成功，与其他账号操作产生的状态消息无关。
+         */
+        auto ApplyAccountLanCredentials(std::string User, std::optional<Digest> Secret,
+            bool ExplicitLogin = false)
+            -> bool;
         [[nodiscard]] auto IsCachedAccountPeer(const Digest& PeerFp) const
             -> bool;
         auto ClearAccount()
@@ -307,7 +362,7 @@ namespace lr::windows
             -> asio::awaitable<void>;
         auto MaintainPairOffers()
             -> asio::awaitable<void>;
-        auto BeginAddPeer(std::variant<PairCode, std::string> Request)
+        auto BeginAddPeer(std::variant<PairCode, std::string> Request, std::int64_t RequestId)
             -> void;
         auto AddPeer(std::shared_ptr<ControlChannel> Wire, std::variant<PairCode, std::string> Request)
             -> asio::awaitable<void>;
@@ -338,7 +393,7 @@ namespace lr::windows
             runtime::Session& Current, IPv4 Local)
             -> asio::awaitable<std::string>;
         auto WaitForMedia(media::Endpoint& Endpoint, const std::shared_ptr<ControlChannel>& Wire,
-            bool RequireFrames)
+            bool RequireFrames, bool WatchDirectVideo = false)
             -> asio::awaitable<void>;
         auto StartDisplayCapture(media::Options Setup, const std::shared_ptr<runtime::Session>& Current,
             bool Virtual, bool GatherEarly)
@@ -387,7 +442,7 @@ namespace lr::windows
             -> asio::awaitable<void>;
 
         // --- HostSession.cpp ---
-        [[nodiscard]] auto CanSkipPairedConsent(const Peer& PeerInfo) const
+        [[nodiscard]] auto CanSkipPairedConsent(const Peer& PeerInfo, const std::shared_ptr<ControlChannel>& Wire) const
             -> bool;
         auto PaceFiles(runtime::Session& Current) const
             -> void;
@@ -404,6 +459,9 @@ namespace lr::windows
         // --- ViewerStreams.cpp ---
         auto ViewFiles(std::shared_ptr<runtime::Session> Current, std::shared_ptr<FileLink> FileLink,
             Address TargetAddress, IPv4 Local, Digest Token)
+            -> asio::awaitable<void>;
+        /** @brief 运行不创建画面与输入权限的独立文件会话，直到对端关闭或本端取消。 */
+        auto ViewFileSession(std::shared_ptr<runtime::Session> Current, Address Target)
             -> asio::awaitable<void>;
         auto ViewDisplayStream(runtime::Session& Main, unsigned Id, void* Window, VideoConfig Video,
             IPv4 Local, IPv4 Remote, const media::IceConfig& Ice,

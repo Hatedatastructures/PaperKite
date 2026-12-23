@@ -161,14 +161,6 @@ namespace workspace
     [[nodiscard]] auto RunVirtualDriverInstaller(HWND Owner, const VirtualDriverFiles& Files)
         -> std::string;
 
-    /** @brief 读取 Windows 当前系统透明效果开关（高对比度下强制关闭）。 */
-    [[nodiscard]] auto LocalSystemTransparent()
-        -> bool;
-
-    /** @brief 读取 Windows DWM 系统主题强调色（ARGB 格式）。 */
-    [[nodiscard]] auto LocalSystemAccent()
-        -> std::int32_t;
-
     /** @brief 将网络接口索引转换为适配器 GUID 字符串。 */
     [[nodiscard]] auto AdapterGuid(unsigned Index)
         -> std::string;
@@ -177,7 +169,7 @@ namespace workspace
     [[nodiscard]] auto RemoteInputNotice(const lr::windows::SessionInfo& Info)
         -> std::wstring_view;
 
-    /** @brief 解析并创建截屏或录屏对应的 LanRemote 输出目录。 */
+    /** @brief 解析并创建截屏或录屏对应的 PaperKite 输出目录。 */
     [[nodiscard]] auto MediaOutputDirectory(REFKNOWNFOLDERID FolderId)
         -> std::filesystem::path;
 

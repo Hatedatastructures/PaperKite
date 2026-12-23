@@ -63,6 +63,7 @@ namespace lr::windows::runtime
 
     // The offer is authenticated by the control channel. Old clients ignore these SDP attributes.
     inline constexpr std::string_view LiveVideoAttribute = "a=x-lanremote-video-format:1\r\n";
+    inline constexpr std::string_view DamageAttribute = "a=x-paperkite-damage:1\r\n";
     inline constexpr std::string_view VideoProbeAttribute = "a=x-lanremote-video-probe:1\r\n";
     inline constexpr std::string_view DisplayRestartAttribute = "a=x-lanremote-display-restart:1\r\n";
     inline constexpr std::string_view DirectVideoOfferPrefix = "a=x-lanremote-direct-video:";
@@ -155,6 +156,9 @@ namespace lr::windows::runtime
         Clock::time_point NextClipboardSample{};
         bool LanAccountAuth = false;
         bool TrustedLanAuth = false;
+        bool DiscoveredLan = false;
+        IPv4 TailnetHint{};
+        bool DirectVideo = false;
         bool RichClipboardSupported = false;
         std::uint32_t LastClipboardSeq = 0;
         std::optional<Digest> LastSyncedClipboardHash;
@@ -180,6 +184,10 @@ namespace lr::windows::runtime
         bool RefreshDisplayStreams = false;
         std::vector<std::pair<unsigned, unsigned>> PendingDisplayRates;
         std::optional<std::uint8_t> NextStreamPerf;
+        auto QueuePerformance() -> void
+        {
+            NextStreamPerf = static_cast<std::uint8_t>((Info.FullFps ? 1u : 0u) | (Info.FullBitrate ? 2u : 0u));
+        }
         std::unique_ptr<VoiceMicSender> VoiceMic;
         std::mutex VoiceQueueMutex;
         std::deque<Bytes> PendingVoiceFrames;
@@ -320,6 +328,7 @@ namespace lr::windows::runtime
         bool ClipboardAllowed = true;
         bool WorkspaceAuthorized = false;
         bool LanAccountAuthorized = false;
+        bool StandardLanVideo = false;
     };
 
     /** @brief 被控端允许短暂免确认重连的媒体恢复令牌。 */
@@ -329,6 +338,7 @@ namespace lr::windows::runtime
         Digest Token{};
         Clock::time_point Until{};
         SessionTool Tool = SessionTool::Desktop;
+        bool StandardLanVideo = false;
     };
 
     /** @brief 被控端采集准备阶段生成的显示、虚拟屏及码率计划。 */
@@ -395,9 +405,13 @@ namespace lr::windows::runtime
     {
         std::shared_ptr<Session> ActiveSession;
         lr::Address TargetAddress{};
+        // 选路时已核验的直连网卡只用一次，重连重新核验。
+        std::optional<Interface> InitialRoute;
         void* Window = nullptr;
         Clock::time_point RetryUntil{};
         bool Fallback = false;
+        // 同一观看会话只因直连视频丢失尝试一次本地 WebRTC 恢复，防止反复重建。
+        bool RetriedLanVideo = false;
         ConnectionOrigin Origin = ConnectionOrigin::Paired;
         bool LanAccount = false;
         bool TrustedLan = false;
@@ -440,6 +454,9 @@ namespace lr::windows::runtime
         bool Lan = false;
         bool ViaHub = false;
         bool NextRoute = false;
+        // 仅首次 TCP 拨号或寻找本机直连网卡时为真。进入 TLS 握手后不得因身份失败换路。
+        bool DialingLan = false;
+        bool DirectVideo = false;
         bool Extended = false;
         bool Reuse = false;
         std::shared_ptr<ControlChannel> Wire;

@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'tokens.dart';
@@ -8,8 +10,14 @@ abstract final class WinUiPage {
   static const Top = 14.0;
   static const HeaderGap = 18.0;
 
-  static double Gutter(BuildContext Context) =>
-      MediaQuery.sizeOf(Context).width >= 760 ? 26 : 16;
+  static double Gutter(BuildContext Context) {
+    final Width = MediaQuery.sizeOf(Context).width;
+    return Width >= 900
+        ? 38
+        : Width >= 760
+        ? 26
+        : 16;
+  }
 
   static Widget Title(BuildContext Context, String Label) => Semantics(
     header: true,
@@ -27,34 +35,82 @@ abstract final class WinUiPage {
   );
 }
 
-/// 侧栏背景（开启系统透明效果时透出 Win11 原生 Mica 云母质感，关闭时平滑退回纯实底）。
-class WinUiColorOsBackdrop extends StatelessWidget {
-  const WinUiColorOsBackdrop({super.key, required this.Child});
+/// 仅浮层采样应用内的下方内容，关闭系统透明效果后不再执行背景模糊。
+class WinUiFlyout extends StatelessWidget {
+  const WinUiFlyout({
+    super.key,
+    required this.Child,
+    this.Radius = 8,
+    this.Opaque = false,
+  });
 
   final Widget Child;
+  final double Radius;
+  final bool Opaque;
+  static final _Blur = ImageFilter.blur(sigmaX: 18, sigmaY: 18);
 
   @override
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
-    return ValueListenableBuilder<bool>(
-      valueListenable: WinUiSystemTransparency,
-      builder: (Context, Transparent, _) {
-        if (Transparent) {
-          return ColoredBox(color: Colors.transparent, child: Child);
-        }
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [T.MicaBase, T.MicaAlt],
-            ),
-          ),
-          child: Child,
-        );
-      },
+    final Glass = !Opaque && FluentTokensScope.UseGlass(Context);
+    final Contrast = MediaQuery.highContrastOf(Context);
+    final Corners = BorderRadius.circular(Radius);
+    final Surface = ColoredBox(
+      color: T.FlyoutFill(Glass),
+      child: Material(
+        type: MaterialType.transparency,
+        shape: RoundedRectangleBorder(
+          borderRadius: Corners,
+          side: BorderSide(color: Contrast ? T.Ink : T.FlyoutStroke),
+        ),
+        child: Child,
+      ),
+    );
+    return ClipRRect(
+      borderRadius: Corners,
+      child: Opaque
+          ? Surface
+          : BackdropFilter(enabled: Glass, filter: _Blur, child: Surface),
     );
   }
+}
+
+/// 保留 PopupMenuButton 的定位、键盘、焦点恢复及各 PopupMenuItem 自身的语义。
+/// 一组命令共享一个模糊区域，避免每一行独立取样出现接缝。
+class WinUiMenuGroup<T> extends PopupMenuEntry<T> {
+  const WinUiMenuGroup({super.key, required this.Items});
+  final List<PopupMenuEntry<T>> Items;
+
+  @override
+  double get height => Items.fold<double>(8, (Sum, Item) => Sum + Item.height);
+
+  @override
+  bool represents(T? Value) => Items.any((Item) => Item.represents(Value));
+
+  @override
+  State<WinUiMenuGroup<T>> createState() => _WinUiMenuGroupState<T>();
+}
+
+class _WinUiMenuGroupState<T> extends State<WinUiMenuGroup<T>> {
+  @override
+  Widget build(BuildContext Context) => WinUiFlyout(
+    Child: Padding(
+      padding: const EdgeInsets.all(4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final Item in widget.Items)
+            Material(
+              type: MaterialType.transparency,
+              borderRadius: BorderRadius.circular(5),
+              clipBehavior: Clip.antiAlias,
+              child: Item,
+            ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// WinUI 3 TextBox 边框：4px 圆角 + 细描边 + 底部强调线。
@@ -139,7 +195,7 @@ class WinUiSurface extends StatelessWidget {
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
     return Material(
-      color: Background ?? T.CardBg,
+      color: Background ?? T.CardFill(Context),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Radius),
         side: BorderSide(color: BorderColor ?? T.CardStroke),
@@ -282,7 +338,7 @@ class WinUiKeyValueRow extends StatelessWidget {
 BoxDecoration WinUiCardDecoration(BuildContext Context, {double Radius = 10}) {
   final T = FluentTokens.FromContext(Context);
   return BoxDecoration(
-    color: T.CardBg,
+    color: T.CardFill(Context),
     borderRadius: BorderRadius.circular(Radius),
     border: Border.all(color: T.CardStroke),
   );

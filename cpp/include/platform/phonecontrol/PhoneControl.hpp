@@ -67,6 +67,13 @@ namespace lr::phone
         auto Connect(PhoneConnectOptions Options)
             -> void;
 
+        /**
+         * @brief 异步更新正在创建或已打开的手机窗口，可从工作区线程调用。
+         * @param Dark 是否使用深色主题。下次连接使用新连接参数中的初始主题。
+         */
+        auto SetDarkTheme(bool Dark)
+            -> void;
+
         /** @brief 主动断开当前手机远控会话并关闭控制窗口（手机自动恢复亮屏）。 */
         auto Disconnect()
             -> void;

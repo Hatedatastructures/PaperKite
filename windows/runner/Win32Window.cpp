@@ -2,9 +2,9 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
-#include <algorithm>
 
 #include "Resource.h"
+#include "WorkspaceFrame.hpp"
 
 namespace
 {
@@ -33,33 +33,18 @@ namespace
 
     using EnableNonClientDpiScaling = BOOL __stdcall(HWND Hwnd);
 
-    /// 按目标显示器缩放工作区。小屏保持比例，避免遮挡任务栏。
+    /// 读取目标显示器的物理工作区，热插拔期间回退到主显示器。
     /// @param Monitor 目标显示器。
-    /// @param Dpi 目标显示器的有效 DPI。
-    /// @param Anchor 迁移时系统建议的左上角，首次创建时为空。
-    /// @return 屏幕坐标下的外框矩形。
-    [[nodiscard]] auto WorkspaceFrame(HMONITOR Monitor, UINT Dpi, const RECT* Anchor = nullptr) noexcept
+    /// @return 屏幕坐标下扣除任务栏后的矩形。
+    [[nodiscard]] auto WorkspaceArea(HMONITOR Monitor) noexcept
         -> RECT
     {
-        constexpr LONG WidthDip = 848;
-        constexpr LONG HeightDip = 584;
         MONITORINFO Info{sizeof(Info)};
-        if (!GetMonitorInfoW(Monitor, &Info))
+        if (!GetMonitorInfoW(Monitor, &Info) && !SystemParametersInfoW(SPI_GETWORKAREA, 0, &Info.rcWork, 0))
         {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &Info.rcWork, 0);
+            return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
         }
-        const auto& Work = Info.rcWork;
-        const auto Width = std::max(1L, Work.right - Work.left);
-        const auto Height = std::max(1L, Work.bottom - Work.top);
-        const auto Scale = std::min({(Dpi ? Dpi : 96) / 96.0,
-            static_cast<double>(Width) / WidthDip, static_cast<double>(Height) / HeightDip});
-        const auto Cx = std::max(1L, static_cast<LONG>(WidthDip * Scale + 0.5));
-        const auto Cy = std::max(1L, static_cast<LONG>(HeightDip * Scale + 0.5));
-        const auto X = Anchor ? std::clamp(Anchor->left, Work.left, Work.left + Width - Cx)
-                              : Work.left + (Width - Cx) / 2;
-        const auto Y = Anchor ? std::clamp(Anchor->top, Work.top, Work.top + Height - Cy)
-                              : Work.top + (Height - Cy) / 2;
-        return {X, Y, X + Cx, Y + Cy};
+        return Info.rcWork;
     }
 
     // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -150,8 +135,11 @@ Win32Window::Win32Window()
 
 Win32Window::~Win32Window()
 {
-    --GActiveWindowCount;
     Destroy();
+    if (--GActiveWindowCount == 0)
+    {
+        WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
+    }
 }
 
 auto Win32Window::CreateWorkspace(const std::wstring& Title)
@@ -162,7 +150,8 @@ auto Win32Window::CreateWorkspace(const std::wstring& Title)
     const wchar_t* WindowClass = WindowClassRegistrar::GetInstance()->GetWindowClass();
 
     const auto Monitor = MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY);
-    const auto Frame = WorkspaceFrame(Monitor, FlutterDesktopGetDpiForMonitor(Monitor));
+    const auto Frame = lr::windows::detail::WorkspaceFrame(WorkspaceArea(Monitor),
+        FlutterDesktopGetDpiForMonitor(Monitor));
     WorkspaceSize_ = {Frame.right - Frame.left, Frame.bottom - Frame.top};
     constexpr DWORD Style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     HWND Window = CreateWindowW(WindowClass, Title.c_str(), Style, Frame.left, Frame.top,
@@ -175,7 +164,50 @@ auto Win32Window::CreateWorkspace(const std::wstring& Title)
 
     UpdateTheme(Window);
 
-    return OnCreate();
+    if (OnCreate())
+    {
+        return true;
+    }
+    Destroy();
+    return false;
+}
+
+auto Win32Window::FitWorkspace(UINT Dpi, const RECT* Suggested) noexcept
+    -> void
+{
+    if (!WorkspaceSize_.cx || FittingWorkspace_ || (MovingWorkspace_ && !Suggested) || IsIconic(WindowHandle))
+    {
+        return;
+    }
+    RECT Frame{};
+    if (Suggested)
+    {
+        Frame = *Suggested;
+    }
+    else if (!GetWindowRect(WindowHandle, &Frame))
+    {
+        return;
+    }
+    const auto Monitor = MonitorFromRect(&Frame, MONITOR_DEFAULTTONEAREST);
+    if (!Dpi)
+    {
+        Dpi = GetDpiForWindow(WindowHandle);
+    }
+    const auto Target = lr::windows::detail::WorkspaceFrame(WorkspaceArea(Monitor), Dpi, &Frame);
+    // WM_WINDOWPOSCHANGING 和 WM_GETMINMAXINFO 必须先看到新尺寸。
+    WorkspaceSize_ = {Target.right - Target.left, Target.bottom - Target.top};
+    if (!Suggested && EqualRect(&Target, &Frame))
+    {
+        return;
+    }
+    if (!MovingWorkspace_)
+    {
+        Frame = Target;
+    }
+    FittingWorkspace_ = true;
+    SetWindowPos(WindowHandle, nullptr, Frame.left, Frame.top, WorkspaceSize_.cx, WorkspaceSize_.cy,
+        SWP_NOZORDER | SWP_NOACTIVATE);
+    FittingWorkspace_ = false;
 }
 
 bool Win32Window::Show()
@@ -232,13 +264,18 @@ Win32Window::MessageHandler(HWND Hwnd, UINT const Message, WPARAM const Wparam, 
     switch (Message)
     {
     case WM_DESTROY:
-        WindowHandle = nullptr;
-        Destroy();
+        ChildContent = nullptr;
+        OnDestroy();
         if (QuitOnClose)
         {
             PostQuitMessage(0);
         }
         return 0;
+
+    case WM_NCDESTROY:
+        SetWindowLongPtr(Hwnd, GWLP_USERDATA, 0);
+        WindowHandle = nullptr;
+        break;
 
     case WM_GETMINMAXINFO:
         if (WorkspaceSize_.cx)
@@ -273,37 +310,50 @@ Win32Window::MessageHandler(HWND Hwnd, UINT const Message, WPARAM const Wparam, 
             return 0;
         }
         break;
-    case WM_DISPLAYCHANGE:
-    case WM_SETTINGCHANGE:
+    case WM_ENTERSIZEMOVE:
+        MovingWorkspace_ = WorkspaceSize_.cx != 0;
+        break;
     case WM_EXITSIZEMOVE:
+        MovingWorkspace_ = false;
+        FitWorkspace();
+        break;
+    case WM_MOVE: // 同 DPI 的快捷键跨屏移动可能没有 WM_DPICHANGED 或 WM_EXITSIZEMOVE。
+    case WM_DISPLAYCHANGE:
+        FitWorkspace();
+        break;
+    case WM_SETTINGCHANGE:
+        if (Wparam == SPI_SETWORKAREA)
+        {
+            FitWorkspace();
+        }
+        break;
+    case WM_SHOWWINDOW:
+        if (Wparam)
+        {
+            FitWorkspace();
+        }
+        break;
     case WM_DPICHANGED: {
-        RECT Frame{};
-        if (Message == WM_DPICHANGED)
-        {
-            Frame = *reinterpret_cast<const RECT*>(Lparam);
-        }
-        else if (!WorkspaceSize_.cx || IsIconic(Hwnd) ||
-            (Message == WM_SETTINGCHANGE && Wparam != SPI_SETWORKAREA) || !GetWindowRect(Hwnd, &Frame))
-        {
-            break;
-        }
+        const auto& Frame = *reinterpret_cast<const RECT*>(Lparam);
         if (WorkspaceSize_.cx)
         {
-            const auto Monitor = MonitorFromRect(&Frame, MONITOR_DEFAULTTONEAREST);
-            const auto Dpi = Message == WM_DPICHANGED ? LOWORD(Wparam) : GetDpiForWindow(Hwnd);
-            const auto Target = WorkspaceFrame(Monitor, Dpi, &Frame);
-            WorkspaceSize_ = {Target.right - Target.left, Target.bottom - Target.top};
-            if (Message != WM_DPICHANGED && EqualRect(&Target, &Frame))
-            {
-                break;
-            }
-            Frame = Target;
+            FitWorkspace(LOWORD(Wparam), &Frame);
+            return 0;
         }
         SetWindowPos(Hwnd, nullptr, Frame.left, Frame.top, Frame.right - Frame.left, Frame.bottom - Frame.top,
             SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
     case WM_SIZE: {
+        if (WorkspaceSize_.cx && Wparam == SIZE_MINIMIZED)
+        {
+            // 保留 Flutter 子视图的正常尺寸，恢复时再按最新工作区排版。
+            return 0;
+        }
+        if (Wparam == SIZE_RESTORED)
+        {
+            FitWorkspace();
+        }
         RECT Rect = GetClientArea();
         if (ChildContent != nullptr)
         {
@@ -326,21 +376,14 @@ Win32Window::MessageHandler(HWND Hwnd, UINT const Message, WPARAM const Wparam, 
         return 0;
     }
 
-    return DefWindowProc(WindowHandle, Message, Wparam, Lparam);
+    return DefWindowProc(Hwnd, Message, Wparam, Lparam);
 }
 
 void Win32Window::Destroy()
 {
-    OnDestroy();
-
     if (WindowHandle)
     {
         DestroyWindow(WindowHandle);
-        WindowHandle = nullptr;
-    }
-    if (GActiveWindowCount == 0)
-    {
-        WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
     }
 }
 

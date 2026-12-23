@@ -12,8 +12,11 @@ namespace lr::windows
     inline constexpr wchar_t ReceiverRegistryKey[] = L"SOFTWARE\\LanRemote\\Receiver";
     inline constexpr wchar_t ReceiverOwnerValue[] = L"OwnerSid";
     inline constexpr wchar_t ReceiverProvisionValue[] = L"ProvisionConsoleOwner";
-    inline constexpr wchar_t ReceiverWindowTitle[] = L"LanRemote · 被控端管理";
-    inline constexpr wchar_t WorkspaceWindowTitle[] = L"LanRemote";
+    inline constexpr wchar_t ReceiverWindowTitle[] = L"PaperKite · 被控端管理";
+    inline constexpr wchar_t WorkspaceWindowTitle[] = L"PaperKite";
+    // 旧安装版与新便携版可能共存，窗口激活和接收管理仍需找到对方。
+    inline constexpr wchar_t LegacyReceiverWindowTitle[] = L"LanRemote · 被控端管理";
+    inline constexpr wchar_t LegacyWorkspaceWindowTitle[] = L"LanRemote";
     inline constexpr wchar_t WorkspaceWindowClass[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
     inline constexpr std::wstring_view ReceiverStopPrefix = L"Global\\LanRemote.Receiver.Stop.";
     inline constexpr wchar_t ReceiverNetworkSuffix[] = L".Network";

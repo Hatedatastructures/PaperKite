@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(LanRemote VERSION 0.6.52 LANGUAGES CXX)
+project(PaperKite VERSION 0.6.62 LANGUAGES CXX)
 
 include(CTest)
 option(LR_WINDOWS "Build the Windows transport and application support" ${WIN32})
@@ -93,12 +93,15 @@ if(LR_WINDOWS)
     target_include_directories(lr_installed_receiver PUBLIC cpp/include)
     target_compile_definitions(lr_installed_receiver PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
     target_link_libraries(lr_installed_receiver PUBLIC advapi32 shell32 ole32 uuid user32)
-    add_executable(LanRemoteReceiverService cpp/src/platform/windows/ReceiverService.cpp)
-    target_compile_definitions(LanRemoteReceiverService PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-    target_link_libraries(LanRemoteReceiverService PRIVATE lr_installed_receiver iphlpapi wtsapi32)
+    add_executable(PaperKiteReceiverService cpp/src/platform/windows/ReceiverService.cpp)
+    target_compile_definitions(PaperKiteReceiverService PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(PaperKiteReceiverService PRIVATE lr_installed_receiver iphlpapi wtsapi32)
     add_library(lr_windows STATIC
         cpp/src/platform/windows/System.cpp
         cpp/src/platform/windows/Discovery.cpp
+        cpp/src/platform/windows/Json.cpp
+        cpp/src/platform/windows/Tailnet.cpp
+        cpp/src/platform/windows/TailnetDiscovery.cpp
         cpp/src/platform/windows/Credentials.cpp
         cpp/src/platform/windows/Network.cpp
         cpp/src/platform/windows/display/Topology.cpp
@@ -117,6 +120,7 @@ if(LR_WINDOWS)
         cpp/src/platform/windows/desktop/SessionChrome.cpp
         cpp/src/platform/windows/desktop/SessionLayout.cpp
         cpp/src/platform/windows/desktop/SessionMenus.cpp
+        cpp/src/platform/windows/desktop/SessionMetrics.cpp
         cpp/src/platform/windows/desktop/SessionPaint.cpp
         cpp/src/platform/windows/desktop/SessionButtons.cpp
         cpp/src/platform/windows/desktop/SessionInput.cpp
@@ -140,6 +144,8 @@ if(LR_WINDOWS)
             cpp/src/media/SessionRecorder.cpp
             cpp/src/media/DataChannelInput.cpp
             cpp/src/media/Endpoint.cpp
+            cpp/src/media/PixelTracker.cpp
+            cpp/src/media/RegionStream.cpp
             cpp/src/media/HdrCapture.cpp
             cpp/src/media/HdrTonemap.cpp
             cpp/src/media/DxgiDuplicator.cpp
@@ -190,6 +196,7 @@ if(LR_WINDOWS)
         add_library(lr_runtime STATIC
             cpp/src/platform/windows/runtime/Account.cpp
             cpp/src/platform/windows/runtime/ClipboardSync.cpp
+            cpp/src/platform/windows/runtime/ConnectionJournal.cpp
             cpp/src/platform/windows/runtime/Helpers.cpp
             cpp/src/platform/windows/runtime/HostControl.cpp
             cpp/src/platform/windows/runtime/HostDisplay.cpp
@@ -203,6 +210,7 @@ if(LR_WINDOWS)
             cpp/src/platform/windows/runtime/InputPermit.cpp
             cpp/src/platform/windows/runtime/MediaPolicy.cpp
             cpp/src/platform/windows/runtime/Pairing.cpp
+            cpp/src/platform/windows/runtime/DeviceHardware.cpp
             cpp/src/platform/windows/runtime/DeviceList.cpp
             cpp/src/platform/windows/runtime/Service.cpp
             cpp/src/platform/windows/runtime/ServiceControl.cpp
@@ -214,6 +222,7 @@ if(LR_WINDOWS)
             cpp/src/platform/windows/runtime/ViewerStreams.cpp
             cpp/src/platform/windows/runtime/WorkspaceHub.cpp
             cpp/src/platform/windows/FileTransfer.cpp
+            cpp/src/platform/windows/ReceiverFiles.cpp
             cpp/src/platform/windows/RichClipboard.cpp
             cpp/src/platform/windows/WorkspaceText.cpp
             cpp/src/platform/windows/PortMapping.cpp
@@ -225,10 +234,10 @@ if(LR_WINDOWS)
             cpp/src/platform/windows/VoiceChannel.cpp)
         target_include_directories(lr_runtime PRIVATE
             cpp/include/platform/windows/detail)
-        target_link_libraries(lr_runtime PUBLIC lr_desktop lr_windows lr_media lr_terminal bcrypt)
-        add_executable(LanRemoteReceiverAgent cpp/src/platform/windows/ReceiverAgent.cpp
+        target_link_libraries(lr_runtime PUBLIC lr_desktop lr_windows lr_media lr_terminal bcrypt wtsapi32)
+        add_executable(PaperKiteReceiverAgent cpp/src/platform/windows/ReceiverAgent.cpp
             cpp/src/platform/windows/ReceiverProfile.cpp)
-        target_link_libraries(LanRemoteReceiverAgent PRIVATE lr_runtime lr_installed_receiver wtsapi32)
+        target_link_libraries(PaperKiteReceiverAgent PRIVATE lr_runtime lr_installed_receiver wtsapi32)
     endif()
 endif()
 

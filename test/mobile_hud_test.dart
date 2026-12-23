@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:lanremote_workspace/mobile/desktop/performance_hud.dart';
+import 'package:paperkite_workspace/mobile/desktop/performance_hud.dart';
 
 void main() {
   const Sample = DesktopTelemetry({

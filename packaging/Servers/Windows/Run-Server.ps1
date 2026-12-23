@@ -22,7 +22,7 @@ try {
         $null = $Worker.Handle
         $Processes.Add($Worker)
     }
-    Write-Host "LanRemote Hub and TURN launched. Logs are in $Logs. Press Ctrl+C to stop."
+    Write-Host "PaperKite Hub and TURN launched. Logs are in $Logs. Press Ctrl+C to stop."
     while (!$StopPath -or !(Test-Path -LiteralPath $StopPath)) {
         foreach ($Worker in $Processes) {
             if ($Worker.HasExited) {

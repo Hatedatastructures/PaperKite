@@ -399,7 +399,7 @@ namespace lr::windows
             LoggedPhase = Session.Phase;
             LoggedStatus = Latest.Status;
             LoggedInputState = InputState;
-            NextStats = Now + std::chrono::seconds(5);
+            NextStats = Now + std::chrono::seconds(30);
             SYSTEMTIME Utc{};
             GetSystemTime(&Utc);
             std::ostringstream Log;
@@ -410,41 +410,17 @@ namespace lr::windows
                 << Utc.wSecond << 'Z' << " receiving=" << Latest.Accepting
                 << " phase=" << static_cast<unsigned>(Session.Phase) << " host=" << Session.Hosting
                 << " generation=" << Session.Generation << " status=" << Category;
-            if (!Latest.Status.empty() && std::string_view(Category) == "operation")
+            // 只记固定分类，原始异常可能含路径、账号、网络地址或来自对端的字符串。
+            static const bool Detailed = GetEnvironmentVariableW(L"PAPERKITE_DIAGNOSTIC_DETAIL", nullptr, 0) > 1;
+            if (Streaming && !Detailed)
             {
-                std::string Sanitized;
-                Sanitized.reserve(std::min<std::size_t>(Latest.Status.size(), 96));
-                for (const unsigned char Ch : Latest.Status)
-                {
-                    if (Sanitized.size() >= 96)
-                    {
-                        break;
-                    }
-                    if (Ch == ' ' || Ch == '\t' || Ch == '\r' || Ch == '\n')
-                    {
-                        Sanitized.push_back('_');
-                    }
-                    else if (Ch >= 33 && Ch <= 126)
-                    {
-                        Sanitized.push_back(static_cast<char>(Ch));
-                    }
-                }
-                if (!Sanitized.empty())
-                {
-                    Log << " detail=" << Sanitized;
-                }
+                Log << std::fixed << std::setprecision(1) << " receive_fps=" << Session.ReceiveFps
+                    << " send_fps=" << Session.SendFps << " rtp_kbps=" << Session.BitrateKbps
+                    << " media_rtt_ms=" << Session.Video.MediaRttMs << " packets_lost=" << Session.Video.PacketsLost
+                    << " render_dropped=" << Session.Video.Dropped << " input_paused=" << Session.InputPaused
+                    << " input_blocked=" << Session.InputBlocked << " input_covered=" << Session.InputCovered;
             }
-            constexpr std::string_view MediaFault = "TURN media pipeline error ";
-            if (Latest.Status.starts_with(MediaFault))
-            {
-                Log << " media_fault=" << std::string_view(Latest.Status).substr(MediaFault.size());
-            }
-            else if (Latest.Status.starts_with(runtime::PresentationFault))
-            {
-                Log << " media_fault="
-                    << std::string_view(Latest.Status).substr(runtime::PresentationFault.size());
-            }
-            if (Streaming)
+            else if (Streaming)
             {
                 Log << std::fixed << std::setprecision(1) << " width=" << Session.Video.Width
                     << " height=" << Session.Video.Height << " send_fps=" << Session.SendFps
@@ -542,7 +518,7 @@ namespace lr::windows
             {
                 Log << " route=" << Routes[static_cast<unsigned>(Session.Route)];
             }
-            if (Session.TurnUdpPort)
+            if (Detailed && Session.TurnUdpPort)
             {
                 Log << " turn_udp_port=" << Session.TurnUdpPort;
             }
@@ -556,7 +532,9 @@ namespace lr::windows
                         std::scoped_lock Guard(*FileMutex);
                         std::error_code Error;
                         const auto Size = std::filesystem::file_size(Path, Error);
-                        if (!Error && Size >= 256 * 1024)
+                        constexpr std::uintmax_t Limit = 256 * 1024;
+                        if (Line.size() > Limit || (Error && Error != std::errc::no_such_file_or_directory)) return;
+                        if (!Error && Size > Limit - Line.size())
                         {
                             auto Older = Path;
                             Older += L".previous";
@@ -565,7 +543,7 @@ namespace lr::windows
                                 return;
                             }
                         }
-                        std::ofstream Out(Path, std::ios::app);
+                        std::ofstream Out(Path, std::ios::app | std::ios::binary);
                         Out << Line;
                     }
                     catch (...)

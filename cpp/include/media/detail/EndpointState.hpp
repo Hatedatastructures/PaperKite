@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include <media/DirectLan.hpp>
+#include <media/detail/Damage.hpp>
 #include <media/detail/HdrCapture.hpp>
 #include <media/detail/NativeDxgiPresenter.hpp>
 #include <media/detail/WinThreadPolicy.hpp>
@@ -224,10 +225,19 @@ namespace lr::media
         auto SampleNetwork() -> void;
         auto PollSignaling() -> void;
 
-        // DirectLan 直连视频桥接（DirectVideoBridge.cpp）
 #ifdef _WIN32
-        auto AttachDirectSender(VideoCodec Codec, bool Nvenc) -> void;
-        auto AttachDirectReceiver(VideoCodec Codec) -> void;
+        // 仅在双方协商后允许在可靠通道反向发送区域数据。
+        detail::DamageState Damage;
+        std::vector<std::uint32_t> SyntheticPixels;
+        auto PaintTestFrame(GstBuffer* Buffer) noexcept -> bool;
+        auto FilterCapture(GstBuffer* Buffer) noexcept -> bool;
+        auto ObservePicture(GstBuffer* Buffer) noexcept -> void;
+        auto PresentPicture(GstBuffer* Buffer) noexcept -> void;
+        auto SendRegion(std::span<const std::uint8_t> Data) noexcept -> bool;
+        auto ReceiveRegion(GBytes* Data) noexcept -> bool;
+        // DirectLan 直连视频桥接（DirectVideoBridge.cpp）
+        auto AttachDirectSender() -> void;
+        auto AttachDirectReceiver() -> void;
         auto StartDirectBridge() -> void;
         auto StartDirectSenderWorker() -> void;
         auto StartDirectReceiverWorker() -> void;
@@ -295,6 +305,8 @@ namespace lr::media
         std::atomic_bool DesiredCursorCapture{true};
         detail::FrameProgress Frames;
         std::atomic<std::uint64_t> RtpBytes{0};
+        std::atomic<std::uint64_t> AudioBytes{0};
+        std::atomic<std::uint64_t> InputBytes{0};
         std::atomic<std::uint64_t> AudioBuffers{0};
         std::atomic<Clock::duration::rep> FirstFrameTick{0};
         std::atomic<Clock::duration::rep> CaptureTick{0};

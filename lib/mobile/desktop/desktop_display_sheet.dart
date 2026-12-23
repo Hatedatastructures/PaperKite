@@ -652,7 +652,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                           SnackBar(
                             content: Text(
                               FileName != null
-                                  ? '已保存截屏至 相册/LanRemote/$FileName'
+                                  ? '截屏已保存到相册，文件名为 $FileName'
                                   : '截屏失败，请稍后重试',
                             ),
                             duration: const Duration(seconds: 2),

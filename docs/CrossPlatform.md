@@ -1,4 +1,4 @@
-# LanRemote 全平台架构与交互
+# PaperKite 全平台架构与交互
 
 目标是 Windows、macOS 和 Linux 提供主控与被控，Android 手机和平板、iPhone 和 iPad 先提供主控。各端沿用同一套设备身份、配对和撤销流程。当前 0.6.0 提供 Windows 主控与被控，以及 Ubuntu 24.04 x64 的局域网主控预览。账号与协助可由 Windows 客户端通过两种自建服务使用。[实际验收](Acceptance.md)
 
@@ -6,7 +6,7 @@
 
 ### 当前可执行入口
 
-[Windows 工作区](../windows/runner/Workspace/Bridge.cpp) 和 [Linux 查看端](../linux/runner/VideoWindow.cpp) 使用 Flutter 加原生窗口。Linux 按需安排 GLib 主循环回调合并移动，避免固定的 8 ms 等待。Android 原生输入和浏览器事件分别由 [Flutter 触控层](../lib/mobile/desktop/desktop_input_layer.dart) 与 [浏览器脚本](../assets/desktop/input.js) 处理。iOS 的 [AppDelegate](../ios/Runner/AppDelegate.swift) 负责网络状态和文件接口，[LanRemoteActivity](../ios/Runner/LanRemoteActivity.swift) 对接音频和手柄事件。
+[Windows 工作区](../cpp/client/Bridge.cpp) 和 [Linux 查看端](../linux/runner/VideoWindow.cpp) 使用 Flutter 加原生窗口。Linux 按需安排 GLib 主循环回调合并移动，避免固定的 8 ms 等待。Android 原生输入和浏览器事件分别由 [Flutter 触控层](../lib/mobile/desktop/desktop_input_layer.dart) 与 [浏览器脚本](../assets/desktop/input.js) 处理。iOS 的 [AppDelegate](../ios/Runner/AppDelegate.swift) 负责网络状态和文件接口，[原生桥接](../ios/Runner/LanRemoteActivity.swift) 对接音频和手柄事件。
 
 下面的平台能力表包含规划目标。共享 Dart 内核和资源可以独立验证。iOS 仍需 Xcode 编译、签名及设备验收，Linux 还需桌面会话、发现及实际网络验证。
 
@@ -22,7 +22,7 @@
 
 | 平台 | 客户端与被控端实现 | 首批实机组合和发行形式 |
 | --- | --- | --- |
-| Windows | Flutter 工作区与独立 Win32 会话。WGC、D3D11 和 Media Foundation/DXVA。保持已登录普通桌面的输入权限规则。 | 先沿用 Windows 11 x64。覆盖 Intel、AMD、NVIDIA，分开验收集显、独显、混合显卡和多 DPI。ARM64 独立验证本机构建、运行库和硬件路径。 |
+| Windows | Flutter 工作区与独立 Win32 会话。WGC、D3D11 和 Media Foundation/DXVA。双方支持时可启用[动态省流及原尺寸壁纸](Architecture.md)。保持已登录普通桌面的输入权限规则。 | 先沿用 Windows 11 x64。覆盖 Intel、AMD、NVIDIA，分开验收集显、独显、混合显卡和多 DPI。ARM64 独立验证本机构建、运行库和硬件路径。 |
 | macOS | Flutter 界面和 AppKit 会话表面。主控用 VideoToolbox。被控用 ScreenCaptureKit，需要系统录屏授权。键鼠需另授辅助功能权限。 | 先 Apple Silicon，再验 Intel x64，分别记录系统版本、外接屏和功能。提供签名、公证的应用包。 |
 | Linux | Flutter 界面。GNOME Wayland 被控使用 ScreenCast/RemoteDesktop Portal、PipeWire，按门户能力用 EIS/libei 或 D-Bus Notify。实际 Xorg 会话另验其采集和输入后端。 | Ubuntu LTS GNOME Wayland x64 先过完整流程。再覆盖 KDE Wayland、Xorg、ARM64。验收记录写明发行版、合成器、门户和显卡版本。 |
 | Android | Flutter 界面。Kotlin 接系统 DNS-SD、外接键鼠、软键盘和返回键，MediaCodec 解码到 Surface。 | ARM64 首测不同系统和芯片组合。覆盖 Pixel、三星、小米等的手机、平板与横屏/分屏，再扩展其他机型。签名 APK 和商店包逐个验收。 |
@@ -51,7 +51,7 @@ iPhone 和 iPad 的产品范围是主控。Android 被控若开展，另验屏�
 
 平板用实际窗口宽度适配左右分栏和全屏，支撑外接键鼠。改变分屏比例、设备方向和虚拟屏尺寸时更新视口与坐标。带键盘时显示可用快捷键，焦点在应用菜单期间交给本机。大小变化应保持选中的设备和实际会话。
 
-UU 当前下载中心列 Windows、macOS、Android、iOS 与 Android TV。电脑交互把进入桌面和会话中的控制中心分清楚。手机把直接触摸、指针、虚拟键位和手柄分别呈现，副屏功能给分辨率、方向、画质与触控选项。可复用的是这些可操作的步骤。Linux 桌面交付按 LanRemote 自己的测试矩阵验收。[UU 下载中心](https://uuyc.163.com/download/) · [电脑远控](https://uuyc.163.com/help/20241203/40220_1197651.html) · [移动键位](https://uuyc.163.com/features/keyboard/) · [无线副屏](https://uuyc.163.com/help/20260311/40220_1286375.html)
+UU 当前下载中心列 Windows、macOS、Android、iOS 与 Android TV。电脑交互把进入桌面和会话中的控制中心分清楚。手机把直接触摸、指针、虚拟键位和手柄分别呈现，副屏功能给分辨率、方向、画质与触控选项。可复用的是这些可操作的步骤。Linux 桌面交付按 PaperKite 自己的测试矩阵验收。[UU 下载中心](https://uuyc.163.com/download/) · [电脑远控](https://uuyc.163.com/help/20241203/40220_1197651.html) · [移动键位](https://uuyc.163.com/features/keyboard/) · [无线副屏](https://uuyc.163.com/help/20260311/40220_1286375.html)
 
 ## 实施与验收顺序
 

@@ -34,6 +34,7 @@ namespace lr::windows::runtime
         bool PhoneReady = false;
         std::string PhoneModel;
         bool HasAlias = false;
+        bool Tailnet = false;
     };
 
     /** @brief 同指纹保留本地条目，仅更新直连授权。新设备按接收服务顺序追加。 */

@@ -1,0 +1,120 @@
+#pragma once
+
+#include <base/Protocol.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace lr::media::detail
+{
+    // Only absolute SDR pixels cross this channel. The video decoder's reference pictures are never edited.
+    struct ChangedPixel
+    {
+        std::uint32_t Index, Bgra;
+    };
+
+    struct ScreenRect
+    {
+        unsigned Left, Top, Width, Height;
+        std::uint32_t Bgra;
+    };
+
+    struct ScreenDelta
+    {
+        static constexpr unsigned MaxPixels = 2048;
+        static constexpr unsigned MaxRects = 48;
+        static constexpr unsigned Header = 20;
+        static constexpr unsigned RectBytes = 11;
+        static constexpr unsigned Limit = Header + MaxRects * RectBytes;
+        static constexpr std::uint8_t Update = 1, Accepted = 2, Repair = 3;
+
+        std::uint64_t Base = 0;
+        std::uint32_t Sequence = 0;
+        unsigned Width = 0, Height = 0;
+        std::vector<ScreenRect> Rects;
+
+        [[nodiscard]] auto Build(std::span<ChangedPixel> Pixels) -> bool
+        {
+            if (!Width || !Height || Width > 16384 || Height > 16384 || Pixels.empty() ||
+                Pixels.size() > MaxPixels) return false;
+            std::ranges::sort(Pixels, {}, &ChangedPixel::Index);
+            for (std::size_t I = 0; I < Pixels.size();)
+            {
+                const auto [Index, Color] = Pixels[I++];
+                const unsigned X = Index % Width, Y = Index / Width;
+                if (Y >= Height) return false;
+                unsigned Run = 1;
+                while (I < Pixels.size() && X + Run < Width && Pixels[I].Index == Index + Run &&
+                    Pixels[I].Bgra == Color)
+                {
+                    ++I;
+                    ++Run;
+                }
+                const auto Above = std::ranges::find_if(Rects, [&](const ScreenRect& R)
+                { return R.Left == X && R.Width == Run && R.Top + R.Height == Y && R.Bgra == Color; });
+                if (Above != Rects.end()) ++Above->Height;
+                else if (Rects.size() >= MaxRects) return false;
+                else Rects.push_back({X, Y, Run, 1, Color});
+            }
+            return true;
+        }
+
+        [[nodiscard]] auto Pack(std::uint8_t Kind) const -> Bytes
+        {
+            Bytes Output{'P', 'K', 1, Kind};
+            const auto Put = [&](std::uint64_t Value, unsigned Count)
+            {
+                while (Count--) Output.push_back(static_cast<std::uint8_t>(Value >> (Count * 8)));
+            };
+            Put(Base, 8);
+            Put(Sequence, 4);
+            if (Kind == Update)
+            {
+                Put(Width, 2);
+                Put(Height, 2);
+                for (const auto& R : Rects)
+                {
+                    Put(R.Left, 2);
+                    Put(R.Top, 2);
+                    Put(R.Width, 2);
+                    Put(R.Height, 2);
+                    Put(R.Bgra, 3);
+                }
+            }
+            return Output;
+        }
+
+        [[nodiscard]] auto Read(std::span<const std::uint8_t> BytesIn) -> std::uint8_t
+        {
+            if (BytesIn.size() < 16 || BytesIn.size() > Limit || BytesIn[0] != 'P' ||
+                BytesIn[1] != 'K' || BytesIn[2] != 1) return 0;
+            std::size_t At = 4;
+            const auto Get = [&](unsigned Count)
+            {
+                std::uint32_t Value = 0;
+                while (Count--) Value = (Value << 8) | BytesIn[At++];
+                return Value;
+            };
+            Base = std::uint64_t{Get(4)} << 32;
+            Base |= Get(4);
+            Sequence = Get(4);
+            if (!Base || !Sequence) return 0;
+            if (BytesIn.size() == 16 && (BytesIn[3] == Accepted || BytesIn[3] == Repair)) return BytesIn[3];
+            if (BytesIn[3] != Update || BytesIn.size() <= Header || (BytesIn.size() - Header) % RectBytes) return 0;
+            Width = Get(2);
+            Height = Get(2);
+            if (!Width || !Height || Width > 16384 || Height > 16384) return 0;
+            unsigned Remaining = MaxPixels;
+            while (At < BytesIn.size())
+            {
+                const auto X = Get(2), Y = Get(2), W = Get(2), H = Get(2);
+                if (!W || !H || X + W > Width || Y + H > Height || W * H > Remaining) return 0;
+                Remaining -= W * H;
+                Rects.push_back({X, Y, W, H, 0xff000000u | Get(3)});
+            }
+            return Update;
+        }
+    };
+} // namespace lr::media::detail

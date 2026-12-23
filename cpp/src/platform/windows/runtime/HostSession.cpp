@@ -2,6 +2,7 @@
 
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/Display.hpp>
+#include <platform/windows/ReceiverFiles.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -15,7 +16,8 @@
 
 namespace lr::windows
 {
-    auto DesktopService::State::CanSkipPairedConsent(const Peer& PeerInfo) const
+    auto DesktopService::State::CanSkipPairedConsent(const Peer& PeerInfo,
+        const std::shared_ptr<ControlChannel>& Wire) const
         -> bool
     {
         if (Options.ManagedReceiver)
@@ -26,7 +28,9 @@ namespace lr::windows
         {
             return false;
         }
-        return Options.AutoApproveDirectSessions || PeerInfo.Direct;
+        // 便携版的同网免确认不适用于组网。只有对这台设备明确授予的访问权限可复用。
+        return PeerInfo.Direct || (Options.AutoApproveDirectSessions &&
+            std::ranges::none_of(TailnetChannels_, [&](const auto& Channel) { return Channel.lock() == Wire; }));
     }
 
     auto DesktopService::State::PaceFiles(runtime::Session& Current) const
@@ -46,7 +50,8 @@ namespace lr::windows
     {
         const auto* Saved = Trust.Find(Fingerprint);
         const bool Authorized = Saved != nullptr || LanAccountAuthorized;
-        if (!Authorized || Options.ManagedReceiver || !Options.FileTransfer ||
+        if (!Authorized || (Options.ManagedReceiver && (!Options.FileRelay || !Options.FileRelay->Enabled())) ||
+            !Options.FileTransfer || !Options.FileReceiving ||
             (!Options.TestPattern && !InputDesktopIsDefault()))
         {
             co_await Reject(Wire, Rejection::Unavailable);
@@ -59,10 +64,11 @@ namespace lr::windows
         }
         const Peer PeerInfo =
             Saved ? *Saved : Peer{Fingerprint, "Same-Account Device", {}, true, std::nullopt};
-        const bool Approved = (LanAccountAuthorized || CanSkipPairedConsent(PeerInfo))
+        const bool Approved = (LanAccountAuthorized || CanSkipPairedConsent(PeerInfo, Wire))
             ? true
             : co_await Ask(Wire, PeerInfo, false, false, SessionTool::Files);
-        if (!Approved || Closing || !ListenInterface ||
+        if (!Approved || Closing || !ListenInterface || !Options.FileReceiving ||
+            (Options.ManagedReceiver && !Options.FileRelay->Enabled()) ||
             (!Trust.Find(Fingerprint) && !LanAccountAuthorized) || Active || PairingClient ||
             (!Options.TestPattern && !UserDesktopActive()))
         {
@@ -112,8 +118,10 @@ namespace lr::windows
             co_await Reject(Wire, Rejection::Busy);
             co_return runtime::HostResult::Retry;
         }
-        const bool SecureDesktop =
-            Options.ManagedReceiver && Options.SecureDesktop && Tool == SessionTool::Desktop;
+        const bool Tailnet = TailnetBound_ && Local == TailnetBound_->Address && !Wire->ViaHub();
+        const bool PairedConsent = Saved && CanSkipPairedConsent(*Saved, Wire);
+        const bool SecureDesktop = Options.ManagedReceiver && Options.SecureDesktop && PairedConsent &&
+            (!Grant || Grant->Origin == ConnectionOrigin::Account) && Tool == SessionTool::Desktop;
         if (!Options.TestPattern && !SecureDesktop && !UserDesktopActive())
         {
             co_await Reject(Wire, Rejection::Unavailable);
@@ -138,14 +146,15 @@ namespace lr::windows
                                         : lr::Peer{Fingerprint,
                                               AccountPeer != Account.Devices.end()
                                                   ? AccountPeer->Name
-                                                  : std::string("同账号设备 ") +
+                                                  : std::string("局域网设备 ") +
                                                       Hex(Fingerprint).substr(0, 12),
                                               {Remote, Options.Control}};
         const bool Resumed = Request.Resume && MediaResume && MediaResume->Until > Clock::now() &&
             MediaResume->Peer == Fingerprint && MediaResume->Token == *Request.Resume &&
             MediaResume->Tool == Tool;
-        const bool CanReconnectDirectly =
-            !Grant && (SameAccount || (Saved && CanSkipPairedConsent(*Saved)));
+        // 安装版只接受已单独授权的设备免确认，网络发现或账号匹配不能代替本机批准。
+        const bool CanReconnectDirectly = !Grant && (PairedConsent ||
+            (SameAccount && !Options.ManagedReceiver && !Options.RequireLocalConsent));
         if (Request.Resume && !Resumed && !CanReconnectDirectly)
         {
             co_await Reject(Wire, Rejection::Declined);
@@ -181,6 +190,7 @@ namespace lr::windows
         Current->Info.Requested = Request.Quality;
         Current->Info.MediaBufferMs = RequestedVideo.JitterMs;
         Current->Info.Route = Request.Route;
+        Current->Info.TailnetPeer = Tailnet ? Remote : IPv4{};
         Current->Peer = Fingerprint;
         Current->Wire = Wire;
         Current->Info.Tool = Tool;
@@ -191,8 +201,7 @@ namespace lr::windows
         Active = Current;
         Status.clear();
         SetPhase(Current, Phase::Authenticating);
-        bool Authorized = SameAccount ||
-            (Grant ? ControlSession.WorkspaceAuthorized : Resumed || CanSkipPairedConsent(PeerInfo));
+        bool Authorized = Grant ? ControlSession.WorkspaceAuthorized : Resumed || CanReconnectDirectly;
         if (!Authorized)
         {
             SetPhase(Current, Phase::Confirmation);
@@ -211,6 +220,10 @@ namespace lr::windows
             co_return runtime::HostResult::Closed;
         }
         // A rejected replacement profile must leave a valid grant for a compatible retry.
+        if (Resumed && MediaResume->StandardLanVideo)
+        {
+            ControlSession.StandardLanVideo = true;
+        }
         if (!Resumed)
         {
             MediaResume.reset();
@@ -253,7 +266,10 @@ namespace lr::windows
             {
                 auto Ice = co_await IceConfig(Request.Route, Bridge, Local, *Current);
                 std::optional<Digest> DirectKey;
-                if (Request.Route == MediaRoute::Lan && !Options.TestPattern &&
+                const bool SyntheticLan = Options.TestPattern && Options.TestDirectVideo &&
+                    Options.TestInterface && Local.Value == 0x7f000001 && Remote == Local;
+                if (Request.Route == MediaRoute::Lan && (!Options.TestPattern || SyntheticLan) &&
+                    !ControlSession.StandardLanVideo && !Wire->ViaHub() &&
                     PeerPorts == media::LanPorts::Application && Wire->NativeSession())
                 {
                     DirectKey = runtime::RandomDigest();
@@ -264,6 +280,8 @@ namespace lr::windows
                     [Permit = Current->Permit] { Permit->Release(); }, Ice, Plan.EncoderLimit,
                     Extended, false, Screen.Hdr, Screen.SdrWhiteNits, Plan.ShareAudio, false, false,
                     Options.TestPatternFps, false, false, PeerPorts};
+                if (Options.TestPattern && Options.TestInterface && Local.Value == 0x7f000001)
+                    HostSetup.TestPixels = Options.TestPixels;
                 if (DirectKey)
                 {
                     HostSetup.DirectLanKey = *DirectKey;
@@ -276,7 +294,7 @@ namespace lr::windows
                     Capture.Color, Plan.ToneMapped,
                     Workspace && Request.Clipboard && HasClipboard(), Plan.ShareAudio,
                     Plan.Modes.empty() ? 0 : Screen.Id, std::move(Plan.Modes),
-                    Workspace && Request.Files && Options.FileTransfer};
+                    Workspace && Request.Files && Options.FileTransfer && (!Options.ManagedReceiver || Options.FileRelay)};
                 Current->MediaResume = AcceptedInfo.Resume;
                 Current->Info.Encoder = Backend;
                 Current->Info.TargetKbps = AcceptedInfo.Kbps;
@@ -316,6 +334,8 @@ namespace lr::windows
                     }
                 }
                 const bool LiveVideo = Extended && Endpoint->CanChangeVideoFormat();
+                // Keep existing SDP suffixes last. Older receivers ignore the unrecognized SDP attribute.
+                Offer += runtime::DamageAttribute;
                 const bool ScreenModesSupported = Wire->NativeSession() && Workspace &&
                     Request.ListDisplays && !Options.TestPattern;
                 if (Current->Info.SasAvailable)
@@ -326,7 +346,7 @@ namespace lr::windows
                 {
                     Offer += runtime::RichClipboardAttribute;
                 }
-                if (Wire->NativeSession())
+                if (Wire->NativeSession() && !Current->Info.Proxied && CanUseRoute(MediaRoute::Lan))
                 {
                     Offer += runtime::FastInputAttribute;
                 }
@@ -366,6 +386,7 @@ namespace lr::windows
                     Offer += runtime::LiveVideoAttribute;
                 }
                 co_await Wire->Write(Kind::Offer, ToBytes(Offer), runtime::WireWait);
+                Current->DirectVideo = DirectKey.has_value();
                 auto Answer = co_await Wire->Read(runtime::SetupWait);
                 if (Grant && Answer.Kind == Kind::Restart && Answer.Body.empty())
                 {
@@ -380,7 +401,12 @@ namespace lr::windows
                     throw ProtocolError("expected WebRTC answer");
                 }
                 auto AnswerSdp = String(Answer.Body);
-                if (const auto PeerDirectPort = runtime::StripDirectVideoAnswer(AnswerSdp))
+                const auto PeerDirectPort = runtime::StripDirectVideoAnswer(AnswerSdp);
+                if (PeerDirectPort.has_value() != Current->DirectVideo)
+                {
+                    throw ProtocolError("unexpected direct video answer");
+                }
+                if (PeerDirectPort && !(SyntheticLan && Options.TestDropDirectVideo))
                 {
                     Endpoint->SetDirectLanPeer(Address{Remote, *PeerDirectPort});
                 }
@@ -515,8 +541,11 @@ namespace lr::windows
         if (!Grant && Current->MediaResume && AllowRetry && !Current->Stopped &&
             Trust.Find(Fingerprint) && ListenInterface)
         {
+            // 复用原有短期、设备绑定的恢复授权。丢失独立 UDP 视频时先在同一个局域网重建，
+            // 正常切屏与画质切换继续使用原通道。新连接不继承此次恢复的选择。
+            const bool Standard = ControlSession.StandardLanVideo || (Current->DirectVideo && !SwitchOnWire);
             MediaResume = runtime::Resume{Fingerprint, *Current->MediaResume,
-                Clock::now() + runtime::RecoverWait + std::chrono::seconds(5), Tool};
+                Clock::now() + runtime::RecoverWait + std::chrono::seconds(5), Tool, Standard};
         }
         if (SetupFailure && Wire->Open())
         {

@@ -13,8 +13,12 @@ class NetworkPreferences extends StatefulWidget {
     super.key,
     required this.Value,
     required this.OnSave,
+    this.NeedsConfirmation = false,
+    this.HubEnabled = false,
   });
   final WorkspaceNetwork Value;
+  final bool NeedsConfirmation;
+  final bool HubEnabled;
   final Future<String?> Function(Map<String, Object> Changes) OnSave;
 
   @override
@@ -28,6 +32,7 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
     'direct': '直连',
     'relay': '仅中继',
     'proxy': '经代理连接',
+    'splitProxy': '同网直连 · 跨网代理',
   };
   static const Kinds = {
     'none': '不使用代理',
@@ -44,6 +49,24 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
       _Password = TextEditingController(),
       _MappedAddress = TextEditingController();
   bool _ClearPassword = false, _Saving = false;
+
+  bool get _ViaProxy => _Route == 'splitProxy' || _Route == 'proxy';
+
+  // 只改草稿，原凭据不能随预设迁到新地址。用户可以在保存前调整端口、认证或取消。
+  void _Clash() {
+    if (_Saving) return;
+    final Local = _Host.text.trim() == '127.0.0.1';
+    setState(() {
+      _Route = 'splitProxy';
+      _Kind = 'http';
+      _Host.text = '127.0.0.1';
+      if (!Local || _Port.text.trim().isEmpty) _Port.text = '7890';
+      _User.clear();
+      _Password.clear();
+      _ClearPassword = _Original?.ProxyHasPassword == true;
+      _Error = null;
+    });
+  }
 
   @override
   void dispose() {
@@ -89,9 +112,13 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
     }
 
     Change('routeMode', _Route, Original.RouteMode);
+    // 失效后展示的是临时值。用户确认当前选项也必须让宿主写入恢复副本。
+    if (widget.NeedsConfirmation && _Route != null) {
+      Changes['routeMode'] = _Route!;
+    }
     Change('proxyKind', _Kind, Original.ProxyKind);
-    Change('portMapping', _Mapping, Original.PortMapping);
-    if (_Mapping == 'manual' && Original.MappedAddress != null) {
+    if (!_ViaProxy) Change('portMapping', _Mapping, Original.PortMapping);
+    if (!_ViaProxy && _Mapping == 'manual' && Original.MappedAddress != null) {
       final Address = _MappedAddress.text.trim();
       if (Address.isEmpty) {
         setState(() => _Error = '请输入路由器的公网 IPv4。');
@@ -99,7 +126,7 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
       }
       Change('mappedAddress', Address, Original.MappedAddress);
     }
-    if (_Route == 'proxy' && _Kind == 'none') {
+    if (_ViaProxy && _Kind == 'none') {
       setState(() => _Error = '请先选择 HTTP CONNECT 或 SOCKS5 代理。');
       return;
     }
@@ -115,9 +142,15 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
         setState(() => _Error = '代理端口应为 1 至 65535。');
         return;
       }
+      final SameProxy =
+          _Kind == Original.ProxyKind &&
+          HostValue == Original.ProxyHost &&
+          Port == Original.ProxyPort &&
+          _User.text == Original.ProxyUser;
       final HasPassword =
           !_ClearPassword &&
-          (_Password.text.isNotEmpty || Original.ProxyHasPassword == true);
+          (_Password.text.isNotEmpty ||
+              (SameProxy && Original.ProxyHasPassword == true));
       if (Original.ProxyUser != null && Original.ProxyHasPassword != null) {
         if (HasPassword && _User.text.isEmpty) {
           setState(() => _Error = '使用代理密码时请填写用户名。');
@@ -264,7 +297,41 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
           else
             const SectionLabel('网络偏好'),
           if (_Route case final Route?)
-            _Select('连接路径', Route, Routes, (V) => _Route = V),
+            _Select('连接路径', Route, {
+              for (final E in Routes.entries)
+                if (E.key != 'splitProxy' ||
+                    defaultTargetPlatform == TargetPlatform.windows)
+                  E.key: E.value,
+            }, (V) => _Route = V),
+          if (defaultTargetPlatform == TargetPlatform.windows &&
+              Original.ProxyKind != null &&
+              Original.ProxyHost != null &&
+              Original.ProxyPort != null &&
+              _Route != null) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: WinUiButton(
+                Label: '填入本机 Clash / Mihomo',
+                OnPressed: _Saving ? null : _Clash,
+                Compact: true,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 7, bottom: 14),
+              child: Text(
+                _ViaProxy
+                    ? '${_Route == 'proxy' ? '仅经代理访问自建服务。' : '同网和组网优先直连，跨网经代理访问自建服务。'}'
+                          '${widget.HubEnabled ? '' : '请先启用自建服务。'}'
+                          '使用 Clash 时请核对 HTTP 或混合端口。'
+                    : '使用 Tailscale 时无需填写代理。使用 Clash 等代理的 TUN 模式时，请避免接管组网地址。',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.55,
+                  color: FluentTokens.FromContext(Context).InkSecondary,
+                ),
+              ),
+            ),
+          ],
           if (_Kind case final Kind?)
             _Select('代理类型', Kind, Kinds, (V) {
               _Kind = V;
@@ -334,11 +401,15 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
                       if (_ClearPassword) _Password.clear();
                     }),
             ),
-          if (_Mapping case final Mapping?)
+          if (_Mapping case final Mapping? when !_ViaProxy)
             _Select('端口映射', Mapping, Mappings, (V) => _Mapping = V),
-          if (_Mapping == 'auto' && Original.MappedAddress != null)
+          if (!_ViaProxy &&
+              _Mapping == 'auto' &&
+              Original.MappedAddress != null)
             const Text('直连时尝试向支持 PCP 的路由器申请临时 UDP 映射。'),
-          if (_Mapping == 'manual' && Original.MappedAddress != null)
+          if (!_ViaProxy &&
+              _Mapping == 'manual' &&
+              Original.MappedAddress != null)
             TextField(
               controller: _MappedAddress,
               enabled: !_Saving,

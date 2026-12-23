@@ -13,9 +13,13 @@
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/detail/FilePicker.hpp>
 #include <platform/windows/detail/ReceiverInterface.hpp>
+#include <platform/windows/detail/WorkspacePreferences.hpp>
+#include <platform/windows/detail/WindowMaterial.hpp>
+#include <platform/windows/detail/runtime/LanRoute.hpp>
 #include <platform/phonecontrol/PhoneControl.hpp>
 #include <platform/windows/DevicePreferences.hpp>
 #include <platform/windows/Discovery.hpp>
+#include <platform/windows/TailnetDiscovery.hpp>
 
 #include <flutter/event_channel.h>
 #include <flutter/method_channel.h>
@@ -119,8 +123,7 @@ namespace workspace
         lr::windows::ConnectionOrigin Origin;
         std::optional<lr::Digest> AssistanceKey;
         std::string Name;
-        bool LanAccount = false;
-        bool TrustedLan = false;
+        lr::windows::runtime::ViewerPath Path = lr::windows::runtime::ViewerPath::Stored;
     };
 
 } // namespace workspace
@@ -142,6 +145,15 @@ struct WorkspaceBridge::State
         std::unique_ptr<flutter::MethodResult<workspace::Value>> Result;
     };
 
+    /** @brief 封面和硬件查询分别保管自己的结果，只在主窗口线程交付。 */
+    template<class T>
+    struct DeviceRequest
+    {
+        lr::Digest Id;
+        std::future<T> Completion;
+        std::unique_ptr<flutter::MethodResult<workspace::Value>> Result;
+    };
+
     // --- 生命周期、发现与发布 (Bridge.cpp) ---
     explicit State(flutter::BinaryMessenger* Messenger, HWND Hwnd, bool InstalledWorker);
     ~State();
@@ -156,12 +168,48 @@ struct WorkspaceBridge::State
         -> lr::windows::DesktopOptions;
     [[nodiscard]] auto PollMachineReceiver()
         -> bool;
+    /** @brief 按账号变更顺序同步接收代理。管道 I/O 在后台执行，确认成功前不能标记已同步。 */
+    auto UpdateReceiverAccount() -> void;
+    /** @brief 重读曾被锁定的偏好。只更新内存，不覆盖原件或自动开启监听。 */
+    auto ReloadPreferences() -> void;
     auto UpdateInputPause()
         -> void;
     auto ShowReceiver(bool Visible, HWND Workspace = nullptr)
         -> void;
     auto RefreshDiscovery(const lr::windows::DesktopState& Current, bool Force = false, bool Sync = false)
         -> void;
+    /** @brief 局域网在前。组网候选与广播缓存独立，退出组网或关闭设置立即丢弃。 */
+    [[nodiscard]] auto NearbyDevices() const -> std::vector<lr::windows::DiscoveredDevice>;
+    auto RefreshTailnet(const lr::windows::DesktopState& Current) -> void;
+    /**
+     * @brief 请求与交付时均核对当前工作区身份及其配对列表。
+     * @param Id 远端设备指纹。
+     * @param Current 当前服务的只读状态快照。
+     * @return 当前用户仍有权读取此设备信息时返回 true。
+     */
+    [[nodiscard]] auto DeviceReadAllowed(const lr::Digest& Id, const lr::windows::DesktopState& Current,
+        bool Wallpaper = false) const
+        -> bool;
+    /**
+     * @brief 请求或取消一台已配对电脑的硬件详情或壁纸。
+     * @param Call 主线程方法调用，参数只使用远端指纹。
+     * @param Result 成功排队后由当前工作区接管，完成或取消时在主线程交付一次。
+     * @throws std::runtime_error 参数、工作区身份或网络状态不允许查询。
+     */
+    auto HandleDeviceRead(const flutter::MethodCall<workspace::Value>& Call,
+        std::unique_ptr<flutter::MethodResult<workspace::Value>>& Result)
+        -> void;
+    /**
+     * @brief 在主线程以非阻塞方式提取结果，失去授权时丢弃迟到的响应。
+     * @param Current 当前服务的只读状态快照。
+     */
+    auto FinishDeviceHardware(const lr::windows::DesktopState& Current)
+        -> void;
+    /** @brief 结束等待，通知服务关闭一次性通道，不影响远控会话。 */
+    auto CancelDeviceHardware()
+        -> void;
+    auto CancelDeviceWallpaper() -> void;
+    auto FinishDeviceWallpaper(const lr::windows::DesktopState& Current) -> void;
     auto Publish(bool Deadline = false)
         -> void;
 
@@ -186,7 +234,7 @@ struct WorkspaceBridge::State
     auto HandleAppearanceCall(const flutter::MethodCall<workspace::Value>& Call,
         std::unique_ptr<flutter::MethodResult<workspace::Value>>& Result)
         -> void;
-    auto NotifySystemAppearanceChanged(UINT Message, WPARAM Parameter, LPARAM Value) noexcept
+    auto NotifySystemAppearanceChanged() noexcept
         -> void;
     auto RestoreReception(bool Refresh = false, bool NetworkChanged = false)
         -> void;
@@ -272,7 +320,8 @@ struct WorkspaceBridge::State
         -> lr::windows::SessionCallbacks;
     auto StartViewer(const lr::Peer& Peer, lr::Address Address,
         lr::windows::ConnectionOrigin Origin = lr::windows::ConnectionOrigin::Paired,
-        std::optional<lr::Digest> AssistanceKey = {}, bool LanAccount = false, bool TrustedLan = false)
+        std::optional<lr::Digest> AssistanceKey = {},
+        lr::windows::runtime::ViewerPath Path = lr::windows::runtime::ViewerPath::Stored)
         -> void;
     auto ConnectViewer(lr::Clock::time_point RequestedAt = lr::Clock::now())
         -> void;
@@ -324,8 +373,14 @@ struct WorkspaceBridge::State
     const bool Receiver_;
     const bool HasInstalledReceiver_;
     const bool InstalledReception_;
-    bool MachineAgent_;
+    const bool MachineAgent_;
+    bool MachineIdentity_ = false;
+    bool PersonalMode_ = false;
+    bool OfferPersonalMode_ = false;
+    std::future<std::optional<ReceiverStartup>> StartupPoll_;
+    std::optional<ReceiverStartup> Startup_;
     std::future<std::optional<ReceiverSnapshot>> ReceiverPoll_;
+    bool DiscardReceiverPoll_ = false;
     std::future<std::vector<lr::windows::Interface>> LanInterfacesPoll_;
     lr::Clock::time_point LastFlutterPush_{};
     workspace::Controls LastControls_{};
@@ -343,13 +398,23 @@ struct WorkspaceBridge::State
 
     // --- 配置、服务与异步操作 ---
     std::filesystem::path Profile_;
+    lr::windows::PreferenceFile DeviceFile_;
+    lr::windows::PreferenceFile SessionFile_;
+    lr::windows::PreferenceFile AppearanceFile_;
+    lr::windows::PreferenceFile NetworkFile_;
+    bool NetworkUnavailable_ = false;
     std::string Machine_;
     lr::windows::InternetSettings Internet_;
     std::optional<RelayJoinRequest> RelayJoin_;
     std::optional<VirtualInstallRequest> VirtualInstall_;
+    std::optional<DeviceRequest<lr::windows::DeviceHardwareResult>> DeviceHardware_;
+    std::optional<DeviceRequest<std::optional<lr::Bytes>>> DeviceWallpaper_;
     lr::windows::DevicePreferences Preferences_;
     std::unique_ptr<lr::windows::DiscoveryService> Discovery_;
     std::unique_ptr<lr::windows::DesktopService> Service_;
+    lr::windows::TailnetBrowser TailnetBrowser_;
+    lr::windows::TailnetResponder TailnetResponder_;
+    lr::windows::TailnetSnapshot Tailnet_;
     lr::phone::PhoneController PhoneControl_;
 
     // --- 会话窗口与多显示器状态 ---
@@ -377,8 +442,9 @@ struct WorkspaceBridge::State
     HMONITOR CachedLocalMonitor_ = nullptr;
     unsigned CachedLocalRefresh_ = 60u;
     bool VirtualInstallerAvailable_ = workspace::FindVirtualDriverFiles().has_value();
+    bool BackdropActive_ = false;
     std::optional<bool> LastSystemTransparent_;
-    std::optional<std::int32_t> LastSystemAccent_;
+    std::optional<lr::windows::detail::WindowAccents> LastSystemAccents_;
     std::deque<std::filesystem::path> DroppedFiles_;
     bool DropOfferInFlight_ = false;
     lr::Clock::time_point DropOfferSentAt_{};
@@ -396,8 +462,14 @@ struct WorkspaceBridge::State
     std::optional<lr::windows::AccountTagDigest> AdvertisedAccountTag_;
     bool AdvertisedTrustedLanDirect_ = false;
     std::jthread MediaWarmup_;
-    std::string SyncedAccountUser_;
-    std::optional<lr::Digest> SyncedAccountSecret_;
+    using AccountIdentity = std::pair<std::string, std::optional<lr::Digest>>;
+    AccountIdentity SyncedAccount_;
+    AccountIdentity SendingAccount_;
+    std::future<bool> AccountDelivery_;
+    std::string ExplicitAccount_;
+    bool SignOutRequested_ = false;
+    bool AccountSyncPending_ = false;
+    lr::Clock::time_point NextAccountRetry_{};
     lr::Clock::time_point NextDiscovery_{};
     lr::Clock::time_point ViewerStarted_{};
     std::optional<workspace::ViewerTarget> Target_;
@@ -409,6 +481,13 @@ struct WorkspaceBridge::State
     lr::QualityPolicy DefaultPolicy_ = lr::AutomaticQuality;
     lr::QualityPolicy QualityPolicy_ = lr::AutomaticQuality;
     std::string LocalStatus_;
+    bool FileReceiving_ = true;
+    bool ReportAllowed_ = false;
+    std::uint64_t SeenFile_ = 0;
+    std::uint64_t SeenFileGeneration_ = 0;
+    std::uint64_t OpenedFileSession_ = 0;
+    std::jthread MachineDownload_;
+    std::shared_ptr<std::atomic_int> DownloadResult_ = std::make_shared<std::atomic_int>(0);
     std::string OpenPanel_;
     std::int64_t PanelRevision_ = 0;
     std::atomic<std::uint64_t> Generation_{0};

@@ -1,10 +1,13 @@
 #include <base/Input.hpp>
 #include <media/detail/D3d11Memory.hpp>
 #include <media/detail/DxgiSurface.hpp>
+#include <media/detail/ScreenDelta.hpp>
 
 #include <gst/video/video-info.h>
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <utility>
 
 namespace lr::media::detail
@@ -35,6 +38,8 @@ namespace lr::media::detail
 
     auto DxgiSurface::Reset() noexcept -> void
     {
+        Canvas_.Reset();
+        HasRegions_ = false;
         FallbackInputTex_.Reset();
         FallbackFmt_ = DXGI_FORMAT_UNKNOWN;
         OutputView_.Reset();
@@ -56,6 +61,32 @@ namespace lr::media::detail
         SrcH_ = 0;
         SwapFlags_ = 0;
         TearingSupported_ = false;
+    }
+
+    auto DxgiSurface::CopyCanvas() const -> std::shared_ptr<const VideoStill>
+    {
+        if (!Canvas_ || !GstDevice_ || !HasRegions_) return {};
+        D3d11DeviceLock Guard(GstDevice_);
+        D3D11_TEXTURE2D_DESC Desc{};
+        Canvas_->GetDesc(&Desc);
+        Desc.Usage = D3D11_USAGE_STAGING;
+        Desc.BindFlags = 0;
+        Desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> Staging;
+        if (FAILED(Device_->CreateTexture2D(&Desc, nullptr, &Staging))) return {};
+        auto Result = std::make_shared<VideoStill>();
+        Result->Width = CanvasWidth_;
+        Result->Height = CanvasHeight_;
+        const auto Pitch = std::size_t{CanvasWidth_} * 4;
+        Result->Pixels.resize(Pitch * CanvasHeight_);
+        Context_->CopyResource(Staging.Get(), Canvas_.Get());
+        D3D11_MAPPED_SUBRESOURCE Memory{};
+        if (FAILED(Context_->Map(Staging.Get(), 0, D3D11_MAP_READ, 0, &Memory))) return {};
+        for (std::size_t I = 0; I < CanvasHeight_; ++I)
+            std::memcpy(Result->Pixels.data() + I * Pitch,
+                static_cast<const BYTE*>(Memory.pData) + I * Memory.RowPitch, Pitch);
+        Context_->Unmap(Staging.Get(), 0);
+        return Result;
     }
 
     auto DxgiSurface::EnsureOutputView() noexcept -> bool
@@ -183,6 +214,8 @@ namespace lr::media::detail
 
         if (!Enumerator_ || !Processor_ || SrcW_ != TexW || SrcH_ != TexH)
         {
+            Canvas_.Reset();
+            HasRegions_ = false;
             OutputView_.Reset();
             Processor_.Reset();
             Enumerator_.Reset();
@@ -207,8 +240,9 @@ namespace lr::media::detail
         return EnsureOutputView();
     }
 
-    auto DxgiSurface::Present(GstSample* Sample) noexcept -> bool
+    auto DxgiSurface::Present(GstSample* Sample, const ScreenDelta* Delta, bool Repaint) noexcept -> bool
     {
+        if (!Delta && !Repaint) HasRegions_ = false;
         if (!Sample || !Window_ || !IsWindow(Window_))
         {
             return false;
@@ -344,6 +378,57 @@ namespace lr::media::detail
         D3D11_VIDEO_PROCESSOR_STREAM Stream{};
         Stream.Enable = TRUE;
         Stream.pInputSurface = InputView.Get();
+        // 完整帧始终从解码器呈现。仅在首个小区域到达时建立独立、原尺寸的 BGRA 画布，
+        // 不修改解码器仍需引用的纹理，也不假定翻转后的交换链仍含上一帧内容。
+        ComPtr<ID3D11VideoProcessorInputView> CanvasView;
+        if (Delta || (Repaint && HasRegions_))
+        {
+            if (Delta && (Delta->Width != static_cast<unsigned>(Info.width) ||
+                Delta->Height != static_cast<unsigned>(Info.height))) return false;
+            if (!HasRegions_)
+            {
+                if (!Delta || Delta->Sequence != 1) return false;
+                D3D11_TEXTURE2D_DESC Desc{};
+                Desc.Width = SrcDesc.Width;
+                Desc.Height = SrcDesc.Height;
+                Desc.MipLevels = Desc.ArraySize = Desc.SampleDesc.Count = 1;
+                Desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                Desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                if (!Canvas_ && FAILED(Device_->CreateTexture2D(&Desc, nullptr, &Canvas_))) return false;
+                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC Output{};
+                Output.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                ComPtr<ID3D11VideoProcessorOutputView> Surface;
+                if (FAILED(VideoDevice_->CreateVideoProcessorOutputView(Canvas_.Get(), Enumerator_.Get(),
+                        &Output, &Surface))) return false;
+                VideoContext_->VideoProcessorSetStreamDestRect(Processor_.Get(), 0, TRUE, &SrcRect);
+                VideoContext_->VideoProcessorSetOutputTargetRect(Processor_.Get(), TRUE, &SrcRect);
+                if (FAILED(VideoContext_->VideoProcessorBlt(Processor_.Get(), Surface.Get(), 0, 1, &Stream)))
+                    return false;
+                VideoContext_->VideoProcessorSetStreamDestRect(Processor_.Get(), 0, TRUE, &DstRect);
+                VideoContext_->VideoProcessorSetOutputTargetRect(Processor_.Get(), TRUE, &TargetRect);
+            }
+            InDesc.Texture2D.ArraySlice = 0;
+            if (!Canvas_ || FAILED(VideoDevice_->CreateVideoProcessorInputView(Canvas_.Get(), Enumerator_.Get(),
+                    &InDesc, &CanvasView))) return false;
+            if (Delta)
+            {
+                CanvasWidth_ = Delta->Width;
+                CanvasHeight_ = Delta->Height;
+                std::array<std::uint32_t, ScreenDelta::MaxPixels> Fill;
+                for (const auto& R : Delta->Rects)
+                {
+                    if (!R.Width || !R.Height || R.Left >= CanvasWidth_ || R.Top >= CanvasHeight_ ||
+                        R.Width > CanvasWidth_ - R.Left || R.Height > CanvasHeight_ - R.Top ||
+                        R.Width * R.Height > Fill.size()) return false;
+                    const D3D11_BOX Box{R.Left, R.Top, 0, R.Left + R.Width, R.Top + R.Height, 1};
+                    std::fill_n(Fill.begin(), R.Width * R.Height, R.Bgra);
+                    Context_->UpdateSubresource(Canvas_.Get(), 0, &Box, Fill.data(), R.Width * 4, 0);
+                }
+                HasRegions_ = true;
+            }
+            Stream.pInputSurface = CanvasView.Get();
+            VideoContext_->VideoProcessorSetStreamColorSpace(Processor_.Get(), 0, &OutColor);
+        }
         if (FAILED(VideoContext_->VideoProcessorBlt(Processor_.Get(), OutputView_.Get(), 0, 1, &Stream)))
         {
             return false;

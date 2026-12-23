@@ -1,4 +1,5 @@
 #include "BridgeState.hpp"
+#include "../../windows/runner/SessionQualityWindow.hpp"
 
 #include <platform/windows/Credentials.hpp>
 #include <platform/windows/ReceiverPipe.hpp>
@@ -29,7 +30,7 @@ auto WorkspaceBridge::State::HandleAppearanceCall(const flutter::MethodCall<work
     {
         if (Call.method_name() == "read")
         {
-            const auto Mode = lr::String(lr::LoadUserSettings(win::AppDataDirectory() / L"appearance.bin"));
+            const auto Mode = AppearanceFile_.Read(win::AppDataDirectory() / L"appearance.bin", win::ReadAppearance);
             Result->Success(Mode == "light" || Mode == "dark" || Mode == "system"
                     ? workspace::Value(Mode)
                     : workspace::Value());
@@ -41,16 +42,23 @@ auto WorkspaceBridge::State::HandleAppearanceCall(const flutter::MethodCall<work
             {
                 throw std::runtime_error("请选择有效的主题。");
             }
-            lr::SaveUserSettings(win::AppDataDirectory() / L"appearance.bin", lr::ToBytes(*Mode));
+            // 首次读取未完成时用户也可能已选择主题，写入前独立确认可写路径。
+            (void)AppearanceFile_.Read(win::AppDataDirectory() / L"appearance.bin", win::ReadAppearance);
+            lr::SaveUserSettings(AppearanceFile_.ForSave(), lr::ToBytes(*Mode));
             Result->Success();
         }
         else if (Call.method_name() == "accent")
         {
-            Result->Success(workspace::Value(workspace::LocalSystemAccent()));
+            Result->Success(workspace::Value(win::detail::ReadWindowAccents().Argb(DarkMode_)));
+        }
+        else if (Call.method_name() == "palette")
+        {
+            const auto Accents = win::detail::ReadWindowAccents();
+            Result->Success(workspace::EncodeMap({{"accentLight", Accents.Argb(false)}, {"accentDark", Accents.Argb(true)}}));
         }
         else if (Call.method_name() == "transparency")
         {
-            Result->Success(workspace::Value(workspace::LocalSystemTransparent()));
+            Result->Success(workspace::Value(BackdropActive_));
         }
         else if (Call.method_name() == "apply")
         {
@@ -62,6 +70,9 @@ auto WorkspaceBridge::State::HandleAppearanceCall(const flutter::MethodCall<work
             DarkMode_ = *Dark;
             const BOOL Immersive = DarkMode_;
             DwmSetWindowAttribute(Window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &Immersive, sizeof(Immersive));
+            PhoneControl_.SetDarkTheme(DarkMode_);
+            if (QualityWindow_)
+                QualityWindow_->SetDarkTheme(DarkMode_);
             if (Viewer_)
             {
                 Viewer_->SetDarkTheme(DarkMode_);
@@ -87,32 +98,29 @@ auto WorkspaceBridge::State::HandleAppearanceCall(const flutter::MethodCall<work
     }
 }
 
-auto WorkspaceBridge::State::NotifySystemAppearanceChanged(
-    UINT Message, WPARAM Parameter, LPARAM Value) noexcept
+auto WorkspaceBridge::State::NotifySystemAppearanceChanged() noexcept
     -> void
 {
-    bool Relevant = Message != WM_SETTINGCHANGE || Parameter == SPI_SETHIGHCONTRAST;
-    if (!Relevant && Value != 0)
-    {
-        const auto* Area = reinterpret_cast<const wchar_t*>(Value);
-        Relevant = std::wstring_view(Area) == L"ImmersiveColorSet";
-    }
-    if (!Relevant)
-    {
-        return;
-    }
     try
     {
-        const bool Transparent = workspace::LocalSystemTransparent();
-        const std::int32_t Argb = workspace::LocalSystemAccent();
-        if (LastSystemTransparent_ != Transparent || LastSystemAccent_ != Argb)
+        const bool Transparent = BackdropActive_;
+        const auto Accents = win::detail::ReadWindowAccents();
+        if (LastSystemTransparent_ != Transparent || LastSystemAccents_ != Accents)
         {
+            const bool Initial = !LastSystemTransparent_.has_value();
             LastSystemTransparent_ = Transparent;
-            LastSystemAccent_ = Argb;
+            LastSystemAccents_ = Accents;
+            if (Initial)
+            {
+                // 首次构建时 Flutter 会主动读取，避免把启动前的窗口状态排入消息队列。
+                return;
+            }
             Appearance_.InvokeMethod("systemChanged",
                 std::make_unique<workspace::Value>(workspace::Map{
                     {workspace::Value("transparency"), workspace::Value(Transparent)},
-                    {workspace::Value("accent"), workspace::Value(Argb)},
+                    {workspace::Value("accent"), workspace::Value(Accents.Argb(DarkMode_))},
+                    {workspace::Value("accentLight"), workspace::Value(Accents.Argb(false))},
+                    {workspace::Value("accentDark"), workspace::Value(Accents.Argb(true))},
                 }));
         }
     }
@@ -124,6 +132,8 @@ auto WorkspaceBridge::State::NotifySystemAppearanceChanged(
 auto WorkspaceBridge::State::RestoreReception(bool Refresh, bool NetworkChanged)
     -> void
 {
+    if (NetworkUnavailable_)
+        return;
     const auto Path = Profile_ / L"receiver-interface.bin";
     if (!ReceptionPreferenceRead_)
     {
@@ -216,6 +226,20 @@ auto WorkspaceBridge::State::ConfigureHub(const workspace::Map& Args)
         throw std::runtime_error("请等待当前中转登记完成。");
     }
     auto Updated = Internet_;
+    if (workspace::Provided(Args, "tailnetEnabled"))
+    {
+        if (NetworkUnavailable_)
+        {
+            throw std::runtime_error("请先恢复原网络设置，再更改异地访问。");
+        }
+        Updated.TailnetEnabled = workspace::Toggle(Args, "tailnetEnabled");
+        if (Updated.TailnetEnabled && !win::runtime::AllowsLan(Updated.RouteMode))
+        {
+            throw std::runtime_error("当前连接方式不允许直连。请在高级设置中选择自动选路。");
+        }
+        SaveNetwork(std::move(Updated));
+        return;
+    }
     const bool EditingServer = workspace::Provided(Args, "enabled");
     if (EditingServer)
     {
@@ -286,35 +310,134 @@ auto WorkspaceBridge::State::ConfigureHub(const workspace::Map& Args)
         Updated.HubPort = static_cast<unsigned>(Port);
         Updated.HubCertificate = Pin;
     }
-    if (EditingServer && !Updated.Enabled && Updated.RouteMode == win::RouteMode::Proxy)
+    if (EditingServer && !Updated.Enabled && win::ProxyForHub(Updated.RouteMode))
     {
         Updated.RouteMode = win::RouteMode::Automatic;
     }
-    if (Updated.RouteMode == win::RouteMode::Proxy && (!Updated.Enabled || !Updated.UseHub))
+    if (win::ProxyForHub(Updated.RouteMode) && (!Updated.Enabled || !Updated.UseHub))
     {
         throw std::runtime_error("代理模式需要启用已核验证书的自建服务。");
     }
     SaveNetwork(std::move(Updated));
 }
 
+auto WorkspaceBridge::State::ReloadPreferences()
+    -> void
+{
+    const auto Current = Service_->Snapshot();
+    if (Current.Session.Phase != lr::Phase::Disconnected || Current.Adding || RelayJoin_ ||
+        (Managed_ && Managed_->State.Session.Phase != lr::Phase::Disconnected))
+    {
+        throw std::runtime_error("请等待连接或会话结束后再重新读取设置。");
+    }
+    if (DeviceFile_.ReadOnly())
+    {
+        Preferences_ = DeviceFile_.Read(Profile_ / L"device-preferences.bin", win::LoadDevicePreferences);
+    }
+    if (SessionFile_.ReadOnly())
+    {
+        SessionUi_ = SessionFile_.Read(Profile_ / L"session-ui.bin", win::ReadSessionPreferences);
+    }
+    if (AppearanceFile_.ReadOnly() && AppearanceFile_.Recovered())
+    {
+        const auto Mode = AppearanceFile_.Read(Profile_ / L"appearance.bin", win::ReadAppearance);
+        if (!Mode.empty())
+        {
+            Appearance_.InvokeMethod("preferenceReloaded", std::make_unique<workspace::Value>(Mode));
+        }
+    }
+    std::optional<win::InternetSettings> Loaded;
+    if (MachineIdentity_ && (NetworkUnavailable_ || (Managed_ && Managed_->InterfaceNeedsSetup)))
+    {
+        if (!Managed_ || !Managed_->CanManage || Managed_->Fingerprint != Service_->Fingerprint())
+        {
+            throw std::runtime_error("本机接收服务尚未就绪，请稍后重试。");
+        }
+        const auto Reply = win::CallReceiverPipe("PREFERENCES-RELOAD");
+        auto Latest = ReadReceiverSnapshot();
+        if (!Latest || !Latest->CanManage || Latest->Fingerprint != Service_->Fingerprint())
+        {
+            throw std::runtime_error("无法确认接收服务状态，请稍后重试。");
+        }
+        DiscardReceiverPoll_ = ReceiverPoll_.valid();
+        Managed_ = std::move(Latest);
+        if (!Reply || *Reply != "OK")
+        {
+            Wake_->Post();
+            throw std::runtime_error("接收设置仍不可读，原文件已保留。请关闭占用它的程序再重试。");
+        }
+        if (NetworkUnavailable_ && !Managed_->NetworkNeedsSetup)
+        {
+            Loaded = ReadReceiverNetwork();
+            if (!Loaded)
+            {
+                Wake_->Post();
+                throw std::runtime_error("接收服务已恢复，但尚未读到原网络设置，请重新读取。");
+            }
+        }
+    }
+    else if (!MachineIdentity_ && NetworkUnavailable_)
+    {
+        auto Saved = NetworkFile_.Read(Profile_ / L"internet.bin", win::LoadInternet);
+        if (!NetworkFile_.NeedsSetup())
+        {
+            Loaded = std::move(Saved);
+        }
+    }
+    if (Loaded)
+    {
+        Service_->ConfigureInternet(*Loaded);
+        Internet_ = std::move(*Loaded);
+        NetworkUnavailable_ = false;
+        RefreshDiscovery(Current, true);
+    }
+    Wake_->Post();
+    if (DeviceFile_.ReadOnly() || SessionFile_.ReadOnly() ||
+        (AppearanceFile_.Recovered() && AppearanceFile_.ReadOnly()) ||
+        (!MachineIdentity_ && NetworkFile_.ReadOnly()) ||
+        (MachineIdentity_ && Managed_ && (Managed_->InterfaceReadOnly || Managed_->NetworkReadOnly)))
+    {
+        throw std::runtime_error("部分设置仍不可读，已保留原件。请检查文件是否被占用后重试。");
+    }
+    LocalStatus_ = "已重新读取可用的设置。";
+}
+
 auto WorkspaceBridge::State::SaveNetwork(win::InternetSettings Updated)
     -> void
 {
     win::ValidateInternet(Updated);
-    if (MachineAgent_)
+    if (MachineIdentity_)
     {
+        if (!Managed_ || !Managed_->CanManage || Managed_->Fingerprint != Service_->Fingerprint() ||
+            Managed_->NetworkReadOnly || (NetworkUnavailable_ && !Managed_->NetworkNeedsSetup))
+        {
+            throw std::runtime_error("当前接收服务网络设置不可写，请先重新读取原设置。");
+        }
         const auto Reply = win::CallReceiverPipe("NETWORK " + lr::String(win::EncodeInternet(Updated)));
+        if (Reply && *Reply == "ERR preference-not-saved")
+        {
+            throw std::runtime_error("无法保存接收服务网络偏好。原文件已保留，请在设置中重新读取。");
+        }
         if (!Reply || *Reply != "OK")
         {
-            throw std::runtime_error("当前 Windows 帐户无法修改机器级网络设置。");
+            throw std::runtime_error("本机接收服务未能确认网络设置，请稍后重新读取。");
         }
+        DiscardReceiverPoll_ = ReceiverPoll_.valid();
+        Managed_->NetworkNeedsSetup = false;
+        Managed_->NetworkReadOnly = false;
+        Managed_->NetworkRetryable = false;
     }
     else
     {
-        win::SaveInternet(Profile_ / L"internet.bin", Updated);
+        win::SaveInternet(NetworkFile_.ForSave(), Updated);
+        NetworkFile_.Saved();
     }
     Service_->ConfigureInternet(Updated);
     Internet_ = std::move(Updated);
+    if (std::exchange(NetworkUnavailable_, false))
+        RefreshDiscovery(Service_->Snapshot(), true);
+    else
+        RefreshTailnet(Service_->Snapshot());
 }
 
 auto WorkspaceBridge::State::JoinRelay(const workspace::Value* Payload,
@@ -474,13 +597,11 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
     const auto Mode = workspace::Text(Args, "mode");
     const auto ResolveSettings = [&](const lr::VideoConfig& Base, lr::QualityPolicy Policy)
     {
-        if (Mode == "performance")
+        if (Mode == "performance" || Mode == "compatibility")
         {
-            return std::pair{lr::AutomaticVideo, lr::AutomaticQuality};
-        }
-        if (Mode == "compatibility")
-        {
-            return std::pair{lr::AutomaticVideo, lr::CompatibilityQuality};
+            auto Preset = Mode == "performance" ? lr::AutomaticQuality : lr::CompatibilityQuality;
+            Preset.DataSaver = Policy.DataSaver;
+            return std::pair{lr::AutomaticVideo, Preset};
         }
         if (!Mode.empty())
         {
@@ -490,6 +611,30 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
         return std::pair{workspace::ReadQuality(Args, Base), workspace::ReadPolicy(Args, Policy)};
     };
     const bool InSession = workspace::Provided(Args, "session") && workspace::Toggle(Args, "session");
+    if (!InSession && workspace::Provided(Args, "dataSaver"))
+    {
+        auto Next = DefaultPolicy_;
+        Next.DataSaver = workspace::Toggle(Args, "dataSaver");
+        const auto Info = Service_->Snapshot().Session;
+        const bool Viewing = Viewer_ && !ViewerEnded_ && !Closing_ && !Info.Hosting &&
+            Info.Tool != win::SessionTool::Files && Info.Generation == Generation_ &&
+            Info.Phase == lr::Phase::Streaming;
+        if (Viewing && !Info.VideoTransition.empty())
+            throw std::runtime_error("请等当前画面切换完成。");
+        if (Viewing && Info.File.Phase >= lr::FilePhase::Queued && Info.File.Phase <= lr::FilePhase::Receiving)
+            throw std::runtime_error("正在收发文件，请在传输结束后切换省流模式。");
+        // 仅改偏好位，写盘失败时不动本次会话。当前会话可能有另外设置的手动画质。
+        win::SaveQuality(Profile_ / L"video-settings.txt", DefaultQuality_, &Next);
+        DefaultPolicy_ = Next;
+        if (Viewing && Info.ConfiguredPolicy.DataSaver != Next.DataSaver)
+        {
+            auto Live = Info.ConfiguredPolicy;
+            Live.DataSaver = Next.DataSaver;
+            Service_->ChangeQuality(Info.ConfiguredVideo, Info.Generation, Live);
+        }
+        LocalStatus_ = Next.DataSaver ? "省流模式已开启。" : "省流模式已关闭。";
+        return;
+    }
     if (InSession)
     {
         if (!Viewer_ || ViewerEnded_ || Closing_)
@@ -526,7 +671,7 @@ auto WorkspaceBridge::State::SaveSessionUi(const win::SessionPreferences& NextPr
         static_cast<std::uint8_t>(NextPreferences.PanelWithF8),
         static_cast<std::uint8_t>(NextPreferences.CloseWithF9),
         static_cast<std::uint8_t>(NextPreferences.ExitWithF10)};
-    lr::SaveUserSettings(Profile_ / L"session-ui.bin", Settings);
+    lr::SaveUserSettings(SessionFile_.ForSave(), Settings);
 }
 
 auto WorkspaceBridge::State::ApplySessionPreferences(const workspace::Map& Args)
@@ -597,13 +742,6 @@ auto WorkspaceBridge::State::ConfigureReception(const workspace::Map& Args)
     if (!workspace::Toggle(Args, "enabled"))
     {
         Service_->Listen(std::nullopt);
-        try
-        {
-            lr::SaveUserSettings(Profile_ / L"receiving-enabled.bin", lr::ToBytes("disabled"));
-        }
-        catch (const std::exception&)
-        {
-        }
         if (Receiver_)
         {
             ReceptionPreferenceRead_ = true;
@@ -611,8 +749,21 @@ auto WorkspaceBridge::State::ConfigureReception(const workspace::Map& Args)
             KillTimer(Window_, workspace::ReceptionRetry);
             lr::SaveUserSettings(Profile_ / L"receiver-interface.bin", {});
         }
+        else
+        {
+            try
+            {
+                lr::SaveUserSettings(Profile_ / L"receiving-enabled.bin", lr::ToBytes("disabled"));
+            }
+            catch (const std::exception&)
+            {
+                throw std::runtime_error("本次接收已关闭，但未能保存。重启前请检查本地配置目录的写入权限。");
+            }
+        }
         return;
     }
+    if (NetworkUnavailable_)
+        throw std::runtime_error("原网络设置无法读取，请先确认并保存网络设置，再开启接收。");
     Networks_ = win::LanInterfaces();
     const auto Address = lr::IPv4::Parse(workspace::Text(Args, "interface"));
     auto Network = std::ranges::find_if(
@@ -624,14 +775,6 @@ auto WorkspaceBridge::State::ConfigureReception(const workspace::Map& Args)
     if (Network == Networks_.end())
     {
         throw std::runtime_error("请选择可用的局域网 IPv4 接口。");
-    }
-    try
-    {
-        lr::SaveUserSettings(Profile_ / L"receiving-enabled.bin", lr::ToBytes("enabled"));
-        lr::SaveUserSettings(Profile_ / L"preferred-interface.bin", lr::ToBytes(Network->Address.Str()));
-    }
-    catch (const std::exception&)
-    {
     }
     if (Receiver_)
     {
@@ -645,6 +788,11 @@ auto WorkspaceBridge::State::ConfigureReception(const workspace::Map& Args)
         ReceptionPreference_ = std::move(Preference);
         ReceptionPreferenceRead_ = true;
         SetTimer(Window_, workspace::ReceptionRetry, 2000, nullptr);
+    }
+    else
+    {
+        lr::SaveUserSettings(Profile_ / L"preferred-interface.bin", lr::ToBytes(Network->Address.Str()));
+        lr::SaveUserSettings(Profile_ / L"receiving-enabled.bin", lr::ToBytes("enabled"));
     }
     Service_->Listen(*Network);
 }
@@ -670,6 +818,8 @@ auto WorkspaceBridge::State::SetTrustedLanDirect(const workspace::Map& Args)
     -> void
 {
     const bool Enabled = workspace::Toggle(Args, "enabled");
+    if (Enabled && NetworkUnavailable_)
+        throw std::runtime_error("请先确认并保存网络设置，再开启局域网直连。");
     const auto Setting = Enabled ? lr::ToBytes("enabled") : lr::ToBytes("disabled");
     lr::SaveUserSettings(Profile_ / L"trusted-lan-direct.bin", Setting);
     Service_->SetTrustedLanDirect(Enabled);
@@ -697,6 +847,6 @@ auto WorkspaceBridge::State::UpdateDevicePreference(
         }
         Item.Alias = Name.empty() ? std::string{} : lr::CleanName(Name);
     }
-    win::SaveDevicePreferences(Profile_ / L"device-preferences.bin", Copy);
+    win::SaveDevicePreferences(DeviceFile_.ForSave(), Copy);
     Preferences_ = std::move(Copy);
 }

@@ -17,6 +17,14 @@ namespace lr::windows
     auto DesktopService::State::Route(IPv4 PeerIp)
         -> std::optional<Interface>
     {
+        if (Options.TestPattern && Options.TestInterface && Options.TestInterface->Address.Value == 0x7f000001 &&
+            (PeerIp.Value == 0x7f000002 || PeerIp.Value == 0x7f000003) && Options.Internet.TailnetEnabled)
+        {
+            // 双网卡测试使用 .2 作为组网地址、.3 模拟过期的 LAN 广播，不查看真实网卡。
+            auto Link = *Options.TestInterface;
+            Link.Tailscale = Link.Mesh = PeerIp.Value == 0x7f000002;
+            return Link;
+        }
         if (Options.TestInterface && Options.TestInterface->Allows(PeerIp))
         {
             return Options.TestInterface;
@@ -28,7 +36,7 @@ namespace lr::windows
         -> bool
     {
         const auto Mode = Options.Internet.RouteMode;
-        return Options.Internet.Enabled && Mode != RouteMode::Lan && Mode != RouteMode::Proxy &&
+        return Options.Internet.Enabled && Mode != RouteMode::Lan && !ProxyForHub(Mode) &&
             (PeerIp.IsPublicUnicast() || (Options.TestInternet && PeerIp.Value == 0x7f000001));
     }
 
@@ -42,7 +50,7 @@ namespace lr::windows
     auto DesktopService::State::UsingProxy() const
         -> bool
     {
-        return Options.Internet.RouteMode == RouteMode::Proxy;
+        return ProxyForHub(Options.Internet.RouteMode);
     }
 
     auto DesktopService::State::OutboundProxy() const
@@ -83,6 +91,13 @@ namespace lr::windows
                 return false;
             }
             break;
+        case RouteMode::SplitProxy:
+            // 分流只允许已经通过路由检查的同网地址。跨网流量不尝试 STUN 或裸 UDP。
+            if (Transport == MediaRoute::Lan)
+            {
+                return !ViaHub;
+            }
+            [[fallthrough]];
         case RouteMode::Proxy:
             return ViaHub && UsingHub() && Transport == MediaRoute::TurnTls;
         default:
@@ -431,8 +446,7 @@ namespace lr::windows
         std::string Error;
         try
         {
-            const auto Proxy =
-                Settings.RouteMode == RouteMode::Proxy ? Settings.Proxy : ProxySettings{};
+            const auto Proxy = ProxyForHub(Settings.RouteMode) ? Settings.Proxy : ProxySettings{};
             const Address TargetAddress{
                 Settings.HubAddress, static_cast<std::uint16_t>(Settings.HubPort)};
             co_await Link->Open({}, TargetAddress, *Settings.HubCertificate, runtime::WireWait,

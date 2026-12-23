@@ -4,11 +4,11 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/desktop/desktop_session.dart';
-import 'package:lanremote_workspace/mobile/core/device_directory.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/core/relay.dart';
+import 'package:paperkite_workspace/mobile/desktop/desktop_session.dart';
+import 'package:paperkite_workspace/mobile/core/device_directory.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/relay.dart';
 
 void main() {
   final Fixture = Platform.environment['LR_MOBILE_FILE_FIXTURE'];
@@ -237,7 +237,7 @@ Socket.onmessage = ({data}) => {
   );
 
   test(
-    'Windows host returns real CPU/GPU/RAM/OS/board/NIC specs and JPEG preview over TLS',
+    'Windows host returns synthetic CPU/GPU/RAM/OS/board/NIC specs and JPEG preview over TLS',
     () async {
       final Root = await Directory.systemTemp.createTemp(
         'lanremote-mobile-specs-',
@@ -261,9 +261,12 @@ Socket.onmessage = ({data}) => {
         addTearDown(Dir.Dispose);
         final Specs = await Dir.FetchHostSpecs(Peer, Identity);
         expect(Specs, isNotNull);
-        expect(Specs!.Os, contains('Windows'));
-        expect(Specs.Cpu, isNotEmpty);
-        expect(Specs.Ram, contains('GB'));
+        expect(Specs!.Os, 'Windows Fixture');
+        expect(Specs.Cpu, 'Fixture CPU');
+        expect(Specs.Gpu, 'Fixture GPU');
+        expect(Specs.Nic, 'Fixture NIC');
+        expect(Specs.Board, 'Fixture Board');
+        expect(Specs.Ram, '16 GB');
         expect(Specs.Ram, isNot(contains('占用')));
         expect(Specs.Display, isEmpty);
         expect(Specs.VirtualDisplayReady, isFalse);

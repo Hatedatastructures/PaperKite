@@ -567,9 +567,8 @@ namespace lr::media
         {
             return;
         }
-        const auto Limit = Options.Video.JitterMs <= 25
-            ? std::min(Options.Video.Kbps, Options.EncoderLimitKbps)
-            : Options.EncoderLimitKbps;
+        // 估计可用带宽和硬件能力都不能抬高当前画质档位。上调档位由主控明确协商。
+        const auto Limit = std::min(Options.Video.Kbps, Options.EncoderLimitKbps);
         // 局域网当前统计窗口零丢包时，VBR 空闲桌面码率低于上限不代表拥塞，保持用户目标码率上限。
         if (Options.Ice.Route == MediaRoute::Lan && DeltaLost == 0)
         {

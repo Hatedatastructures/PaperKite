@@ -1,4 +1,5 @@
 #include "WorkspaceText.hpp"
+#include <platform/windows/Credentials.hpp>
 
 namespace lr::windows
 {
@@ -50,14 +51,44 @@ namespace lr::windows
             (Settings.UseHub ? State.HubOnline : Settings.Address.Value != 0);
     }
 
+    std::wstring WorkspaceError(const std::exception& Error)
+    {
+        const auto* Failure = dynamic_cast<const ProtectedDataError*>(&Error);
+        if (!Failure)
+            return StatusText(Error.what());
+        using Record = ProtectedDataError::Record;
+        const auto Label = Failure->Kind == Record::DeviceIdentity ? L"设备身份" :
+            Failure->Kind == Record::TrustedPeers ? L"配对记录" : L"受保护设置";
+        return std::wstring(L"无法读取") + Label + L"（Windows 错误 " + std::to_wstring(Failure->Code) +
+            L"）。原文件已保留，请使用创建它的 Windows 账户重试，或恢复该账户的备份。";
+    }
+
     std::wstring StatusText(std::string_view Message)
     {
         if (Message == "CryptUnprotectData failed")
-            return L"Windows 无法解密当前账户的 LanRemote 本地数据。";
+            return L"此项受保护数据不可用，请检查 Windows 账户或恢复原备份。";
         if (Message == "relay pairing code or request rejected")
             return L"数字添加码无效、已过期或尝试次数受限。请核对中继，或请对方重新生成。";
         if (Message == "account credentials or invitation rejected")
             return L"账号、密码或邀请码验证失败。请核对后重试。";
+        if (Message == "saved account sign-in expired")
+            return L"服务账号登录已失效，请重新登录。";
+        if (Message == "the saved account profile is invalid")
+            return L"已保存的账号信息无效。请重新登录，程序会先保留已确认损坏的账号记录。";
+        if (Message == "the saved service and LAN accounts differ")
+            return L"局域网账号和已保存的服务账号不同。请先退出当前账号，再登录所需的服务账号。";
+        if (Message == "the saved LAN account is unavailable")
+            return L"无法读取局域网账号，已暂停同账号直连。请解除文件占用后重新登录，"
+                   L"确认损坏的账号记录会单独保留。";
+        if (Message == "the LAN account could not be saved")
+            return L"局域网账号未能保存，同账号直连未开启。请检查文件占用和写入权限。已有备份不会被覆盖。"
+                   L"如果配置目录也无法写入，重启后可能恢复旧账号。";
+        if (Message == "account sign-out could not clear the saved token")
+            return L"本次已退出，但未能保存退出状态，重启后可能恢复旧账号。请先检查配置目录的写入权限。";
+        if (Message == "the latest account credentials could not be saved")
+            return L"当前服务账号可用，但登录信息尚未保存。请检查配置目录的写入权限，程序会自动重试。";
+        if (Message.starts_with("cannot open credential file"))
+            return L"暂时无法打开受保护的数据。请检查文件是否被占用，以及当前 Windows 账户的读取权限。";
         if (Message == "assistance key or request rejected")
             return L"协助密钥已过期、已使用或请求被拒绝。请对方检查协助状态。";
         if (Message == "proxy mode requires a self-hosted pairing code")
@@ -70,6 +101,8 @@ namespace lr::windows
             return L"代理拒绝连接此自建服务，请检查代理的连接规则。";
         if (Message.find("proxy") != Message.npos)
             return L"无法通过已配置的代理连接。请检查地址、端口和代理可用性。";
+        if (Message == "machine receiver could not save the paired device")
+            return L"本机接收服务未确认保存配对。请先核对设备列表，若没有该设备，请获取新添加码重试。";
         if (Message == "paired")
             return L"设备已配对。现在可以在设备行点「连接」。";
         if (Message == "pairing cancelled")
@@ -123,7 +156,7 @@ namespace lr::windows
             if (Message.find("credentials") != Message.npos)
                 return L"自建服务未签发可用的 TURN 凭据。请管理员检查中继服务，再重试。";
             if (Message.find("negotiate") != Message.npos)
-                return L"该端口未协商 LanRemote 协议。请核对服务端口和版本。";
+                return L"该端口未协商 PaperKite 协议。请核对服务端口和版本。";
         }
         if (Message.find("native 7680x4320 display") != Message.npos)
             return L"8K 需要被控电脑设为 7680×4320。可在设置中选择其他画质。";

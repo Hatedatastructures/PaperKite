@@ -1,7 +1,9 @@
 #include "BridgeState.hpp"
 
 #include <platform/windows/ReceiverPipe.hpp>
+#include <platform/windows/Credentials.hpp>
 #include <platform/windows/System.hpp>
+#include <platform/windows/detail/runtime/LanRoute.hpp>
 #include "PairEntry.hpp"
 #include "WorkspaceText.hpp"
 
@@ -17,6 +19,30 @@ namespace
 {
 
     namespace win = lr::windows;
+
+    auto ConnectionRows(const win::ConnectionHistory& History) -> workspace::Value
+    {
+        workspace::List Rows;
+        for (const auto& Row : History.Rows)
+        {
+            workspace::List Issues;
+            for (const auto& Event : Row.Issues)
+            {
+                if (Event.Kind == win::ConnectionEvent::None) continue;
+                Issues.push_back(workspace::EncodeMap({{"second", static_cast<std::int64_t>(Event.Second)},
+                    {"kind", static_cast<int>(Event.Kind)}, {"value", static_cast<std::int64_t>(Event.Value)}}));
+            }
+            Rows.push_back(workspace::EncodeMap({{"started", static_cast<std::int64_t>(Row.Started)},
+                {"network", static_cast<int>(Row.Routes)}, {"files", Row.Files}, {"live", Row.Live},
+                {"connected", Row.Connected}, {"lanMs", static_cast<std::int64_t>(Row.LanMs)},
+                {"otherMs", static_cast<std::int64_t>(Row.OtherMs)}, {"lan", static_cast<std::int64_t>(Row.LanBytes)},
+                {"other", static_cast<std::int64_t>(Row.OtherBytes)}, {"stalls", static_cast<std::int64_t>(Row.Stalls)},
+                {"recoveries", static_cast<std::int64_t>(Row.Recoveries)}, {"lost", static_cast<std::int64_t>(Row.Lost)},
+                {"dropped", static_cast<std::int64_t>(Row.Dropped)}, {"rtt", static_cast<std::int64_t>(Row.PeakRtt)},
+                {"jitter", static_cast<std::int64_t>(Row.PeakJitter)}, {"events", std::move(Issues)}}));
+        }
+        return workspace::EncodeMap({{"rows", std::move(Rows)}, {"storageError", History.StorageError}});
+    }
 
 } // namespace
 
@@ -41,6 +67,51 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
             Result->Success();
             return;
         }
+        if (Call.method_name() == "deviceHardware" || Call.method_name() == "cancelDeviceHardware" ||
+            Call.method_name() == "deviceWallpaper" || Call.method_name() == "cancelDeviceWallpaper")
+        {
+            HandleDeviceRead(Call, Result);
+            return;
+        }
+        if (!Service_ && MachineAgent_ && !PersonalMode_)
+        {
+            if (Call.method_name() == "usePersonalWorkspace" && OfferPersonalMode_)
+            {
+                // 仅对当前进程生效。已有工作区或活动会话绝不热切换身份。
+                PersonalMode_ = true;
+                Startup_.reset();
+                Result->Success();
+                return;
+            }
+            if (Call.method_name() != "snapshot")
+            {
+                throw std::runtime_error("正在读取本机接收状态，请稍后重试。");
+            }
+            if (!StartupPoll_.valid())
+            {
+                StartupPoll_ = std::async(std::launch::async, ReadReceiverStartup);
+            }
+            if (StartupPoll_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            {
+                Result->Error("receiverPending", "正在连接本机接收服务。");
+                return;
+            }
+            try
+            {
+                Startup_ = StartupPoll_.get();
+            }
+            catch (const std::exception&)
+            {
+                Startup_.reset();
+            }
+            if (!Startup_)
+            {
+                OfferPersonalMode_ = true;
+                Result->Error("receiverUnavailable", "正在重连本机接收服务。也可先用个人设备列表发起远控，原配对不会被删除。");
+                return;
+            }
+            OfferPersonalMode_ = false;
+        }
         Initialize();
         if (Call.method_name() == "snapshot")
         {
@@ -48,6 +119,17 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
             RefreshDiscovery(Current);
             // 恢复前台会主动读取快照。与事件推送使用同一接收状态，避免覆盖服务的真实开关。
             Result->Success(WorkspaceSnapshot(WithMachineReceiver(std::move(Current))));
+        }
+        else if (Call.method_name() == "connections" && !Receiver_)
+        {
+            std::optional<lr::Digest> Peer;
+            if (Call.arguments() && !std::holds_alternative<std::monostate>(*Call.arguments()))
+            {
+                const auto* Data = std::get_if<workspace::Map>(Call.arguments());
+                Peer = Data ? lr::Unhex(workspace::Text(*Data, "id")) : std::nullopt;
+                if (!Peer) throw std::runtime_error("无效的连接记录查询。");
+            }
+            Result->Success(ConnectionRows(Service_->Connections(Peer)));
         }
         else if (Call.method_name() == "joinRelay")
         {
@@ -69,9 +151,9 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
     }
     catch (const std::exception& Error)
     {
-        Result->Error("invalidOperation", win::Utf8(win::StatusText(Error.what())),
+        Result->Error("invalidOperation", win::Utf8(win::WorkspaceError(Error)),
             workspace::Value(workspace::Map{
-                {workspace::Value("installedReceiverAvailable"), workspace::Value(HasInstalledReceiver_)},
+                {workspace::Value("installedReceiverAvailable"), workspace::Value(HasInstalledReceiver_ && !MachineAgent_)},
             }));
     }
 }
@@ -128,6 +210,13 @@ auto WorkspaceBridge::State::HandlePairingCommand(std::string_view Action, const
         return;
     }
     auto Code = workspace::Text(Args, "code");
+    const auto RequestId = workspace::Provided(Args, "pairRequestId")
+        ? workspace::Integer(Args, "pairRequestId") : 0;
+    const bool Targeted = workspace::Provided(Args, "tailnetPeer");
+    if (Targeted && !Code.starts_with("LR1:"))
+    {
+        throw std::runtime_error("请选择这台电脑生成的局域网添加码。");
+    }
     if (lr::ValidHubPairCode(Code))
     {
         if (!Internet_.Enabled || !Internet_.UseHub || Internet_.RouteMode == win::RouteMode::Lan ||
@@ -135,15 +224,39 @@ auto WorkspaceBridge::State::HandlePairingCommand(std::string_view Action, const
         {
             throw std::runtime_error("请先连接对方使用的自建中继，再输入数字添加码。");
         }
-        Service_->Pair(std::move(Code));
+        Service_->Pair(std::move(Code), RequestId);
         return;
     }
-    const auto Checked = win::CheckPairEntry(Code, Service_->Fingerprint(), std::nullopt, Internet_);
+    auto Checked = win::CheckPairEntry(Code, Service_->Fingerprint(), std::nullopt, Internet_);
     if (!Checked.Code)
     {
         throw std::runtime_error(Checked.Feedback);
     }
-    Service_->Pair(*Checked.Code);
+    if (Targeted && lr::Unhex(workspace::Text(Args, "tailnetPeer")) != Checked.Code->Fingerprint)
+    {
+        throw std::runtime_error("添加码与所选电脑的身份不符，请向对方重新核对。");
+    }
+    if (!Checked.Code->HubCertificate && Checked.Code->Address.Ip.IsLocalRange())
+    {
+        // 只替换传输地址，首次配对仍需验证码中的证书、令牌和对端本机确认。
+        const auto Nearby = NearbyDevices();
+        const auto Match = FindNearby(Nearby, Checked.Code->Fingerprint);
+        if (Match != Nearby.end() && Match->Address.Port == lr::ControlPort && Match->Tailnet &&
+            Tailnet_.Network && win::RouteMatches(*Tailnet_.Network, Match->Address.Ip))
+        {
+            Checked.Code->Address.Ip = Match->Address.Ip;
+        }
+        else if (Targeted && (Match == Nearby.end() || Match->Tailnet ||
+            Match->Address.Port != lr::ControlPort || Match->Address.Ip != Checked.Code->Address.Ip))
+        {
+            throw std::runtime_error("这台电脑的异地接收已不可用，请检查双方的 Tailscale 和本机接收。");
+        }
+    }
+    else if (Targeted)
+    {
+        throw std::runtime_error("异地配对需要这台电脑的局域网添加码。");
+    }
+    Service_->Pair(*Checked.Code, RequestId);
 }
 
 auto WorkspaceBridge::State::HandleAccountCommand(std::string_view Action, const workspace::Map& Args)
@@ -151,6 +264,10 @@ auto WorkspaceBridge::State::HandleAccountCommand(std::string_view Action, const
 {
     if (Action == "accountLogin")
     {
+        if (NetworkUnavailable_)
+        {
+            throw std::runtime_error("请先确认网络设置，避免使用错误的登录方式。");
+        }
         const auto User = workspace::Text(Args, "user");
         const auto Invite = workspace::Text(Args, "invite");
         const auto Token = lr::Unhex(Invite);
@@ -163,17 +280,29 @@ auto WorkspaceBridge::State::HandleAccountCommand(std::string_view Action, const
         {
             throw std::runtime_error("先结束当前账号操作或退出已登录账号。");
         }
+        if (Internet_.UseHub && Internet_.Enabled && Internet_.RouteMode != win::RouteMode::Lan &&
+            workspace::Text(Args, "password").size() < 12)
+        {
+            throw std::runtime_error("登录自建服务时，密码需为 12 至 96 个 UTF-8 字节。");
+        }
         Service_->LoginAccount(User, workspace::Text(Args, "password"), Token);
+        if (MachineIdentity_)
+        {
+            ExplicitAccount_ = User;
+            NextAccountRetry_ = {};
+        }
         return;
     }
     if (Action == "accountLogout")
     {
         Service_->LogoutAccount();
-        if (MachineAgent_)
+        if (MachineIdentity_)
         {
-            static_cast<void>(SyncReceiverAccount({}, std::nullopt));
-            SyncedAccountUser_.clear();
-            SyncedAccountSecret_.reset();
+            ExplicitAccount_.clear();
+            SignOutRequested_ = true;
+            AccountSyncPending_ = true;
+            NextAccountRetry_ = {};
+            UpdateReceiverAccount();
         }
         return;
     }
@@ -324,14 +453,15 @@ auto WorkspaceBridge::State::HandleDeviceCommand(std::string_view Action, const 
         std::ranges::find_if(Current.Peers, [&](const auto& Item) { return Id && Item.Fingerprint == *Id; });
     const auto Account = std::ranges::find_if(
         Current.Account.Devices, [&](const auto& Item) { return Id && Item.Fingerprint == *Id; });
-    const auto Nearby = Discovery_->Devices();
+    const auto Nearby = NearbyDevices();
     const auto DiscoveredHint = Id
         ? FindNearby(Nearby, *Id,
               Peer != Current.Peers.end() && !Peer->HubCertificate ? std::optional(Peer->Address)
                                                                    : std::nullopt)
         : Nearby.end();
     const bool SameAccountLan = DiscoveredHint != Nearby.end() && Current.Account.LanTag.has_value() &&
-        DiscoveredHint->AccountTag == Current.Account.LanTag;
+        DiscoveredHint->AccountTag == Current.Account.LanTag &&
+        Service_->AccountLanCredentials().second.has_value();
     const bool TrustedLanDirect = DiscoveredHint != Nearby.end() && DiscoveredHint->TrustedLanDirect;
     const bool IsPhoneHost =
         DiscoveredHint != Nearby.end() && DiscoveredHint->Address.Port == lr::phone::PhoneControlPort;
@@ -342,6 +472,26 @@ auto WorkspaceBridge::State::HandleDeviceCommand(std::string_view Action, const 
             !TrustedLanDirect && !AllowedPhoneHost))
     {
         throw std::runtime_error("此设备需要重新配对或重新登录账号。");
+    }
+    if (Action == "openFiles")
+    {
+        if (Peer == Current.Peers.end() || IsPhoneHost)
+        {
+            throw std::runtime_error("独立文件传输需要先配对电脑。");
+        }
+        if (Viewer_ || Current.Session.Phase != lr::Phase::Disconnected || Current.Adding ||
+            Current.Confirmation || (Managed_ && Managed_->State.Session.Hosting))
+        {
+            throw std::runtime_error("请先结束当前会话并关闭远控窗口。");
+        }
+        std::optional<lr::Address> Candidate;
+        if (DiscoveredHint != Nearby.end() && DiscoveredHint->Fingerprint == Id &&
+            DiscoveredHint->Address.Port == lr::ControlPort)
+        {
+            Candidate = DiscoveredHint->Address;
+        }
+        Service_->ConnectFiles(*Id, Candidate);
+        return;
     }
     if (Action == "connect")
     {
@@ -375,48 +525,54 @@ auto WorkspaceBridge::State::HandleDeviceCommand(std::string_view Action, const 
             return;
         }
         const auto Manual = workspace::Text(Args, "address");
-        const bool AllowLanDirect =
-            Internet_.RouteMode == win::RouteMode::Automatic || Internet_.RouteMode == win::RouteMode::Lan;
-        const bool KnownLan = DiscoveredHint != Nearby.end() && AllowLanDirect && Manual.empty();
-        const bool IsSameAccount = SameAccountLan || Account != Current.Account.Devices.end();
-        if (KnownLan && IsSameAccount)
-        {
-            const auto DisplayName = Account != Current.Account.Devices.end() ? Account->Name
-                : Peer != Current.Peers.end()                                 ? Peer->Name
-                                                                              : DiscoveredHint->Name;
-            StartViewer({*Id, DisplayName, DiscoveredHint->Address}, DiscoveredHint->Address,
-                win::ConnectionOrigin::Account, std::nullopt, true);
-            return;
-        }
-        if (KnownLan && TrustedLanDirect && Peer == Current.Peers.end())
-        {
-            StartViewer({*Id, DiscoveredHint->Name, DiscoveredHint->Address}, DiscoveredHint->Address,
-                win::ConnectionOrigin::Paired, std::nullopt, false, true);
-            return;
-        }
-        const bool UseAccountHub =
-            Account != Current.Account.Devices.end() && Account->Online && Manual.empty() && !KnownLan;
-        if (UseAccountHub)
-        {
-            StartViewer({*Id, Account->Name, {}}, {}, win::ConnectionOrigin::Account);
-            return;
-        }
-        if (Peer == Current.Peers.end())
-        {
-            throw std::runtime_error("请在对方电脑登录同一账号并开启接收。设备上线后会自动显示。");
-        }
-        auto Address = KnownLan ? DiscoveredHint->Address : Peer->Address;
+        const bool Paired = Peer != Current.Peers.end();
         if (!Manual.empty())
         {
             const auto Ip = lr::IPv4::Parse(Manual);
-            if (!Ip || !Ip->IsLocalRange() || Peer->HubCertificate)
+            if (!win::runtime::AllowsLan(Internet_.RouteMode))
             {
-                throw std::runtime_error("请输入可达的局域网 IPv4。");
+                throw std::runtime_error("当前连接方式不允许局域网直连，请先检查网络偏好。");
             }
-            Address.Ip = *Ip;
+            if (!Paired || !Ip || !Ip->IsLocalRange() || Peer->HubCertificate)
+            {
+                throw std::runtime_error("请输入已配对电脑的局域网 IPv4。");
+            }
+            StartViewer(*Peer, {*Ip, Peer->Address.Port});
+            return;
         }
-        StartViewer(*Peer, Address);
-        return;
+        const bool Discovered = DiscoveredHint != Nearby.end() && DiscoveredHint->Fingerprint == Id &&
+            DiscoveredHint->Address.Port == lr::ControlPort;
+        const auto Path = win::runtime::SelectViewerPath(Internet_.RouteMode,
+            {.Paired = Paired, .MatchingBeacon = Discovered, .MatchingAccountTag = SameAccountLan,
+                .TrustedLanDirect = TrustedLanDirect,
+                .OnlineAccount = Account != Current.Account.Devices.end() && Account->Online &&
+                    Internet_.Enabled && Internet_.UseHub});
+        using win::runtime::ViewerPath;
+        switch (Path)
+        {
+        case ViewerPath::PairedLan:
+            StartViewer(*Peer, DiscoveredHint->Address, win::ConnectionOrigin::Paired, {}, Path);
+            return;
+        case ViewerPath::AccountLan:
+            StartViewer({*Id, Account != Current.Account.Devices.end() ? Account->Name : DiscoveredHint->Name,
+                            DiscoveredHint->Address}, DiscoveredHint->Address,
+                win::ConnectionOrigin::Account, {}, Path);
+            return;
+        case ViewerPath::TrustedLan:
+            StartViewer({*Id, DiscoveredHint->Name, DiscoveredHint->Address}, DiscoveredHint->Address,
+                win::ConnectionOrigin::Paired, {}, Path);
+            return;
+        case ViewerPath::AccountHub:
+            StartViewer({*Id, Account->Name, {}}, {}, win::ConnectionOrigin::Account, {}, Path);
+            return;
+        case ViewerPath::Stored:
+            StartViewer(*Peer, Peer->Address);
+            return;
+        case ViewerPath::Unavailable:
+            throw std::runtime_error(Discovered
+                ? "当前连接方式或账号无法直连这台电脑，请检查网络偏好或在两端重新登录。"
+                : "请确认对方已开启接收，或用添加码配对这台电脑。");
+        }
     }
     if (Action == "direct")
     {
@@ -444,7 +600,48 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
     const auto* Arguments = Payload ? std::get_if<workspace::Map>(Payload) : nullptr;
     const auto& Args = Arguments ? *Arguments : NoArgs;
     LocalStatus_.clear();
-    if (MachineAgent_ && MachineCommand(Action, Args))
+    if (!Receiver_ && (Action == "setFileReceiving" || Action == "setReportAllowed"))
+    {
+        const bool Enabled = workspace::Toggle(Args, "enabled");
+        const bool File = Action == "setFileReceiving";
+        lr::SaveUserSettings(Profile_ / (File ? L"file-receiving.bin" : L"allow-report.bin"),
+            lr::ToBytes(Enabled ? "enabled" : "disabled"));
+        if (File)
+        {
+            FileReceiving_ = Enabled;
+            Service_->SetFileReceiving(Enabled);
+            if (!Enabled) MachineDownload_.request_stop();
+            if (MachineIdentity_ && MachineAgent_)
+            {
+                DiscardReceiverPoll_ = ReceiverPoll_.valid();
+                static_cast<void>(PollMachineReceiver());
+            }
+        }
+        else ReportAllowed_ = Enabled;
+        return true;
+    }
+    if (Action == "openTailscale")
+    {
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(Window_, L"open", L"https://tailscale.com/download/windows",
+                nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+        {
+            throw std::runtime_error("无法打开 Tailscale 官网，请用浏览器访问 tailscale.com/download/windows。");
+        }
+        return true;
+    }
+    if (Action == "reloadPreferences")
+    {
+        ReloadPreferences();
+        return true;
+    }
+    if (NetworkUnavailable_ && (Action == "connect" || Action == "openFiles" ||
+            Action == "makeCode" || Action == "pair" ||
+            Action == "assistanceStart" || Action == "assistanceConnect" ||
+            ((Action == "trustedLanDirect" || Action == "accept") && workspace::Toggle(Args, "enabled"))))
+    {
+        throw std::runtime_error("原网络设置无法读取，请先在设置中确认并保存网络偏好。");
+    }
+    if (MachineIdentity_ && MachineCommand(Action, Args))
     {
         return true;
     }
@@ -614,8 +811,8 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
     {
         HandleFileCommand(Action, Args);
     }
-    else if (Action == "connect" || Action == "direct" || Action == "revoke" || Action == "rename" ||
-        Action == "pin")
+    else if (Action == "connect" || Action == "openFiles" || Action == "direct" ||
+        Action == "revoke" || Action == "rename" || Action == "pin")
     {
         HandleDeviceCommand(Action, Args);
     }
@@ -630,6 +827,24 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
     -> bool
 {
     std::string Request;
+    if ((Action == "receiveFile" || Action == "cancelFile") && Managed_ && Managed_->State.Session.Hosting &&
+        Service_->Snapshot().Session.Phase == lr::Phase::Disconnected)
+    {
+        const auto& Active = Managed_->State.Session;
+        const auto Id = static_cast<std::uint64_t>(workspace::Integer(Args, "id"));
+        if (Active.Generation != static_cast<std::uint64_t>(workspace::Integer(Args, "generation")) ||
+            !Managed_->CanManage || !Active.File.Available || Active.File.Id != Id || !Id ||
+            (Action == "receiveFile" && Active.File.Phase != lr::FilePhase::Incoming))
+            throw std::runtime_error("该文件请求已失效。");
+        if (Action == "receiveFile" && workspace::Toggle(Args, "allow") && FileReceiving_)
+            QueueFilePicker(Active, true);
+        else
+        {
+            MachineDownload_.request_stop();
+            (void)win::CallReceiverPipe("FILE CANCEL " + std::to_string(Id) + " 0");
+        }
+        return true;
+    }
     if (Action == "accept")
     {
         if (workspace::Toggle(Args, "enabled"))
@@ -718,6 +933,10 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
     {
         return false;
     }
+    if (!Managed_ || !Managed_->CanManage || Managed_->Fingerprint != Service_->Fingerprint())
+    {
+        throw std::runtime_error("暂时无法确认接收服务的管理权限，请稍后重试。");
+    }
     const auto Reply = win::CallReceiverPipe(Request);
     if (!Reply)
     {
@@ -731,14 +950,33 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
     {
         throw std::runtime_error("所选网卡不可用，请在设置中重新选择网络接口。");
     }
+    if (*Reply == "ERR stop-not-saved")
+    {
+        throw std::runtime_error("本次接收已关闭，但未能保存停用状态。重启前请检查接收服务的配置目录。");
+    }
+    if (*Reply == "ERR network-setup")
+    {
+        throw std::runtime_error("请先在设置中确认并保存本机网络偏好。");
+    }
+    if (*Reply == "ERR preference-not-saved")
+    {
+        throw std::runtime_error("未能保存本机接收设置。原文件已保留，请在设置中重新读取。");
+    }
+    if (*Reply == "ERR trust-not-saved")
+    {
+        throw std::runtime_error("接收服务未能确认保存。请核对设备的信任状态，必要时先关闭本机接收。");
+    }
     if (*Reply != "OK")
     {
         throw std::runtime_error("本机接收服务未接受此操作。");
     }
+    // 清除变更前仍在途的状态，防止下一轮发布把已撤销的设备重新加入。
+    DiscardReceiverPoll_ = ReceiverPoll_.valid();
     if (Action == "revoke")
     {
         if (const auto Fingerprint = lr::Unhex(workspace::Text(Args, "id")))
         {
+            std::erase_if(Managed_->State.Peers, [&](const auto& Peer) { return Peer.Fingerprint == *Fingerprint; });
             Service_->Revoke(*Fingerprint);
         }
     }

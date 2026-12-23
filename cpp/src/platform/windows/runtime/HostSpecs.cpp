@@ -245,7 +245,7 @@ namespace lr::windows::runtime
             for (UINT Index = 0;; ++Index)
             {
                 ComPtr<IDXGIAdapter1> Adapter;
-                if (Factory->EnumAdapters1(Index, Adapter.GetAddressOf()) == DXGI_ERROR_NOT_FOUND)
+                if (FAILED(Factory->EnumAdapters1(Index, Adapter.GetAddressOf())) || !Adapter)
                 {
                     break;
                 }

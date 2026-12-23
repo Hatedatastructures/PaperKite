@@ -1,3 +1,4 @@
+#include <platform/windows/detail/desktop/MenuRow.hpp>
 #include <platform/windows/detail/desktop/SessionState.hpp>
 
 #include <windows.h>
@@ -14,12 +15,10 @@ namespace lr::windows
         const ButtonDrawFlags& Flags) const
         -> void
     {
-        // 1/2/3 级弹出菜单按钮统一使用 GlassSurface 合成绘制，保证圆角与中等字重一致。
         const int W = Item.rcItem.right - Item.rcItem.left;
         const int H = Item.rcItem.bottom - Item.rcItem.top;
-        detail::GlassSurface Canvas(Item.hDC, W, H, PopupGlassActive(), Colors.Field);
-        RECT Card{0, 0, W, H};
-        const bool Secondary = GetParent(Item.hwndItem) != Panel;
+        detail::GlassSurface Canvas(Item.hDC, W, H, PopupBackground(Item.hwndItem));
+        const auto Parent = GetParent(Item.hwndItem);
         const bool Choice = Flags.ScaleCell || Flags.RateCell || Flags.BitrateCell ||
             Flags.Id == detail::FullFpsId || Flags.Id == detail::TrueColorId ||
             Flags.Id == detail::LocalSizeId || Flags.Id == detail::SourceSizeId ||
@@ -27,82 +26,22 @@ namespace lr::windows
             Flags.Id == detail::FollowRateId ||
             (Flags.Id >= detail::FirstQualityId && Flags.Id < detail::FirstQualityId + 4);
         const bool KeyboardFocus = Flags.Focused && !HoveredButton &&
-            (GetParent(Item.hwndItem) == LeafPanel || LeafPage == detail::PanelPage::Menu);
-        if (Flags.Danger && Flags.Hot)
-        {
-            Canvas.FillRoundRect(Card, static_cast<float>(Scaled(6)), RGB(196, 43, 28),
-                DarkTheme ? 56 : 28);
-        }
-        else if ((Flags.Hot || KeyboardFocus || (Flags.Selected && !Choice)) && Flags.Enabled)
-        {
-            Canvas.FillRoundRect(Card, static_cast<float>(Scaled(5)),
-                DarkTheme ? RGB(255, 255, 255) : RGB(0, 0, 0), DarkTheme ? 26 : 15);
-        }
-        const COLORREF Ink = !Flags.Enabled ? Colors.Disabled
-            : Flags.Danger                  ? Colors.Danger
-                                            : Colors.Text;
-        RECT TextRect{0, 0, W, H};
-        if (const wchar_t Glyph = ButtonGlyph(Flags.Id); Glyph && IconFont && !Choice)
-        {
-            const wchar_t Mark[2]{Glyph, 0};
-            RECT MarkBox{Scaled(10), 0, Scaled(27), H};
-            Canvas.RenderText(GetParent(Item.hwndItem), IconFont, Mark, MarkBox, Ink,
-                DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
-            TextRect.left = Scaled(34);
-        }
-        else
-        {
-            TextRect.left = Scaled(Secondary ? 34 : 10);
-            if (Choice && Flags.Selected)
-            {
-                Canvas.FillCircle(static_cast<float>(Scaled(18)), H * 0.5f, static_cast<float>(Scaled(2)), Ink);
-            }
-        }
-        TextRect.right = W - Scaled(10);
+            (Parent == LeafPanel || LeafPage == detail::PanelPage::Menu);
 
         wchar_t Label[96]{};
         GetWindowTextW(Item.hwndItem, Label, static_cast<int>(std::size(Label)));
-        if (Flags.Id == detail::ReportModeId)
-        {
-            Canvas.RenderText(GetParent(Item.hwndItem), SmallFont ? SmallFont : Font, Label, Card,
-                Flags.Enabled ? Colors.Accent : Colors.Disabled,
-                DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
-            Canvas.BlitTo(Item.hDC, Item.rcItem.left, Item.rcItem.top);
-            return;
-        }
-        const bool OpensMenu = detail::MenuPage(Flags.Id) != detail::PanelPage::Menu ||
+        const auto Detail = ButtonDetail(Flags.Id);
+        detail::MenuRow Row{Label, Detail.c_str(), Choice ? detail::SessionIcon::None : ButtonIcon(Flags.Id)};
+        Row.OpensMenu = detail::MenuPage(Flags.Id) != detail::PanelPage::Menu ||
             detail::LeafMenuPage(Flags.Id) != detail::PanelPage::Menu ||
             Flags.Id == detail::FilesId || Flags.Id == detail::DetailsId;
-        if (OpensMenu && Flags.Enabled)
-        {
-            RECT Arrow{TextRect.right - Scaled(12), 0, TextRect.right, H};
-            Canvas.RenderText(GetParent(Item.hwndItem), Font, L"›", Arrow, Colors.Muted,
-                DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
-            TextRect.right = Arrow.left - Scaled(4);
-        }
-        const auto Detail = ButtonDetail(Flags.Id);
-        if (!Detail.empty())
-        {
-            const auto Measure = [&](HFONT Face, const wchar_t* Text)
-            {
-                const auto Old = SelectObject(Item.hDC, Face);
-                SIZE Size{};
-                GetTextExtentPoint32W(Item.hDC, Text, lstrlenW(Text), &Size);
-                SelectObject(Item.hDC, Old);
-                return static_cast<int>(Size.cx);
-            };
-            const int LabelWidth = Measure(Font, Label);
-            const int DetailWidth = Measure(SmallFont ? SmallFont : Font, Detail.c_str());
-            const int Available = std::max(0L, TextRect.right - TextRect.left - Scaled(8));
-            const int Width = std::min(DetailWidth, std::max(0, Available - std::min(LabelWidth, Available * 3 / 5)));
-            RECT ValBox{TextRect.right - Width, 0, TextRect.right, H};
-            Canvas.RenderText(GetParent(Item.hwndItem), SmallFont ? SmallFont : Font, Detail.c_str(), ValBox,
-                Flags.Enabled ? Colors.Muted : Colors.Disabled,
-                DT_VCENTER | DT_SINGLELINE | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
-            TextRect.right = ValBox.left - Scaled(8);
-        }
-        Canvas.RenderText(GetParent(Item.hwndItem), Font, Label, TextRect, Ink,
-            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_LEFT);
+        Row.Checked = Choice && Flags.Selected;
+        Row.Highlighted = Flags.Enabled && (Flags.Hot || KeyboardFocus || (Flags.Selected && !Choice));
+        Row.Danger = Flags.Danger;
+        Row.Pressed = (Item.itemState & ODS_SELECTED) != 0;
+        Row.Enabled = Flags.Enabled;
+        Row.Centered = Flags.Id == detail::ReportModeId;
+        detail::DrawMenuRow(Canvas, Row, Colors, CachedDpi, Font, SmallFont, Parent != Panel, Parent);
         Canvas.BlitTo(Item.hDC, Item.rcItem.left, Item.rcItem.top);
     }
 
@@ -124,19 +63,18 @@ namespace lr::windows
                 const int PadY = Scaled(4);
                 RECT Box{PadX, PadY, std::max(PadX + 1, W - PadX), std::max(PadY + 1, H - PadY)};
                 const float PillRad = static_cast<float>(Scaled(5));
-                if (Flags.Id == detail::CaptionCloseId)
+                if (Flags.Id == detail::CaptionCloseId && !Colors.Contrast)
                 {
                     Glass.FillRoundRect(Box, PillRad, RGB(196, 43, 28), 255);
                 }
                 else
                 {
-                    Glass.FillRoundRect(Box, PillRad, DarkTheme ? RGB(255, 255, 255) : RGB(0, 0, 0),
-                        DarkTheme ? 26 : 18);
+                    detail::HighlightRow(Glass, Box, PillRad, Colors, (Item.itemState & ODS_SELECTED) != 0);
                 }
             }
             // 极简小巧的 Win11 细线三键图标（9px 细矢量描边）。
-            const COLORREF Stroke =
-                (Flags.Id == detail::CaptionCloseId && Flags.Hot) ? RGB(255, 255, 255) : Colors.Text;
+            const auto Stroke = Colors.RowInk(Flags.Hot,
+                Flags.Id == detail::CaptionCloseId && Flags.Hot ? RGB(255, 255, 255) : Colors.Text);
             const float Cx = W * 0.5f;
             const float Cy = H * 0.5f;
             const float Half = Scaled(9) * 0.5f;
@@ -179,20 +117,20 @@ namespace lr::windows
         const auto Radius = static_cast<float>(Scaled(5));
         if (TabSelected)
         {
-            Glass.FillRoundRect({0, 0, W, H}, Radius, DarkTheme ? Colors.Hover : Colors.Field, 245);
+            Glass.FillRoundRect({0, 0, W, H}, Radius, Colors.Contrast ? Colors.Selection
+                : DarkTheme ? Colors.Hover : Colors.Field, Colors.Contrast ? 255 : 225);
             const int Center = W / 2;
             Glass.FillRoundRect({Center - Scaled(9), H - Scaled(2), Center + Scaled(9), H},
-                static_cast<float>(Scaled(1)), Colors.Accent, 255);
+                static_cast<float>(Scaled(1)), Colors.RowInk(true, Colors.Accent), 255);
         }
         if (ShowHover)
         {
-            Glass.FillRoundRect({0, 0, W, H}, Radius, Colors.Text,
-                (Item.itemState & ODS_SELECTED) ? 26 : 14);
+            detail::HighlightRow(Glass, {0, 0, W, H}, Radius, Colors, (Item.itemState & ODS_SELECTED) != 0);
         }
 
-        const COLORREF LabelInk = !Flags.Enabled ? Colors.Disabled
-            : Flags.IsTab && !TabSelected && !ShowHover ? Colors.Muted
-                                                        : Colors.Text;
+        const auto LabelInk = Colors.RowInk(TabSelected || ShowHover, !Flags.Enabled ? Colors.Disabled
+            : Flags.IsTab && !TabSelected && !ShowHover ? Colors.Muted : Colors.Text);
+        const auto Accent = Flags.Enabled && !Colors.Contrast ? Colors.Accent : LabelInk;
         if (Flags.Id == detail::NewDisplayId)
         {
             const float Cx = W * 0.5f;
@@ -209,10 +147,8 @@ namespace lr::windows
             RECT TextBox{Scaled(8), 0, W - Scaled(8), H};
             if (Flags.Dock)
             {
-                const wchar_t Gear[2]{ButtonGlyph(detail::SessionMenuId), 0};
-                RECT GearBox{Scaled(12), 0, Scaled(29), H};
-                Glass.RenderText(Window, IconFont, Gear, GearBox, LabelInk,
-                    DT_VCENTER | DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
+                const RECT GearBox{Scaled(12), 0, Scaled(28), H};
+                detail::SessionMark(Glass, GearBox, Scaled(16)).Draw(detail::SessionIcon::Controls, LabelInk, Accent);
                 TextBox.left = Scaled(34);
                 TextBox.right = W - Scaled(6);
                 Glass.RenderText(Window, SmallFont ? SmallFont : Font, Label, TextBox, LabelInk,
@@ -231,19 +167,16 @@ namespace lr::windows
                     const float Yc = H * 0.5f;
                     const float R = static_cast<float>(Scaled(3));
                     const float T = std::max(1.0f, Scaled(10) / 10.0f);
-                    const auto CloseInk = Flags.Hot ? Colors.Text : Colors.Muted;
+                    const auto CloseInk = Colors.RowInk(TabSelected || ShowHover, Flags.Hot ? Colors.Text : Colors.Muted);
                     Glass.StrokeLine(Xc - R, Yc - R, Xc + R, Yc + R, T, CloseInk);
                     Glass.StrokeLine(Xc + R, Yc - R, Xc - R, Yc + R, T, CloseInk);
                 }
                 // 窄标签优先保留名称，虚拟屏关闭区与点击判定均为右侧 22 DIP。
-                if (Flags.IsTab && IconFont &&
-                    TextBox.right - TextBox.left >= Scaled(lstrlenW(Label) * 12 + 19))
+                if (Flags.IsTab && TextBox.right - TextBox.left >= Scaled(lstrlenW(Label) * 12 + 19))
                 {
                     const RECT IconBox{TextBox.left, 0, TextBox.left + Scaled(15), H};
-                    const wchar_t Mark[2]{ButtonGlyph(detail::DisplayId), 0};
-                    Glass.RenderText(Window, IconFont, Mark, IconBox,
-                        TabSelected && Flags.Enabled ? Colors.Accent : LabelInk,
-                        DT_VCENTER | DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    detail::SessionMark(Glass, IconBox, Scaled(15)).Draw(detail::SessionIcon::Display,
+                        LabelInk, TabSelected ? Accent : LabelInk);
                     TextBox.left += Scaled(20);
                 }
                 const std::wstring Text = Flags.DetachedTab ? std::wstring(Label) + L" ↗" : Label;
@@ -294,27 +227,14 @@ namespace lr::windows
         SetBkMode(Dc, TRANSPARENT);
         SetTextColor(Dc, Ink);
         constexpr UINT Single = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
-        if (const wchar_t Glyph = ButtonGlyph(Flags.Id); Glyph && IconFont)
+        if (Flags.Id == detail::PanelBackId && IconFont)
         {
             SelectObject(Dc, IconFont);
-            auto Mark = Rect;
-            if (!Flags.IconOnly)
-            {
-                Mark.left += Scaled(10);
-                Mark.right = Mark.left + Scaled(17);
-            }
-            DrawTextW(Dc, &Glyph, 1, &Mark, Single | DT_CENTER);
-            if (Flags.IconOnly)
-            {
-                RestoreDC(Dc, Saved);
-                return;
-            }
-            Rect.left = Mark.right + Scaled(7);
+            DrawTextW(Dc, HasBundledIcons() ? L"\ue04c" : L"\ue72b", 1, &Rect, Single | DT_CENTER);
+            RestoreDC(Dc, Saved);
+            return;
         }
-        else
-        {
-            Rect.left += Scaled(Flags.RateCell || Flags.BitrateCell || Flags.ScaleCell ? 4 : 8);
-        }
+        Rect.left += Scaled(Flags.RateCell || Flags.BitrateCell || Flags.ScaleCell ? 4 : 8);
         Rect.right -= Scaled(Flags.RateCell || Flags.BitrateCell || Flags.ScaleCell ? 4 : 8);
 
         wchar_t Label[96]{};
@@ -371,85 +291,69 @@ namespace lr::windows
         RestoreDC(Dc, Saved);
     }
 
-    auto SessionWindow::State::ButtonGlyph(unsigned Id) const
-        -> wchar_t
+    auto SessionWindow::State::ButtonIcon(unsigned Id) const
+        -> detail::SessionIcon
     {
-        const auto Glyph = [](wchar_t Bundled, wchar_t System)
-        {
-            return HasBundledIcons() ? Bundled : System;
-        };
+        using Icon = detail::SessionIcon;
         switch (Id)
         {
-        case detail::CaptionMinId:
-            return Glyph(L'\ue11f', L'\ue921');
-        case detail::CaptionMaxId:
-            return IsZoomed(Window) ? Glyph(L'\ue0a2', L'\ue923') : Glyph(L'\ue16a', L'\ue922');
-        case detail::CaptionCloseId:
-            return Glyph(L'\ue1b1', L'\ue8bb');
-        case detail::SessionMenuId:
-            return Glyph(L'\ue299', L'\ue713');
         case detail::ToolsId:
-            return Glyph(L'\ue0ba', L'\ue712');
+            return Icon::More;
         case detail::WindowId:
-            return Glyph(L'\ue42a', L'\ue737');
+            return Icon::Window;
         case detail::SecurityId:
-            return Glyph(L'\ue1fe', L'\ue72e');
+            return Icon::Shield;
         case detail::PeripheralsId:
-            return Glyph(L'\ue359', L'\ue88e');
-        case detail::NewDisplayId:
-            return Glyph(L'\ue140', L'\ue710');
-        case detail::PanelBackId:
-            return Glyph(L'\ue04c', L'\ue72b');
+            return Icon::Keyboard;
         case detail::FullscreenId:
-            return Fullscreen ? Glyph(L'\ue11d', L'\ue73f') : Glyph(L'\ue115', L'\ue740');
+            return Fullscreen ? Icon::Collapse : Icon::Expand;
         case detail::DisconnectId:
-            return Glyph(L'\ue143', L'\ue7e8');
+            return Icon::Power;
         case detail::QualityId:
-            return Glyph(L'\ue0f9', L'\ue714');
+            return Icon::Picture;
         case detail::SwitchDisplayId:
         case detail::DisplayId:
-            return Glyph(L'\ue120', L'\ue7f4');
+            return Icon::Display;
         case detail::AudioId:
-            return AudioMuted ? Glyph(L'\ue1ab', L'\ue74f') : Glyph(L'\ue1aa', L'\ue767');
-        case detail::ClipboardId:
-            return Glyph(L'\ue089', L'\ue8c8');
-        case detail::FilesId:
-            return Glyph(L'\ue246', L'\ue8b7');
-        case detail::TouchId:
-            return Glyph(L'\ue1d6', L'\ue815');
-        case detail::DetailsId:
-            return Glyph(L'\ue0fe', L'\ue946');
-        case detail::PrivacyBlankId:
-            return Glyph(L'\ue1db', L'\ued1a');
-        case detail::ScreenshotId:
-            return Glyph(L'\ue256', L'\ue722');
-        case detail::RecordId:
-            return Recording ? Glyph(L'\ue16a', L'\ue71a') : Glyph(L'\ue1a4', L'\ue7c8');
-        case detail::TrueColorId:
-            return Glyph(L'\ue1dc', L'\ue790');
-        case detail::FitId:
-            return Glyph(L'\ue607', L'\ue713');
-        case detail::MaximizeId:
-            return IsZoomed(Window) ? Glyph(L'\ue0a2', L'\ue923') : Glyph(L'\ue16a', L'\ue922');
         case detail::MuteId:
-            return AudioMuted ? Glyph(L'\ue1ab', L'\ue74f') : Glyph(L'\ue1aa', L'\ue767');
-        case detail::VoiceMicId:
-            return Glyph(L'\ue038', L'\ue720');
-        case detail::ViewOnlyId:
-            return Glyph(L'\ue0be', L'\ue890');
-        case detail::DisplayOptionsId:
+            return AudioMuted ? Icon::Muted : Icon::Audio;
+        case detail::ClipboardId:
+            return Icon::Clipboard;
+        case detail::FilesId:
+            return Icon::Folder;
+        case detail::TouchId:
+            return Icon::Pointer;
+        case detail::DetailsId:
+            return Icon::Info;
+        case detail::PrivacyBlankId:
+            return Icon::Shield;
+        case detail::ScreenshotId:
+            return Icon::Camera;
+        case detail::RecordId:
+            return Recording ? Icon::Stop : Icon::Recording;
+        case detail::ScreenSizesId:
+        case detail::MoreScalesId:
+        case detail::FitId:
         case detail::DetachId:
-            return Glyph(L'\ue3b2', L'\ue7f4');
+            return Icon::Resize;
+        case detail::MaximizeId:
+            return IsZoomed(Window) ? Icon::Copy : Icon::Stop;
+        case detail::VoiceMicId:
+            return Icon::Microphone;
+        case detail::ViewOnlyId:
+            return Icon::View;
+        case detail::DisplayOptionsId:
+            return Icon::AddDisplay;
         case detail::ClipboardReadId:
-            return Glyph(L'\ue0a2', L'\ue8c8');
+            return Icon::Copy;
         case detail::ClipboardSendId:
-            return Glyph(L'\ue155', L'\ue724');
+            return Icon::Send;
         case detail::ClipboardSyncId:
-            return Glyph(L'\ue148', L'\ue72c');
-        case detail::FullFpsId:
-            return Glyph(L'\ue1be', L'\ue945');
+            return Icon::Refresh;
+        case detail::CustomBitrateId:
+            return Icon::Rate;
         default:
-            return 0;
+            return Icon::None;
         }
     }
 
@@ -574,9 +478,8 @@ namespace lr::windows
             DrawPopupButton(Item, Flags);
             return true;
         }
-        const bool InCaptionBar =
-            (Flags.Dock || Flags.FrameButton || Flags.IsTab || Flags.Id == detail::NewDisplayId) &&
-            !Fullscreen;
+        const bool InCaptionBar = Flags.Dock ||
+            (!Fullscreen && (Flags.FrameButton || Flags.IsTab || Flags.Id == detail::NewDisplayId));
         if (InCaptionBar)
         {
             DrawCaptionBarButton(Item, Flags);

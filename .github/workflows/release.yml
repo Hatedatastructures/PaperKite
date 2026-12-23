@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.6.52; leave empty for dry-run artifact build)'
+        description: 'Release tag to publish (e.g. v0.6.62, leave empty for dry-run artifact build)'
         required: false
         default: ''
 
@@ -150,7 +150,9 @@ jobs:
           $wixDll = Get-ChildItem -Path (Join-Path $wixRoot 'tool') -Recurse -Filter 'wix.dll' | Select-Object -First 1 -ExpandProperty FullName
           $fwDll = Get-ChildItem -Path (Join-Path $wixRoot 'firewall') -Recurse -Filter 'WixToolset.Firewall.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
           $utilDll = Get-ChildItem -Path (Join-Path $wixRoot 'util') -Recurse -Filter 'WixToolset.Util.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
-          $zipArchive = Get-ChildItem -Path 'dist\windows' -Filter 'LanRemote-*-win11-x64.zip' | Select-Object -First 1 -ExpandProperty FullName
+          $version = (Select-String -LiteralPath 'pubspec.yaml' -Pattern '^version:\s*(\d+\.\d+\.\d+)').Matches.Groups[1].Value
+          $zipArchive = "dist\windows\PaperKite-$version-win11-x64.zip"
+          .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $zipArchive -Mode Integrity
           .\scripts\Package\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
 
           .\scripts\Build\Build-Server.ps1 -Platform Windows -DeveloperShell -VCRedistDirectory $crtDir
@@ -159,11 +161,10 @@ jobs:
         with:
           name: release-windows
           path: |
-            dist/windows/*.msi
-            dist/windows/*.zip
-            dist/windows/*.sha256
-            dist/server/*.zip
-            dist/server/*.sha256
+            dist/windows/PaperKite-*-win11-x64.msi*
+            dist/windows/PaperKite-*-win11-x64.zip*
+            dist/server/PaperKite-Server-*-win-x64.zip*
+          if-no-files-found: error
 
   build-android:
     name: Build Android arm64 APK
@@ -204,14 +205,15 @@ jobs:
         run: |
           VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           mkdir -p dist/android
-          APK="dist/android/LanRemote-${VERSION}-android-arm64.apk"
+          APK="dist/android/PaperKite-${VERSION}-android-arm64.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
           (cd dist/android && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: dist/android/*
+          path: dist/android/PaperKite-*-android-arm64.apk*
+          if-no-files-found: error
 
   build-linux:
     name: Build Linux Viewer (.deb) & Server
@@ -253,19 +255,20 @@ jobs:
           cmake -S servers/Hub -B out/hub-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build out/hub-linux
           (cd servers/Turn && go build -mod=readonly -trimpath -o ../../out/hub-linux/lanremote-turn .)
-          mkdir -p dist/server-linux out/stage-server/LanRemote-Server-Linux
-          cp out/hub-linux/lanremote-hub out/hub-linux/lanremote-turn out/stage-server/LanRemote-Server-Linux/
-          cp packaging/servers/Linux/README.md out/stage-server/LanRemote-Server-Linux/
-          ARCHIVE="dist/server-linux/LanRemote-Server-${VERSION}-linux-amd64.tar.gz"
-          tar -czf "$ARCHIVE" -C out/stage-server LanRemote-Server-Linux
+          mkdir -p dist/server-linux out/stage-server/PaperKite-Server-Linux
+          cp out/hub-linux/lanremote-hub out/hub-linux/lanremote-turn out/stage-server/PaperKite-Server-Linux/
+          cp packaging/Servers/Linux/README.md out/stage-server/PaperKite-Server-Linux/
+          ARCHIVE="dist/server-linux/PaperKite-Server-${VERSION}-linux-amd64.tar.gz"
+          tar -czf "$ARCHIVE" -C out/stage-server PaperKite-Server-Linux
           (cd dist/server-linux && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
           path: |
-            dist/linux/*
-            dist/server-linux/*
+            dist/linux/PaperKite-Viewer-*-linux-amd64.deb*
+            dist/server-linux/PaperKite-Server-*-linux-amd64.tar.gz*
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
@@ -285,7 +288,7 @@ jobs:
       - name: Flatten release assets & generate SHA256SUMS.txt
         run: |
           mkdir -p publish-files
-          find release-assets -type f \( \
+          find release-assets -type f -name 'PaperKite-*' \( \
             -name '*.msi' -o -name '*.zip' -o -name '*.apk' \
             -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.sha256' \
           \) -exec mv -t publish-files {} +

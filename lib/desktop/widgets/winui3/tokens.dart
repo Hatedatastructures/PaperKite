@@ -1,12 +1,19 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
+// 客户端内置的可变字体，中文使用系统界面字形。图标拥有各自的字体。
+const WindowsTextFamily = 'Cascadia Code';
+const WindowsTextFallback = [
+  'Microsoft YaHei UI',
+  'Microsoft YaHei',
+  'Segoe UI',
+];
+
 /// Windows 工作区共享的主题色。
 class FluentTokens {
   const FluentTokens({
+    this.Night = false,
     required this.MicaBase,
-    required this.MicaAlt,
-    required this.LayerCanvas,
     required this.LayerStroke,
     required this.CardBg,
     required this.CardSecondary,
@@ -43,45 +50,43 @@ class FluentTokens {
   });
 
   const FluentTokens._(
-    bool Night, {
+    this.Night, {
     required this.Accent,
     required this.AccentHover,
     required this.AccentPressed,
     required this.AccentSubtle,
     required this.AccentBorder,
     required this.OnAccent,
-  }) : MicaBase = Night ? const Color(0xFF1C1F26) : const Color(0xFFEDF2FA),
-       MicaAlt = Night ? const Color(0xFF171A21) : const Color(0xFFF1F4FA),
-       LayerCanvas = Night ? const Color(0xFF22262F) : const Color(0xFFF7F9FC),
-       LayerStroke = Night ? const Color(0xFF313744) : const Color(0xFFE0E5EE),
-       CardBg = Night ? const Color(0xFF2B303B) : const Color(0xFFFFFFFF),
+  }) : MicaBase = Night ? const Color(0xFF202020) : const Color(0xFFF3F3F3),
+       LayerStroke = Night ? const Color(0x17FFFFFF) : const Color(0x14000000),
+       CardBg = Night ? const Color(0xFF2B2B2B) : const Color(0xFFFFFFFF),
        CardSecondary = Night
-           ? const Color(0xFF323845)
-           : const Color(0xFFF6F8FB),
-       SubCard = Night ? const Color(0xFF343A47) : const Color(0xFFF1F3F7),
-       SubCardHover = Night ? const Color(0xFF3D4454) : const Color(0xFFE7EBF2),
-       ControlBg = Night ? const Color(0xFF333946) : const Color(0xFFFFFFFF),
-       ControlHover = Night ? const Color(0xFF3C4352) : const Color(0xFFF9FAFC),
+           ? const Color(0xFF323232)
+           : const Color(0xFFF6F6F6),
+       SubCard = Night ? const Color(0xFF383838) : const Color(0xFFEDEDED),
+       SubCardHover = Night ? const Color(0xFF414141) : const Color(0xFFE5E5E5),
+       ControlBg = Night ? const Color(0xFF373737) : const Color(0xFFFEFEFE),
+       ControlHover = Night ? const Color(0xFF3C3C3C) : const Color(0xFFF9F9F9),
        ControlPressed = Night
-           ? const Color(0xFF2A2F3A)
-           : const Color(0xFFF2F4F8),
-       SubtleHover = Night ? const Color(0x11FFFFFF) : const Color(0x0B000000),
+           ? const Color(0xFF303030)
+           : const Color(0xFFF3F3F3),
+       SubtleHover = Night ? const Color(0x0FFFFFFF) : const Color(0x09000000),
        SubtlePressed = Night
            ? const Color(0x0AFFFFFF)
-           : const Color(0x12000000),
-       CardStroke = Night ? const Color(0xFF3A404F) : const Color(0xFFE1E5ED),
+           : const Color(0x06000000),
+       CardStroke = Night ? const Color(0x19000000) : const Color(0x0F000000),
        ControlStroke = Night
-           ? const Color(0xFF454C5C)
-           : const Color(0xFFD5DAE3),
+           ? const Color(0xFF494949)
+           : const Color(0xFFDDDDDD),
        ControlBottomStroke = Night
-           ? const Color(0xFF535B6E)
-           : const Color(0xFFB8C0CC),
+           ? const Color(0xFF535353)
+           : const Color(0xFFC5C5C5),
        DividerStroke = Night
-           ? const Color(0xFF343A47)
-           : const Color(0xFFE5E9F0),
-       Ink = Night ? const Color(0xFFFFFFFF) : const Color(0xFF182338),
-       InkSecondary = Night ? const Color(0xFFC5CBD6) : const Color(0xFF56657B),
-       InkTertiary = Night ? const Color(0xFF8E96A6) : const Color(0xFF718096),
+           ? const Color(0x15FFFFFF)
+           : const Color(0x14000000),
+       Ink = Night ? const Color(0xFFFFFFFF) : const Color(0xFF1A1A1A),
+       InkSecondary = Night ? const Color(0xFFCFCFCF) : const Color(0xFF5D5D5D),
+       InkTertiary = Night ? const Color(0xFF9F9F9F) : const Color(0xFF707070),
        Success = Night ? const Color(0xFF6CCB5F) : const Color(0xFF087B58),
        SuccessBg = Night ? const Color(0xFF1E3524) : const Color(0xFFDFF6DD),
        SuccessStroke = Night
@@ -95,11 +100,9 @@ class FluentTokens {
        Danger = Night ? const Color(0xFFFF99A4) : const Color(0xFFC42B1C),
        DangerBg = Night ? const Color(0xFF442726) : const Color(0xFFFDE7E9),
        DangerStroke = Night ? const Color(0xFF733F3E) : const Color(0xFFF0B4BA),
-       ShadowColor = const Color(0x00000000);
+       ShadowColor = Night ? const Color(0x66000000) : const Color(0x29000000);
 
   final Color MicaBase;
-  final Color MicaAlt;
-  final Color LayerCanvas;
   final Color LayerStroke;
   final Color CardBg;
   final Color CardSecondary;
@@ -134,6 +137,46 @@ class FluentTokens {
   final Color DangerStroke;
   final Color ShadowColor;
 
+  final bool Night;
+  Color get IconInk =>
+      Night ? const Color(0xFFE6E6E6) : const Color(0xFF565656);
+  Color get IconAccent => Accent;
+  // 标题栏和导航栏保留 Mica 的原色。正文只叠中性的薄层，透明模式下仍可透出壁纸色。
+  Color WorkspaceFill(BuildContext Context) {
+    if (!FluentTokensScope.UseGlass(Context)) {
+      return Night ? const Color(0xFF242424) : const Color(0xFFFAFAFA);
+    }
+    return Night ? const Color(0x05FFFFFF) : const Color(0x80FFFFFF);
+  }
+
+  Color get WorkspaceEdge =>
+      Night ? const Color(0x24FFFFFF) : const Color(0x18000000);
+
+  // WinUI 卡片叠在 Mica 上，壁纸颜色只来自宿主。无合成时直接使用对应的实色。
+  Color CardFill(BuildContext Context) => !FluentTokensScope.UseGlass(Context)
+      ? CardBg
+      : Night
+      ? const Color(0x09FFFFFF)
+      : const Color(0xCCFFFFFF);
+
+  Color get Flyout => Night ? const Color(0xFF2C2C2C) : const Color(0xFFFCFCFC);
+  Color get FlyoutStroke =>
+      Night ? const Color(0x26FFFFFF) : const Color(0x20000000);
+  Color FlyoutFill(bool Glass) =>
+      Glass ? Flyout.withValues(alpha: Night ? .79 : .84) : Flyout;
+
+  Color NavigationFill({
+    required bool Selected,
+    required bool Hovered,
+    required bool Pressed,
+  }) {
+    if (Pressed) return SubtlePressed;
+    if (Selected && Hovered) {
+      return Night ? const Color(0x16FFFFFF) : const Color(0x0F000000);
+    }
+    return Selected || Hovered ? SubtleHover : Colors.transparent;
+  }
+
   static const Light = FluentTokens._(
     false,
     Accent: Color(0xFF0067C0),
@@ -146,7 +189,7 @@ class FluentTokens {
 
   static const Dark = FluentTokens._(
     true,
-    Accent: Color(0xFF60CDFF),
+    Accent: Color(0xFF4CC2FF),
     AccentHover: Color(0xFF77D5FF),
     AccentPressed: Color(0xFF4CC2F0),
     AccentSubtle: Color(0xFF1E3346),
@@ -163,15 +206,31 @@ class FluentTokens {
     if (SystemAccent == null) return DarkMode ? Dark : Light;
     final Cached = DarkMode ? _DarkAccent : _LightAccent;
     if (Cached != null && Cached.$1 == SystemAccent) return Cached.$2;
-    final Hsl = HSLColor.fromColor(SystemAccent);
-    final Adjusted = Hsl.withLightness(
-      DarkMode
-          ? Hsl.lightness.clamp(0.62, 0.76)
-          : Hsl.lightness.clamp(0.36, 0.50),
-    ).toColor();
-    final OnColor = Adjusted.computeLuminance() > 0.19
-        ? const Color(0xFF061325)
-        : const Color(0xFFFFFFFF);
+    // 保留 Windows 的实际色阶。仅当旧宿主或自定义色在卡片、窗口上难以辨认时校正。
+    final Background = (DarkMode ? Dark.CardBg : Light.MicaBase)
+        .computeLuminance();
+    bool Readable(Color Candidate) {
+      final Luminance = Candidate.computeLuminance();
+      return DarkMode
+          ? (Luminance + .05) / (Background + .05) >= 4.5
+          : (Background + .05) / (Luminance + .05) >= 4.5;
+    }
+
+    var Adjusted = SystemAccent;
+    if (!Readable(Adjusted)) {
+      final Edge = DarkMode ? Colors.white : Colors.black;
+      var Low = 0.0, High = 1.0;
+      for (var Step = 0; Step < 10; Step++) {
+        final Mid = (Low + High) / 2;
+        if (Readable(Color.lerp(SystemAccent, Edge, Mid)!)) {
+          High = Mid;
+        } else {
+          Low = Mid;
+        }
+      }
+      Adjusted = Color.lerp(SystemAccent, Edge, High)!;
+    }
+    final OnColor = DarkMode ? Colors.black : Colors.white;
     final Tokens = FluentTokens._(
       DarkMode,
       Accent: Adjusted,
@@ -218,13 +277,16 @@ class FluentTokensScope extends InheritedWidget {
   final FluentTokens Tokens;
   final bool TransparentBackdrop;
 
+  static bool UseGlass(BuildContext Context) =>
+      Context.dependOnInheritedWidgetOfExactType<FluentTokensScope>()
+              ?.TransparentBackdrop ==
+          true &&
+      !MediaQuery.highContrastOf(Context);
+
   @override
   bool updateShouldNotify(FluentTokensScope Old) =>
       Old.Tokens != Tokens || Old.TransparentBackdrop != TransparentBackdrop;
 }
-
-/// Windows 11 系统「个性化 → 颜色 → 透明效果」状态真源（开启时透出真实 DWM Mica，关闭时自动退回纯实底）。
-final ValueNotifier<bool> WinUiSystemTransparency = ValueNotifier<bool>(false);
 
 /// 构造 Windows 11 WinUI 3 FluentTheme。
 fluent.FluentThemeData BuildFluentTheme(
@@ -236,6 +298,8 @@ fluent.FluentThemeData BuildFluentTheme(
   final Accent = T.Accent.toAccentColor();
   TextStyle Style(double Size, double Height, FontWeight Weight, Color Ink) =>
       TextStyle(
+        fontFamily: WindowsTextFamily,
+        fontFamilyFallback: WindowsTextFallback,
         fontSize: Size,
         height: Height,
         fontWeight: Weight,
@@ -251,7 +315,7 @@ fluent.FluentThemeData BuildFluentTheme(
         ? Colors.transparent
         : T.MicaBase,
     cardColor: T.CardBg,
-    fontFamily: 'Microsoft YaHei UI',
+    fontFamily: WindowsTextFamily,
     fasterAnimationDuration: const Duration(milliseconds: 83),
     fastAnimationDuration: const Duration(milliseconds: 140),
     mediumAnimationDuration: const Duration(milliseconds: 187),

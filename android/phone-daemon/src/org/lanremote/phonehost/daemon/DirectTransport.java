@@ -130,7 +130,7 @@ final class DirectTransport {
             Thread acceptThread = new Thread(() -> acceptLoop(srv, listener), "LanRemoteDirectAccept");
             acceptThread.setDaemon(true);
             acceptThread.start();
-            System.out.println("LanRemote DirectTransport listening on TCP " + DIRECT_MEDIA_PORT);
+            System.out.println("PaperKite DirectTransport listening on TCP " + DIRECT_MEDIA_PORT);
         } catch (Throwable err) {
             System.err.println("DirectTransport listen failed: " + err);
         }
@@ -486,7 +486,7 @@ final class DirectTransport {
     private static final AtomicBoolean bgExemptApplied = new AtomicBoolean(false);
 
     /**
-     * Grants full shell-level background survival exemptions to LanRemote (Doze whitelist, exempted
+     * Grants full shell-level background survival exemptions to PaperKite (Doze whitelist, exempted
      * standby bucket, AppOps RUN_IN_BACKGROUND/RUN_ANY_IN_BACKGROUND/WAKE_LOCK/START_FOREGROUND,
      * Wi-Fi always-on) so ColorOS Hans & HyperOS Millet never freeze/kill the background host service.
      */
@@ -496,7 +496,7 @@ final class DirectTransport {
             try {
                 String cmd = buildBackgroundExemptionCmd();
                 runShellQuiet(cmd);
-                System.out.println("LanRemote BackgroundGuard ACTIVE (exempted + appops + wifi_sleep_policy=2)");
+                System.out.println("PaperKite BackgroundGuard ACTIVE (exempted + appops + wifi_sleep_policy=2)");
             } catch (Throwable ignored) {
             }
         }, "LanRemoteBgExempt");
@@ -635,7 +635,7 @@ final class DirectTransport {
             rawOut.flush();
             sock.setSoTimeout(8000);
             accepted = true;
-            System.out.println("LanRemote DirectTransport PC connected directly on TCP " + DIRECT_MEDIA_PORT);
+            System.out.println("PaperKite DirectTransport PC connected directly on TCP " + DIRECT_MEDIA_PORT);
             listener.onDirectConnected(startCfg);
 
             Cipher rxCipher = Cipher.getInstance("AES/GCM/NoPadding");

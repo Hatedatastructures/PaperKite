@@ -2,13 +2,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/workspace_icons.dart';
+import '../../widgets/winui3/winui3_controls.dart';
 
 const _Radius = BorderRadius.all(Radius.circular(5));
-
-Color _Surface(BuildContext Context) =>
-    Theme.of(Context).brightness == Brightness.dark
-    ? const Color(0xff2c2c2c)
-    : Colors.white;
 
 class QualityMenu extends StatefulWidget {
   const QualityMenu({
@@ -54,7 +50,7 @@ class _QualityMenuState extends State<QualityMenu> {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): _Apply,
       },
       child: Material(
-        color: _Surface(Context),
+        color: Colors.transparent,
         child: Focus(
           autofocus: true,
           child: Column(
@@ -149,7 +145,11 @@ class QualityMenuRow extends StatelessWidget {
             SizedBox(
               width: 17,
               child: IconValue != null
-                  ? WorkspaceIcon(IconValue!, SizeValue: 15, ColorValue: Ink)
+                  ? FluentLineIcon(
+                      IconValue!,
+                      SizeValue: 17,
+                      Disabled: Disabled,
+                    )
                   : Checked == true
                   ? Center(
                       child: Container(
@@ -243,9 +243,9 @@ class QualityMenuChoice<T> extends StatelessWidget {
       enabled: Enabled,
       onSelected: Choose,
       position: PopupMenuPosition.under,
-      color: _Surface(Context),
+      color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      menuPadding: const EdgeInsets.all(4),
+      menuPadding: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
         side: BorderSide(
@@ -254,18 +254,22 @@ class QualityMenuChoice<T> extends StatelessWidget {
       ),
       constraints: const BoxConstraints(minWidth: 210, maxWidth: 264),
       itemBuilder: (_) => [
-        for (final Option in Options.entries)
-          PopupMenuItem<T>(
-            value: Option.key,
-            enabled: !Disabled.contains(Option.key),
-            height: 36,
-            padding: EdgeInsets.zero,
-            child: QualityMenuRow(
-              Option.value,
-              Checked: Value == Option.key,
-              Disabled: Disabled.contains(Option.key),
-            ),
-          ),
+        WinUiMenuGroup<T>(
+          Items: [
+            for (final Option in Options.entries)
+              PopupMenuItem<T>(
+                value: Option.key,
+                enabled: !Disabled.contains(Option.key),
+                height: 36,
+                padding: EdgeInsets.zero,
+                child: QualityMenuRow(
+                  Option.value,
+                  Checked: Value == Option.key,
+                  Disabled: Disabled.contains(Option.key),
+                ),
+              ),
+          ],
+        ),
       ],
       child: QualityMenuRow(
         Label,

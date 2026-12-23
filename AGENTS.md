@@ -1,4 +1,4 @@
-# LanRemote 项目指令
+# PaperKite 项目指令
 
 每次工作先读 [执行与验证](docs/Standards/Execute.md) 和 [编码规范](docs/Standards/Coding.md)。构建入口与依赖见 [构建说明](docs/Build.md)。根目录存在 `.codegraph/` 时，先用 CodeGraph 查找或理解源码。
 

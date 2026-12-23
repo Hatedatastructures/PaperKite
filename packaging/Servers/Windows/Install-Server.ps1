@@ -4,8 +4,8 @@ param([Parameter(Mandatory)][string]$ConfigDirectory)
 $ErrorActionPreference = 'Stop'
 $Root = (Get-Item -LiteralPath $ConfigDirectory).FullName
 $Definitions = @(
-    @{ Name='LanRemoteTurn'; Exe='lanremote-turn.exe'; Conf='turn.conf'; Depends=@() },
-    @{ Name='LanRemoteHub'; Exe='lanremote-hub.exe'; Conf='hub.conf'; Depends=@('LanRemoteTurn') }
+    @{ Name='LanRemoteTurn'; DisplayName='PaperKite TURN'; Exe='lanremote-turn.exe'; Conf='turn.conf'; Depends=@() },
+    @{ Name='LanRemoteHub'; DisplayName='PaperKite Hub'; Exe='lanremote-hub.exe'; Conf='hub.conf'; Depends=@('LanRemoteTurn') }
 )
 foreach ($Def in $Definitions) {
     if (Get-Service -Name $Def.Name -ErrorAction SilentlyContinue) { throw "Service $($Def.Name) already exists." }
@@ -14,12 +14,12 @@ foreach ($Def in $Definitions) {
 }
 & $Definitions[0].Path --check --config $Definitions[0].Config
 if ($LASTEXITCODE) { throw 'TURN configuration validation failed.' }
-if (!$PSCmdlet.ShouldProcess($Root,'Register and start both LanRemote services')) { return }
+if (!$PSCmdlet.ShouldProcess($Root,'Register and start both PaperKite services')) { return }
 $Created = [Collections.Generic.List[string]]::new()
 try {
     foreach ($Def in $Definitions) {
         $ArgsForService = @{
-            Name=$Def.Name; DisplayName=$Def.Name; PathName=('"'+$Def.Path+'" --service --config "'+$Def.Config+'"')
+            Name=$Def.Name; DisplayName=$Def.DisplayName; PathName=('"'+$Def.Path+'" --service --config "'+$Def.Config+'"')
             ServiceType=[byte]16; StartMode='Automatic'; ErrorControl=[byte]1; StartName='NT AUTHORITY\LocalService'
         }
         if ($Def.Depends.Count) { $ArgsForService.ServiceDependencies = [string[]]$Def.Depends }
@@ -37,4 +37,3 @@ try {
     }
     throw
 }
-

@@ -1,9 +1,11 @@
 #include <base/Fec.hpp>
 #include <media/detail/DirectSenderBbr.hpp>
+#include <media/detail/WinThreadPolicy.hpp>
 #include <media/DirectLan.hpp>
 #include <media/Endpoint.hpp>
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/System.hpp>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -28,6 +31,55 @@ namespace
         {
             throw std::runtime_error(Message);
         }
+    }
+
+    // 只把首片交给重组器，其余模拟丢失。再发七帧，强制从最旧的有效槽重传。
+    void CheckNackRing(const DirectLanTransport::SessionKey& Key, IPv4 Local)
+    {
+        using namespace std::chrono_literals;
+        DirectLanTransport Sender(Local, 0, Key, true), Receiver(Local, 0, Key, false);
+        Sender.SetPeer({Local, Receiver.LocalPort()});
+        Receiver.SetPeer({Local, Sender.LocalPort()});
+        AssembledVideoFrame Out;
+        for (std::uint32_t Id = 1; Id <= 32; Id += 8)
+        {
+            const auto Until = Clock::now() + 2s;
+            const auto Drain = [&]
+            {
+                const auto Sent = Sender.ReadStats().PacketsSent;
+                while (Receiver.ReadStats().PacketsReceived < Sent && Clock::now() < Until)
+                {
+                    Receiver.PollControl();
+                }
+                Check(Receiver.ReadStats().PacketsReceived == Sent, "missing synthetic loss packets");
+            };
+            std::vector<std::uint8_t> Target(3800u + Id * 211u, static_cast<std::uint8_t>(Id));
+            const auto Prior = Receiver.ReadStats().PacketsReceived;
+            Check(Sender.SendVideoFrame(Id, Target, false, Id, 0) > 1, "NACK frame too small");
+            while (Receiver.ReadStats().PacketsReceived == Prior && Clock::now() < Until)
+            {
+                Check(!Receiver.PollVideoFrameInto(Out, 1), "incomplete frame delivered");
+            }
+            Drain();
+            for (std::uint32_t Next = Id + 1; Next < Id + 8; ++Next)
+            {
+                const std::vector<std::uint8_t> Other((Next % 2 ? 31000u : 2300u) + Next, 0xBC);
+                Check(Sender.SendVideoFrame(Next, Other, false, Next, 20) > 0, "ring advance failed");
+                Drain();
+            }
+            Check(Receiver.SendPendingNacks(1) == 1, "missing NACK for oldest cached frame");
+            bool Delivered = false;
+            while (!Delivered && Clock::now() < Until)
+            {
+                Sender.PollControl();
+                Delivered = Receiver.PollVideoFrameInto(Out);
+            }
+            Check(Delivered && Out.FrameId == Id && Out.Payload == Target,
+                "rotating retransmission cache returned the wrong frame");
+            Drain();
+        }
+        Check(Receiver.ReadStats().AuthFailures == 0, "invalid retransmitted packet");
+        std::cout << "4 NACK recoveries across 32 variable-size frames passed\n";
     }
 
     // 端口协商时编码器已经在运行。接收端没有看见开头的 SPS/PPS，也必须从下一次 IDR 开始解码。
@@ -108,7 +160,9 @@ try
     Check(Synthetic || ArgCount == 1, "unexpected arguments");
     using Steady = std::chrono::steady_clock;
     ScopedHighResTimer HighResTimer;
-    BoostGamingThreadPriority();
+    const int InitialPriority = GetThreadPriority(GetCurrentThread());
+    std::optional<lr::media::detail::ScopedMmcssPriority> BenchmarkPriority;
+    BenchmarkPriority.emplace(L"Games", L"Pro Audio");
 
     // =========================================================================
     // Stage 1: AVX2/SSSE3 SIMD GF(2^8) Reed-Solomon FEC 硬件极限吞吐基准
@@ -350,6 +404,10 @@ try
     // =========================================================================
     // Stage 7: 本机真机硬件 H.265 (HEVC 4:2:0) 与 H.265 真彩 4:4:4 (Y444 零拷贝显存) WebRTC 回环实测
     // =========================================================================
+    // GLib 复制创建者的 Win32 优先级。MMCSS 的动态等级可能无法赋给普通的 ICE 线程。
+    BenchmarkPriority.reset();
+    Check(GetThreadPriority(GetCurrentThread()) == InitialPriority, "benchmark leaked thread priority to WebRTC");
+    CheckNackRing(Key, Loopback);
     CheckLateJoin(Key, Loopback);
     auto RunHardwareLoopback = [](VideoCodec Codec, VideoChroma Chroma, StreamProfile Profile,
                                    unsigned Width, unsigned Height, unsigned Fps, unsigned Kbps,
@@ -473,6 +531,18 @@ try
     // =========================================================================
     {
         auto T = lr::Clock::now();
+        lr::media::detail::DirectSenderBbr Metered(2000);
+        Check(Metered.BbrKbps == 2000, "low video target was raised before first feedback");
+        const auto Limited = Metered.OnFeedback({2000, 1, 1200}, 2000, 2000, T);
+        Check(Limited && *Limited < 2000 && *Limited >= 500, "low-rate feedback ignored packet loss");
+        unsigned Recovering = *Limited;
+        for (int I = 0; I < 10; ++I)
+        {
+            T += std::chrono::milliseconds(250);
+            Recovering = Metered.OnFeedback({1500, 0, 1800}, 2000, Recovering, T).value_or(Recovering);
+            Check(Recovering <= 2000, "recovery raised the data saver limit");
+        }
+        Check(Recovering == 2000, "low video target did not recover");
         lr::media::detail::DirectSenderBbr Bbr(200000);
         unsigned CurKbps = 200000;
         // 1) 在 85 Mbps 真实瓶颈链路上突发丢包：必须立即（免 600ms 冷却）降码并锁定瓶颈。
@@ -525,7 +595,9 @@ try
               << "  [Stage 3] 4K240 4-Slice p50/p99/MAX     = " << Percentile(SliceLatencyUs, 0.50)
               << " / " << Percentile(SliceLatencyUs, 0.99) << " / " << SliceMaxUs << " us\n"
               << "  [Stage 3] 4K loopback throughput        = " << ThroughputMbps << " Mbps (USO tx="
-              << HostStats.UsoBatchesSent << ", URO rx=" << ViewerStats.UroBatchesReceived << ")\n";
+              << HostStats.UsoBatchesSent << ", URO rx=" << ViewerStats.UroBatchesReceived << ")\n"
+              << "  [Stage 3] 240 frames, wire bytes=" << ThroughputHost.BytesSent()
+              << ", decoded payload bytes=" << 240u * Frame40K.size() << '\n';
     if (Synthetic)
     {
         std::cout << "  [Stage 5] desktop probes skipped\n";

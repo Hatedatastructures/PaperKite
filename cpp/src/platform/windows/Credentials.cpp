@@ -38,14 +38,20 @@ namespace lr
             return {Result.pbData, Result.pbData + Result.cbData};
         }
 
-        std::vector<std::uint8_t> Unprotect(std::span<const std::uint8_t> Input)
+        std::vector<std::uint8_t> Unprotect(std::span<const std::uint8_t> Input, ProtectedDataError::Record Kind)
         {
             DATA_BLOB Source{static_cast<DWORD>(Input.size()), const_cast<BYTE*>(Input.data())};
             DATA_BLOB Result{};
-            FailIf(!CryptUnprotectData(&Source, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                       &Result),
-                "CryptUnprotectData failed");
-            const std::unique_ptr<void, decltype(&LocalFree)> Buffer(Result.pbData, LocalFree);
+            if (!CryptUnprotectData(&Source, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &Result))
+            {
+                throw ProtectedDataError(Kind, GetLastError());
+            }
+            const auto Release = [Size = Result.cbData](BYTE* Data) noexcept
+            {
+                SecureZeroMemory(Data, Size);
+                LocalFree(Data);
+            };
+            const std::unique_ptr<BYTE, decltype(Release)> Buffer(Result.pbData, Release);
             if (!Result.cbData)
             {
                 return {};
@@ -174,7 +180,7 @@ namespace lr
                 throw std::runtime_error("invalid identity sizes");
             }
             return RestoreIdentity(String(Input.first(CertificateSize)),
-                String(Unprotect(Input.subspan(CertificateSize))));
+                String(Unprotect(Input.subspan(CertificateSize), ProtectedDataError::Record::DeviceIdentity)));
         }
 
     } // namespace
@@ -230,7 +236,10 @@ namespace lr
 
     std::vector<Peer> TrustStore::Load() const
     {
-        auto Plaintext = LoadUserSettings(File);
+        const auto Stored = ReadStoredFile(File, MaxSettingsFileBytes);
+        if (!Stored)
+            return {};
+        const auto Plaintext = Unprotect(*Stored, ProtectedDataError::Record::TrustedPeers);
         if (Plaintext.empty())
             return {};
         return DecodePeers(Plaintext);
@@ -245,7 +254,20 @@ namespace lr
     Bytes LoadUserSettings(const std::filesystem::path& Path)
     {
         const auto Stored = ReadStoredFile(Path, MaxSettingsFileBytes);
-        return Stored ? Unprotect(*Stored) : Bytes{};
+        return Stored ? Unprotect(*Stored, ProtectedDataError::Record::Settings) : Bytes{};
+    }
+
+    bool LoadPermission(const std::filesystem::path& Path, bool IfMissing)
+    {
+        try
+        {
+            const auto Stored = ReadStoredFile(Path, MaxSettingsFileBytes);
+            return Stored ? String(Unprotect(*Stored, ProtectedDataError::Record::Settings)) == "enabled" : IfMissing;
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
     }
 
     void SaveUserSettings(const std::filesystem::path& Path, std::span<const std::uint8_t> Plain)

@@ -37,6 +37,11 @@ namespace lr::windows::runtime
         std::map<Address, const DiscoveredDevice*> Legacy;
         for (const auto& Device : Discovered)
         {
+            if (Device.Fingerprint == Self ||
+                std::ranges::find(Networks, Device.Address.Ip, &Interface::Address) != Networks.end())
+            {
+                continue;
+            }
             if (Device.Fingerprint)
                 Nearby.try_emplace(*Device.Fingerprint, &Device);
             else
@@ -50,7 +55,7 @@ namespace lr::windows::runtime
         std::vector<DeviceRow> Rows;
         Rows.reserve(std::max({State.Peers.size(), State.Account.Devices.size(), Discovered.size()}));
         std::map<Digest, std::size_t> ById;
-        std::set<std::pair<Address, std::size_t>> ByAddress;
+        std::set<Address> ClaimedLegacy;
         const auto Add = [&](const Digest* Id, const std::string& Name, const DiscoveredDevice* Seen,
                              Address Fallback = {}) -> DeviceRow&
         {
@@ -58,10 +63,15 @@ namespace lr::windows::runtime
             auto& Row = Rows.emplace_back();
             Row.Address = Seen ? Seen->Address : Fallback;
             Row.Nearby = Seen != nullptr;
-            Row.System = Seen ? Seen->System : Name.starts_with("LanRemote Mobile") ? "Mobile" : "Windows";
+            Row.Tailnet = Seen && Seen->Tailnet;
+            const bool Mobile = Name.starts_with("PaperKite Mobile") || Name.starts_with("LanRemote Mobile");
+            Row.System = Seen ? Seen->System : Mobile ? "Mobile" : "Windows";
             Row.Name = Name;
             Row.Id = Id ? Hex(*Id) : Row.Address.Ip.Str();
-            ByAddress.emplace(Row.Address, Index);
+            if (Seen && !Seen->Fingerprint)
+            {
+                ClaimedLegacy.emplace(Seen->Address);
+            }
             if (Id)
             {
                 ById.try_emplace(*Id, Index);
@@ -103,39 +113,40 @@ namespace lr::windows::runtime
             if (Device.Fingerprint == Self ||
                 std::ranges::find(Networks, Device.Address.Ip, &Interface::Address) != Networks.end())
                 continue;
-            const bool Same = Device.Fingerprint && State.Account.LanTag &&
+            const bool Same = !Device.Tailnet && Device.Fingerprint && State.Account.LanTag &&
                 Device.AccountTag == State.Account.LanTag;
             const bool Phone = Device.Address.Port == phone::PhoneControlPort;
-            // 与按行查找“指纹或地址”一致，两个条件分别命中时取较早的行。
+            // DHCP 重新分配地址时，同一 IP 上的新电脑不能继承旧设备的配对或同账号标志。
+            // 只采用同指纹的首条候选，与实际连接时的 FindNearby 保持一致。
             auto Index = Rows.size();
             if (Device.Fingerprint)
             {
+                if (Find(Nearby, *Device.Fingerprint) != &Device)
+                {
+                    continue;
+                }
                 if (const auto It = ById.find(*Device.Fingerprint); It != ById.end())
                     Index = It->second;
             }
-            const auto Match = ByAddress.lower_bound({Device.Address, 0});
-            if (Match != ByAddress.end() && Match->first == Device.Address)
-                Index = std::min(Index, Match->second);
+            else if (ClaimedLegacy.contains(Device.Address))
+            {
+                continue;
+            }
             if (Index == Rows.size())
             {
                 const bool Identified = Device.Fingerprint &&
-                    (Same || Device.TrustedLanDirect || (Phone && Device.LanShare));
+                    (Device.Tailnet || Same || Device.TrustedLanDirect || (Phone && Device.LanShare));
                 if (Phone && !Identified)
                     continue;
                 Add(Identified ? &*Device.Fingerprint : nullptr, Device.Name, &Device).TrustedLanDirect =
-                    Identified && Device.TrustedLanDirect;
+                    !Device.Tailnet && Identified && Device.TrustedLanDirect;
             }
             else
             {
                 auto& Row = Rows[Index];
-                if (Row.Address != Device.Address)
-                {
-                    ByAddress.erase({Row.Address, Index});
-                    Row.Address = Device.Address;
-                    ByAddress.emplace(Row.Address, Index);
-                }
+                Row.Address = Device.Address;
                 Row.Nearby = true;
-                Row.TrustedLanDirect |= Device.TrustedLanDirect;
+                Row.TrustedLanDirect |= !Device.Tailnet && Device.TrustedLanDirect;
             }
             auto& Row = Rows[Index];
             if (Phone)

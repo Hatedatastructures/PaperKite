@@ -15,5 +15,4 @@ foreach ($File in 'logs\turn.log','logs\hub.log','hub.log') {
     if (Test-Path -LiteralPath $Path -PathType Leaf) { Get-Content -LiteralPath $Path -Tail $Tail }
 }
 Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager'; StartTime=(Get-Date).AddDays(-3)} -ErrorAction SilentlyContinue |
-    Where-Object {$_.Properties.Value -match 'LanRemote(Hub|Turn)'} | Select-Object -First $Tail TimeCreated,Id,LevelDisplayName
-
+    Where-Object {$_.Properties.Value -match '(LanRemote|PaperKite )(Hub|Turn)'} | Select-Object -First $Tail TimeCreated,Id,LevelDisplayName

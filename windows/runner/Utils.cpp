@@ -15,7 +15,7 @@ std::filesystem::path ExecutableDirectory()
     std::wstring Path(32768, L'\0');
     const auto Size = GetModuleFileNameW(nullptr, Path.data(), static_cast<DWORD>(Path.size()));
     if (!Size || Size >= Path.size())
-        throw std::runtime_error("无法定位 LanRemote 安装目录。");
+        throw std::runtime_error("无法定位 PaperKite 安装目录。");
     Path.resize(Size);
     return std::filesystem::path(Path).parent_path();
 }
@@ -26,14 +26,16 @@ void TraceStartup(const char* Step) noexcept
     const auto Length = GetEnvironmentVariableW(L"LANREMOTE_STARTUP_TRACE", Path, 4096);
     if (!Length || Length >= 4096)
         return;
-    const auto File = CreateFileW(Path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+    const auto File = CreateFileW(Path, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (File == INVALID_HANDLE_VALUE)
         return;
     char Line[160];
     const auto Size = std::snprintf(Line, sizeof(Line), "%llu %s\n",
         static_cast<unsigned long long>(GetTickCount64()), Step);
-    if (Size > 0 && static_cast<size_t>(Size) < sizeof(Line))
+    LARGE_INTEGER Current{};
+    if (Size > 0 && static_cast<size_t>(Size) < sizeof(Line) && GetFileSizeEx(File, &Current) &&
+        Current.QuadPart + Size <= 256 * 1024)
     {
         DWORD Written = 0;
         WriteFile(File, Line, static_cast<DWORD>(Size), &Written, nullptr);

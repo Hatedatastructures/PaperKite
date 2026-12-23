@@ -10,6 +10,9 @@ import InteractionInvariants
 import SessionInvariants
 
 
+ROOT = Path(__file__).resolve().parents[4]
+
+
 def verify(name, domain, claim, *, counterexample=False):
     solver = z.Solver()
     solver.set(timeout=10000)
@@ -29,9 +32,8 @@ def verify(name, domain, claim, *, counterexample=False):
 
 def workspace():
     # 9b1fcd9. Only messages dispatched to the workspace HWND share this namespace.
-    root = Path(__file__).resolve().parents[3] / "windows/runner"
-    files = ["FlutterWindow.cpp", "WorkspaceBridge.hpp", "Workspace/BridgeState.hpp"]
-    source = "\n".join((root / p).read_text(encoding="utf-8") for p in files)
+    files = ["windows/runner/FlutterWindow.cpp", "windows/runner/WorkspaceBridge.hpp", "cpp/client/BridgeState.hpp"]
+    source = "\n".join((ROOT / p).read_text(encoding="utf-8") for p in files)
     fields = re.findall(r"constexpr UINT (\w+) = WM_APP \+ (0x[0-9a-fA-F]+|\d+);", source)
     expected = {"TrayMessage", "FinishClosing", "ReceiverNetworkChanged",
                 "WorkspaceChanged", "OpenFilePicker", "RunWorkspaceTask"}
@@ -70,9 +72,8 @@ def file_picker():
 
 
 def wire_contracts():
-    root = Path(__file__).resolve().parents[3]
-    cpp = root / "cpp/include"
-    app = root / ""
+    cpp = ROOT / "cpp/include"
+    app = ROOT
     kotlin = app / "android/app/src/main/kotlin/org/lanremote/lanremote"
     java = app / "android/phone-daemon/src/org/lanremote/phonehost/daemon"
 
@@ -93,7 +94,7 @@ def wire_contracts():
         print("CHECKED", label, len(values))
 
     # Parse the implicit C++ enumeration, including the first explicit ordinal.
-    body = read(cpp / "Core/Protocol.hpp").split("enum class Kind :", 1)[1].split("{", 1)[1].split("};", 1)[0]
+    body = read(cpp / "base/Protocol.hpp").split("enum class Kind :", 1)[1].split("{", 1)[1].split("};", 1)[0]
     names = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.S).strip().rstrip(",").split(",")
     kinds = {}
     for number, field in enumerate(names, 1):
@@ -106,7 +107,7 @@ def wire_contracts():
     dart = read(app / "lib/mobile/core/lan_link.dart")
     match("Dart control messages", kinds,
           fields(dart.split("class WireKind {", 1)[1].split("}", 1)[0], r"(\w+)\s*=\s*(\d+)"), 54)
-    flags = fields(read(cpp / "Core/Capabilities.hpp"), r"(\w+) = 1ull << (\d+)")
+    flags = fields(read(cpp / "base/Capabilities.hpp"), r"(\w+) = 1ull << (\d+)")
     match("Dart capability bits", flags, fields(dart, r"(\w+) = 1 << (\d+)"), 18)
     verify("distinct capability bits", True, z.And(*[z.BoolVal(0 <= n < 64) for n in flags.values()],
            z.Distinct(*[z.BitVecVal(1 << n, 64) for n in flags.values()])))
@@ -115,13 +116,13 @@ def wire_contracts():
            (local & remote & requested == requested) ==
            z.And(local & requested == requested, remote & requested == requested))
 
-    direct = read(cpp / "Media/Detail/MobileDirectState.hpp")
+    direct = read(cpp / "media/detail/MobileDirectState.hpp")
     value = r"\s*=\s*(0x[\da-fA-F]+|\d+)"
     match("Android desktop commands", fields(direct, r"\bMsg(\w+)" + value),
           fields(read(kotlin / "desktop/DesktopWireProtocol.kt"), r"\bMsg(\w+): Byte" + value), 11)
     match("Android UDP datagrams", fields(direct, r"\bUdpKind(\w+)" + value),
           fields(read(kotlin / "fec/UdpFecClient.kt"), r"\bKind(\w+): Byte" + value), 12)
-    phone = read(cpp / "Platform/PhoneControl/Detail/PhoneWire.hpp") + read(cpp / "Platform/PhoneControl/Detail/PhoneUdp.hpp")
+    phone = read(cpp / "platform/phonecontrol/detail/PhoneWire.hpp") + read(cpp / "platform/phonecontrol/detail/PhoneUdp.hpp")
     daemon = fields(read(java / "PhoneDaemonMain.java"), r"\b(?:CMD|PKT)_(\w+)" + value)
     daemon["directendpoint"] = daemon.pop("directready")
     daemon["hellodaemon"] = daemon.pop("hello")
@@ -135,7 +136,7 @@ def wire_contracts():
 
 
 def apple_project():
-    app = Path(__file__).resolve().parents[3] / ""
+    app = ROOT
     ios = app / "ios"
     project = (ios / "Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
     # Follow the active target -> sources phase -> build files -> source paths.
@@ -174,7 +175,7 @@ def apple_project():
 
 def ipc_defaults():
     # 6bb83a4 / e0294fb. Read both constants and the address at each socket call site.
-    android = Path(__file__).resolve().parents[3] / "android"
+    android = ROOT / "android"
     host = (android / "app/src/main/kotlin/org/lanremote/lanremote/phonehost/PhoneHostService.kt").read_text(
         encoding="utf-8")
     daemon = (android / "phone-daemon/src/org/lanremote/phonehost/daemon/PhoneDaemonMain.java").read_text(
@@ -378,8 +379,7 @@ def phone_commands():
 
 def mobile_packets():
     # The byte offsets below use the same header and payload as MobileDirectState.hpp.
-    base = Path(__file__).resolve().parents[3]
-    text = (base / "cpp/include/media/detail/MobileDirectState.hpp").read_text(encoding="utf-8")
+    text = (ROOT / "cpp/include/media/detail/MobileDirectState.hpp").read_text(encoding="utf-8")
     header, limit, slices = [int(re.findall(rf"\b{name} = (\d+)u;", text)[0])
                              for name in ("UdpShardHeaderSize", "UdpMaxShardPayload", "MaxUdpFrameSlices")]
     size, start, i, n = z.Ints("body start packet count")
@@ -464,7 +464,7 @@ def terminal():
 
 def history():
     # OutputHistory::Append copies just the last min(size, capacity) bytes at their logical positions.
-    path = Path(__file__).resolve().parents[3] / "cpp/include/runtime/terminal/detail/OutputHistory.hpp"
+    path = ROOT / "cpp/include/runtime/terminal/detail/OutputHistory.hpp"
     text = path.read_text(encoding="utf-8")
     size, = re.findall(r"Capacity\s*=\s*(\d+) \* 1024 \* 1024;", text)
     batch, = re.findall(r"Produced_ - Start, (\d+) \* 1024\)", text)
@@ -497,8 +497,7 @@ def history():
 
 
 def native_contacts():
-    root = Path(__file__).resolve().parents[3]
-    mobile = root / "lib/mobile"
+    mobile = ROOT / "lib/mobile"
     text = (mobile / "desktop/native_contacts.dart").read_text(encoding="utf-8")
     limit, = re.findall(r"_Used == (0x[0-9a-fA-F]+)", text)
     slots = int(limit, 16).bit_length()
@@ -581,8 +580,7 @@ def input_route():
     verify("no prefix across displays or after a barrier", z.Or(z.Not(eligible), z.Not(same_display)),
            z.Not(z.Or(inline, enqueue)))
     verify("fallback only adds a direct position", z.And(attach, z.Not(now_fast)), enqueue == last_fast)
-    code = (Path(__file__).resolve().parents[3] /
-            "cpp/src/platform/windows/runtime/InputPermit.cpp").read_text(encoding="utf-8")
+    code = (ROOT / "cpp/src/platform/windows/runtime/InputPermit.cpp").read_text(encoding="utf-8")
     section = code.split("::EnqueueInput(", 1)[1].split("::DrainInput()", 1)[0]
     start = section.index("std::scoped_lock Guard(InputMutex);")
     if not start < section.index("Generation != InputGeneration.load", start) < section.index("FastRoute.Send("):
@@ -599,8 +597,7 @@ def input_retries():
     current = z.And(lock < write, write < ack, write < publish, publish < unlock,
                     z.Or(ack < lock, ack > unlock))
     verify("ACK sees registered input", current, ack > publish)
-    root = Path(__file__).resolve().parents[3]
-    code = (root / "cpp/include/media/detail/InputRetries.hpp").read_text(encoding="utf-8")
+    code = (ROOT / "cpp/include/media/detail/InputRetries.hpp").read_text(encoding="utf-8")
     limit, = re.findall(r"Item\.Retries == (\d+)", code)
     first, = re.findall(r"Clock::now\(\) \+ std::chrono::milliseconds\((\d+)\)", code)
     if (int(limit), int(first)) != (12, 15):
@@ -622,9 +619,11 @@ def input_retries():
     verify("input retry bounded and future", valid, z.And(count <= int(limit),
            z.Implies(z.Not(remove), next_time > now), z.Implies(send, count > retries)))
 
-    sender = (root / "cpp/src/media/FastInputSender.cpp").read_text(encoding="utf-8")
-    expiry, = re.findall(r"Clock::now\(\) - LastPong_ > std::chrono::milliseconds\((\d+)\)", sender)
-    if int(expiry) != 750 or sender.count("LastPong_ = Clock::now();") != 2:
+    sender = (ROOT / "cpp/src/media/FastInputSender.cpp").read_text(encoding="utf-8")
+    codec = (ROOT / "cpp/include/media/detail/FastInputCodec.hpp").read_text(encoding="utf-8")
+    expiry, = re.findall(r"Now - Last <= std::chrono::milliseconds\((\d+)\)", codec)
+    if (int(expiry) != 750 or sender.count("LastPong_.store(Clock::now(),") != 2 or
+            sender.count("!Fresh(Now)") != 2 or "Collect(Now, Fresh(Now), Due)" not in sender):
         raise AssertionError("fast path freshness contract changed")
     # Use monotonically increasing microseconds. A response at t=0 is a valid response.
     pong, probe = z.Ints("last_response_us probe_us")
@@ -648,8 +647,7 @@ def input_retries():
 
 
 def media_progress():
-    root = Path(__file__).resolve().parents[3]
-    text = (root / "cpp/include/platform/windows/detail/runtime/Types.hpp").read_text(encoding="utf-8")
+    text = (ROOT / "cpp/include/platform/windows/detail/runtime/Types.hpp").read_text(encoding="utf-8")
     (burst, interval, normal), = re.findall(r"Elapsed < (\d+)ms \? (\d+)ms : (\d+)ms", text)
     burst, interval, normal = int(burst), int(interval), int(normal)
     # Ideal timer in microseconds, excluding work inside polling and the application's stop deadline.
@@ -739,7 +737,7 @@ def mobile_idle():
 
 
 def middleware():
-    hub = (Path(__file__).resolve().parents[3] / "servers/Hub/Hub.cpp").read_text(encoding="utf-8")
+    hub = (ROOT / "servers/Hub/Hub.cpp").read_text(encoding="utf-8")
     stages = [hub.index(item) for item in ("auto PeerId = DeviceId(", "co_await ReadFrame(Tls)",
                                           "if (Phase != Command)", "Id = std::move(PeerId);",
                                           "co_await CommandV1(Request)")]

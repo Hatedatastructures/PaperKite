@@ -51,6 +51,8 @@ namespace lr::windows
             return "relay";
         case RouteMode::Proxy:
             return "proxy";
+        case RouteMode::SplitProxy:
+            return "splitProxy";
         }
         throw ProtocolError("invalid route mode");
     }
@@ -58,7 +60,8 @@ namespace lr::windows
     RouteMode ParseRouteMode(std::string_view Name)
     {
         for (auto Mode :
-            {RouteMode::Automatic, RouteMode::Lan, RouteMode::Direct, RouteMode::Relay, RouteMode::Proxy})
+            {RouteMode::Automatic, RouteMode::Lan, RouteMode::Direct, RouteMode::Relay,
+                RouteMode::Proxy, RouteMode::SplitProxy})
         {
             if (RouteModeName(Mode) == Name)
                 return Mode;
@@ -100,7 +103,7 @@ namespace lr::windows
         RouteModeName(Settings.RouteMode);
         PortMappingName(Settings.PortMapping);
         ValidateProxy(Settings.Proxy);
-        if (Settings.RouteMode == RouteMode::Proxy && Settings.Proxy.Type == ProxyType::None)
+        if (ProxyForHub(Settings.RouteMode) && Settings.Proxy.Type == ProxyType::None)
             throw ProtocolError("proxy route requires a configured proxy");
         if ((Settings.MappedAddress.Value && !Settings.MappedAddress.IsPublicUnicast()) ||
             (Settings.PortMapping == PortMapping::Manual && !Settings.MappedAddress.Value))
@@ -125,7 +128,10 @@ namespace lr::windows
 
     InternetSettings LoadInternet(const std::filesystem::path& Path)
     {
-        return DecodeInternet(LoadUserSettings(Path));
+        const auto Stored = LoadUserSettings(Path);
+        if (Stored.empty() && std::filesystem::exists(Path))
+            throw ProtocolError("empty saved Internet settings");
+        return DecodeInternet(Stored);
     }
 
     auto DecodeInternet(std::span<const std::uint8_t> Stored) -> InternetSettings
@@ -141,7 +147,7 @@ namespace lr::windows
                 Value.UdpPort >> Value.TlsPort >> std::quoted(Value.User) >> std::quoted(Value.Password) >>
                 Pin) ||
             (Signature != "LRNET1" && Signature != "LRNET2" && Signature != "LRNET3" &&
-                Signature != "LRNET4") ||
+                Signature != "LRNET4" && Signature != "LRNET5") ||
             (Pin != "-" && !(Value.RelayCertificate = Unhex(Pin))))
         {
             throw ProtocolError("invalid saved Internet settings");
@@ -150,7 +156,7 @@ namespace lr::windows
             (!(File >> Value.UseHub >> Value.HubAddress.Value >> Value.HubPort >> Pin) ||
                 (Pin != "-" && !(Value.HubCertificate = Unhex(Pin)))))
             throw ProtocolError("invalid saved self-hosted server settings");
-        if (Signature == "LRNET3" || Signature == "LRNET4")
+        if (Signature == "LRNET3" || Signature == "LRNET4" || Signature == "LRNET5")
         {
             std::string Route, Type, Mapping;
             if (!(File >> Route >> Type >> std::quoted(Value.Proxy.Host) >> Value.Proxy.Port >>
@@ -159,8 +165,17 @@ namespace lr::windows
             Value.RouteMode = ParseRouteMode(Route);
             Value.Proxy.Type = ParseProxyType(Type);
             Value.PortMapping = ParsePortMapping(Mapping);
-            if (Signature == "LRNET4" && !(File >> Value.MappedAddress.Value))
+            if (Signature != "LRNET3" && !(File >> Value.MappedAddress.Value))
                 throw ProtocolError("invalid saved mapping address");
+            if (Signature == "LRNET5")
+            {
+                std::string Enabled;
+                if (!(File >> Enabled) || (Enabled != "1" && Enabled != "0"))
+                {
+                    throw ProtocolError("invalid Tailscale preference");
+                }
+                Value.TailnetEnabled = Enabled == "1";
+            }
             if (Signature == "LRNET3" && Value.PortMapping == PortMapping::Manual)
                 Value.PortMapping = PortMapping::Off;
         }
@@ -180,11 +195,12 @@ namespace lr::windows
     {
         ValidateInternet(Value);
         std::ostringstream File;
-        const bool Extended = Value.RouteMode != RouteMode::Automatic || Value.Proxy != ProxySettings{} ||
+        const bool Extended = Value.TailnetEnabled || Value.RouteMode != RouteMode::Automatic || Value.Proxy != ProxySettings{} ||
             Value.PortMapping != PortMapping::Off || Value.MappedAddress.Value;
         const bool EncodeHub = Extended || Value.UseHub || Value.HubAddress.Value || Value.HubPort != 443 ||
             Value.HubCertificate.has_value();
-        File << (Extended           ? "LRNET4 "
+        File << (Value.TailnetEnabled ? "LRNET5 "
+                         : Extended ? "LRNET4 "
                         : EncodeHub ? "LRNET2 "
                                     : "LRNET1 ")
              << Value.Enabled << ' ' << Value.Address.Value << ' ' << Value.Relay.Value << ' '
@@ -198,7 +214,11 @@ namespace lr::windows
             File << ' ' << RouteModeName(Value.RouteMode) << ' ' << ProxyTypeName(Value.Proxy.Type) << ' '
                  << std::quoted(Value.Proxy.Host) << ' ' << Value.Proxy.Port << ' '
                  << std::quoted(Value.Proxy.User) << ' ' << std::quoted(Value.Proxy.Password) << ' '
-                 << PortMappingName(Value.PortMapping) << ' ' << Value.MappedAddress.Value;
+                  << PortMappingName(Value.PortMapping) << ' ' << Value.MappedAddress.Value;
+        if (Value.TailnetEnabled)
+        {
+            File << " 1";
+        }
         return ToBytes(File.str());
     }
 

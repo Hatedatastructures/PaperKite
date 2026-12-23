@@ -377,8 +377,7 @@ namespace lr::windows
             {
                 Self.Release();
             }
-            detail::ApplyWin11PopupMaterial(Target, Self.DarkTheme && !detail::HighContrast(), false,
-                Self.Colors.Edge);
+            // 外部工具窗在自己的 UI 线程同步 DWM 状态和 Flutter 底色，此处只负责定位。
             Self.Layout();
         };
         if (Lifetime->OnUiThread())

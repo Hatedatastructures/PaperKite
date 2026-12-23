@@ -59,8 +59,13 @@ namespace lr::media
             {
                 HighResTimer_ = (timeBeginPeriod(1) == TIMERR_NOERROR);
             }
+            PreviousPriority_ = GetThreadPriority(GetCurrentThread());
             MmcssHandle_ = AttachMmcss(PrimaryTask, FallbackTask);
-            SetThreadPriority(GetCurrentThread(), PriorityLevel);
+            // MMCSS 动态优先级不能随意传回 SetThreadPriority。只保存可恢复的 Win32 等级。
+            const bool Restorable = (PreviousPriority_ >= THREAD_PRIORITY_LOWEST &&
+                PreviousPriority_ <= THREAD_PRIORITY_HIGHEST) || PreviousPriority_ == THREAD_PRIORITY_IDLE ||
+                PreviousPriority_ == THREAD_PRIORITY_TIME_CRITICAL;
+            RestorePriority_ = Restorable && SetThreadPriority(GetCurrentThread(), PriorityLevel);
         }
 
         ScopedMmcssPriority::~ScopedMmcssPriority() noexcept
@@ -73,6 +78,8 @@ namespace lr::media
                 }
                 MmcssHandle_ = nullptr;
             }
+            if (RestorePriority_)
+                SetThreadPriority(GetCurrentThread(), PreviousPriority_);
             if (HighResTimer_)
             {
                 timeEndPeriod(1);

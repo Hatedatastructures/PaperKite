@@ -385,11 +385,14 @@ namespace lr::media
             {
                 Plan.Chain += "video/x-raw(memory:D3D11Memory),format=P010_10LE,colorimetry=bt2100-pq ! ";
             }
-            if (Config.VideoWindow && IsD3d11HwDec && !TrueColor && !Hdr)
+            const bool Upload = Config.RegionPresentation && std::string_view(Plan.Factory) == "openh264dec" &&
+                HasFactory("d3d11upload") && HasFactory("videoconvert");
+            if (Config.VideoWindow && (IsD3d11HwDec || Upload) && !TrueColor && !Hdr)
             {
                 // 原生零队列 DXGI FLIP_DISCARD 硬件呈现器：省去解码器到呈现器之间的冗余 queue 线程跳变与缓冲槽，
                 // 解码出帧同线程 0ms 直调 VideoProcessorBlt + Present(0)，将鼠标操作到上屏延迟压到物理极限。
                 Plan.NativePresenter = true;
+                if (Upload) Plan.Chain += "videoconvert ! video/x-raw,format=NV12 ! d3d11upload ! ";
                 Plan.Chain += "appsink name=render "
                               "caps=\"video/x-raw(memory:D3D11Memory),format={NV12,BGRA,P010_10LE}\" "
                               "sync=false async=false qos=false emit-signals=false "

@@ -17,10 +17,13 @@ $Layout = Join-Path $Repo 'packaging\Windows'
 $Manifest = Get-Content (Join-Path $Layout 'runtime-manifest.json') -Raw | ConvertFrom-Json
 $App = (Resolve-Path -LiteralPath $ApplicationDirectory).Path
 $Gst = $env:LR_GST_ROOT
-if (!(Test-Path -LiteralPath (Join-Path $App 'LanRemote.exe') -PathType Leaf)) {
-    throw 'Build the Release Flutter desktop application before packaging.'
+$Executables = 'PaperKite.exe', 'PaperKiteReceiverService.exe', 'PaperKiteReceiverAgent.exe'
+foreach ($Executable in $Executables) {
+    if (!(Test-Path -LiteralPath (Join-Path $App $Executable) -PathType Leaf)) {
+        throw "Missing $Executable. Build the Release Flutter desktop application before packaging."
+    }
 }
-$VersionInfo = (Get-Item -LiteralPath (Join-Path $App 'LanRemote.exe')).VersionInfo
+$VersionInfo = (Get-Item -LiteralPath (Join-Path $App 'PaperKite.exe')).VersionInfo
 $DesktopVersion = "$($VersionInfo.FileMajorPart).$($VersionInfo.FileMinorPart).$($VersionInfo.FileBuildPart)"
 if ($DesktopVersion -eq '0.0.0') { throw 'The Flutter executable has no release version.' }
 if (!(Test-Path -LiteralPath (Join-Path $App 'flutter_windows.dll') -PathType Leaf) -or
@@ -53,7 +56,7 @@ if (!$OutputDirectory) { $OutputDirectory = Join-Path $Repo 'dist\windows' }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $Output = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $Stage = New-Item -ItemType Directory -Path (Join-Path $Output ('.stage-' + [guid]::NewGuid().ToString('N')))
-$Package = New-Item -ItemType Directory -Path (Join-Path $Stage.FullName 'LanRemote')
+$Package = New-Item -ItemType Directory -Path (Join-Path $Stage.FullName 'PaperKite')
 $PackageRoot = $Package.FullName
 
 function Copy-File([string]$Source, [string]$Relative) {
@@ -64,22 +67,9 @@ function Copy-File([string]$Source, [string]$Relative) {
 
 function Copy-SudoVdaPackage([string]$Source) {
     $Destination = 'drivers\SudoVDA'
-    foreach ($Name in @('SudoVDA.inf', 'SudoVDA.dll')) {
+    # Only ship the signed payload and its license. Never distribute a local trust certificate.
+    foreach ($Name in 'SudoVDA.inf', 'SudoVDA.dll', 'sudovda.cat', 'LICENSE.txt') {
         Copy-File (Join-Path $Source $Name) (Join-Path $Destination $Name)
-    }
-    $CatSource = Get-ChildItem -LiteralPath $Source -Filter '*.cat' -File | Where-Object { $_.Name -ieq 'sudovda.cat' } | Select-Object -First 1
-    if (!$CatSource) { throw "SudoVDA catalog file (sudovda.cat) is missing in $Source." }
-    Copy-File $CatSource.FullName (Join-Path $Destination 'sudovda.cat')
-    $CerSource = Get-ChildItem -LiteralPath $Source -Filter '*.cer' -File | Where-Object { $_.Name -ieq 'sudovda.cer' } | Select-Object -First 1
-    if ($CerSource) { Copy-File $CerSource.FullName (Join-Path $Destination 'sudovda.cer') }
-    $LicenseSource = Join-Path $Source 'LICENSE.txt'
-    if (Test-Path -LiteralPath $LicenseSource -PathType Leaf) {
-        Copy-File $LicenseSource (Join-Path $Destination 'LICENSE.txt')
-    } else {
-        $Notice = "SudoVDA Virtual Display Adapter (IddCx UMDF2)`r`nSource: https://github.com/ClassicOldSong/SudoVDA`r`nBundled for optional virtual display support in LanRemote.`r`n"
-        $NoticePath = Join-Path $PackageRoot (Join-Path $Destination 'LICENSE.txt')
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($NoticePath)) | Out-Null
-        Set-Content -LiteralPath $NoticePath -Value $Notice -Encoding utf8
     }
     $Driver = Join-Path $PackageRoot $Destination
     $Inf = Join-Path $Driver 'SudoVDA.inf'
@@ -91,34 +81,25 @@ function Copy-SudoVdaPackage([string]$Source) {
         throw 'Expected the x64 SudoVDA driver package for ROOT\SUDOMAKER\SUDOVDA.'
     }
     $Signature = Get-AuthenticodeSignature -LiteralPath $Catalog
-    $SignerSubject = if ($Signature.SignerCertificate) { $Signature.SignerCertificate.Subject } else { '' }
-    if ($ReleasePackage) {
-        if (!$Signature.SignerCertificate) {
-            throw "SudoVDA catalog is unsigned: $($Signature.StatusMessage)"
-        }
-        if ($CerSource) {
-            $BundledCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CerSource.FullName)
-            if ($BundledCert.Thumbprint -ne $Signature.SignerCertificate.Thumbprint) {
-                throw "Bundled sudovda.cer thumbprint ($($BundledCert.Thumbprint)) does not match sudovda.cat signer ($($Signature.SignerCertificate.Thumbprint))."
-            }
-        } elseif ($Signature.Status -eq 'Valid') {
-            $SignTool = (Get-Command signtool.exe -ErrorAction Stop).Source
-            foreach ($Name in @('SudoVDA.inf', 'SudoVDA.dll')) {
-                $Report = & $SignTool verify /kp /c $Catalog (Join-Path $Driver $Name) 2>&1
-                if ($LASTEXITCODE -ne 0) { throw "The driver catalog does not pass Windows driver signing validation for ${Name}. $Report" }
-            }
-        } else {
-            throw "Windows cannot trust the SudoVDA catalog and no sudovda.cer is bundled: $($Signature.StatusMessage)"
-        }
+    if ($Signature.Status -ne 'Valid' -or !$Signature.SignerCertificate) {
+        throw "Windows cannot trust the SudoVDA catalog: $($Signature.StatusMessage)"
     }
-    [ordered]@{ path = 'drivers/SudoVDA'; catalogSigner = $SignerSubject; bundledCertificate = ($null -ne $CerSource) }
+    $SignTool = (Get-Command signtool.exe -ErrorAction Stop).Source
+    foreach ($Name in 'SudoVDA.inf', 'SudoVDA.dll') {
+        $Report = & $SignTool verify /kp /c $Catalog (Join-Path $Driver $Name) 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "The driver catalog does not pass Windows driver signing validation for ${Name}. $Report" }
+    }
+    [ordered]@{ path = 'drivers/SudoVDA'; catalogSigner = $Signature.SignerCertificate.Subject; bundledCertificate = $false }
 }
 
 try {
-    $IgnoredExtensions = '.pdb', '.lib', '.exp', '.recipe', '.iobj', '.ipdb', '.appxrecipe', '.map'
+    # Incremental Flutter installs leave old executables and scripts in the bundle.
+    $IgnoredExtensions = '.pdb', '.lib', '.exp', '.recipe', '.iobj', '.ipdb', '.appxrecipe', '.map', '.ps1'
     foreach ($File in Get-ChildItem -LiteralPath $App -File -Recurse) {
         if ($File.Extension -in $IgnoredExtensions) { continue }
         $Relative = $File.FullName.Substring($App.Length + 1)
+        if ($Relative -like 'drivers\SudoVDA\*') { continue }
+        if ($File.Extension -eq '.exe' -and $Relative -notin $Executables) { continue }
         Copy-File $File.FullName $Relative
     }
     foreach ($Plugin in $Manifest.media.plugins) {
@@ -143,9 +124,9 @@ try {
         $Dependencies = @($Report | ForEach-Object {
             if ($_ -match '^\s+([A-Za-z0-9_.+-]+\.dll)\s*$') { $Matches[1] }
         } | Sort-Object -Unique)
-        if ($Binary.Name -eq 'LanRemote.exe' -and
+        if ($Binary.Name -eq 'PaperKite.exe' -and
             ('libssl-3-x64.dll' -notin $Dependencies -or 'libcrypto-3-x64.dll' -notin $Dependencies)) {
-            throw 'Build LanRemote with the shared MSVC x64 OpenSSL libraries.'
+            throw 'Build PaperKite with the shared MSVC x64 OpenSSL libraries.'
         }
         foreach ($Dependency in $Dependencies) {
             $Staged = Join-Path $PackageRoot $Dependency
@@ -199,10 +180,9 @@ try {
         Set-Content -LiteralPath (Join-Path $PackageRoot 'runtime-manifest.json') -Encoding utf8
     Copy-File (Join-Path $Layout 'THIRD-PARTY-NOTICES.md') 'THIRD-PARTY-NOTICES.md'
     Copy-File (Join-Path $Repo 'QuickStart.md') '快速开始.md'
-    Copy-File (Join-Path $Repo 'scripts\Deploy\Set-LanRemoteFirewall.ps1') 'Set-LanRemoteFirewall.ps1'
-    if (Test-Path -LiteralPath (Join-Path $Repo 'scripts\Deploy\Install-VirtualDisplayDriver.ps1') -PathType Leaf) {
-        Copy-File (Join-Path $Repo 'scripts\Deploy\Install-VirtualDisplayDriver.ps1') 'Install-VirtualDisplayDriver.ps1'
-    }
+    # 现有自动化仍可使用仓库中的脚本入口，交付包内使用产品名。
+    Copy-File (Join-Path $Repo 'scripts\Deploy\Set-LanRemoteFirewall.ps1') 'Set-PaperKiteFirewall.ps1'
+    Copy-File (Join-Path $Repo 'scripts\Deploy\Install-LanRemoteService.ps1') 'Install-PaperKiteService.ps1'
     $DaemonDex = Join-Path $Repo 'android\app\src\main\assets\phone_host_daemon.dex'
     if (Test-Path -LiteralPath $DaemonDex -PathType Leaf) {
         Copy-File $DaemonDex 'phone_host_daemon.dex'
@@ -226,14 +206,9 @@ try {
             dart = $FlutterVersion.dartSdkVersion
         }
     }
-    if (!$VirtualDriverDirectory) {
-        $BundledSudoVda = Join-Path $Repo 'out\driver-review\apollo-0.4.6\drivers\sudovda'
-        if (Test-Path -LiteralPath (Join-Path $BundledSudoVda 'SudoVDA.inf') -PathType Leaf) {
-            $VirtualDriverDirectory = $BundledSudoVda
-        }
-    }
     if ($VirtualDriverDirectory) {
         $Dependencies['virtualDisplayDriver'] = Copy-SudoVdaPackage (Resolve-Path -LiteralPath $VirtualDriverDirectory).Path
+        Copy-File (Join-Path $Repo 'scripts\Deploy\Install-VirtualDisplayDriver.ps1') 'Install-VirtualDisplayDriver.ps1'
     }
     $Dependencies | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PackageRoot 'dependencies.json') -Encoding utf8
     $Inventory = foreach ($File in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | Sort-Object FullName) {
@@ -247,7 +222,7 @@ try {
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $Variant = if (!$ReleasePackage) { '-flutter-preview' } else { '' }
-    $ArchiveName = "LanRemote-$DesktopVersion$Variant-win11-x64.zip"
+    $ArchiveName = "PaperKite-$DesktopVersion$Variant-win11-x64.zip"
     $TemporaryZip = Join-Path $Stage.FullName $ArchiveName
     [IO.Compression.ZipFile]::CreateFromDirectory($PackageRoot, $TemporaryZip, [IO.Compression.CompressionLevel]::Optimal, $true)
     $Archive = Join-Path $Output $ArchiveName

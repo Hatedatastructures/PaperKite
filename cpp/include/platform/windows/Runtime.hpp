@@ -4,15 +4,20 @@
 #include <base/Quality.hpp>
 #include <media/Endpoint.hpp>
 #include <platform/windows/Clipboard.hpp>
+#include <platform/windows/ConnectionInfo.hpp>
 #include <platform/windows/Display.hpp>
 #include <platform/windows/Network.hpp>
 #include <platform/windows/System.hpp>
 #include <network/signaling/HubWorkspace.hpp>
 #include <runtime/terminal/TerminalHost.hpp>
 
+#include <functional>
+#include <future>
+
 namespace lr::windows
 {
 
+    class ReceiverFiles;
     enum class ConnectionOrigin
     {
         Paired,
@@ -70,6 +75,8 @@ namespace lr::windows
         bool SignalingViaHub = false;
         bool Proxied = false;
         ConnectionOrigin Origin = ConnectionOrigin::Paired;
+        /** @brief 独立文件会话跟踪的远端证书指纹；非文件会话为空。 */
+        std::optional<Digest> FilePeer;
         std::string Peer;
         std::string Encoder;
         media::Stats Video;
@@ -85,6 +92,7 @@ namespace lr::windows
         bool VoiceUplinkActive = false;
         bool FullFps = false;
         bool FullBitrate = false;
+        bool DamageSupported = false;
         std::string VoiceOutputDevice;
         std::optional<std::int64_t> FirstVideoMs;
         unsigned ControlConnections = 0;
@@ -157,6 +165,12 @@ namespace lr::windows
         std::string QualityFallback;
         std::string AutomaticAdjustment;
         std::string MappingStatus;
+        /** @brief 当前实际直连链路使用的组网对端 IPv4；非组网或仅经 Hub 时为零。 */
+        IPv4 TailnetPeer{};
+        /** @brief 本次连接的分网累计和动态速率，切换画质或链路不清零。 */
+        TrafficSnapshot Traffic;
+        /** @brief 当前有效统计周期，远端媒体计数是否确实在增长。 */
+        bool SendingMedia = false;
     };
 
     struct AccountState
@@ -197,6 +211,9 @@ namespace lr::windows
         bool Adding = false;
         std::string StatusCode;
         std::string PairedDevice;
+        /** @brief 仅用于本机工作区关联主动配对和后续点击。成功写入信任表后才提供对端指纹。 */
+        std::int64_t PairRequestId = 0;
+        std::string PairedId;
         AccountState Account;
         AssistanceState Assistance;
 
@@ -209,6 +226,8 @@ namespace lr::windows
         bool AccessPasswordEnabled = false;
         /** @brief 被控端是否处于临时锁定状态（锁定期间拒绝所有新远控连接）。 */
         bool AccessLocked = false;
+        /** @brief 当前实际可用的组网接收接口；未启用、未监听或断网时为空，可与主接口复用。 */
+        std::optional<Interface> TailnetNetwork;
     };
 
     struct DesktopOptions
@@ -245,6 +264,7 @@ namespace lr::windows
         std::function<std::unique_ptr<DisplayExtension>(const DisplayCommand&)> TestCreateDisplay;
         std::function<bool(const VideoConfig&)> TestRejectVideoStart;
         unsigned TestPatternFps = 0;
+        decltype(media::Options::TestPixels) TestPixels;
         bool RequireLocalConsent = false;
         bool ManagedReceiver = false;
         /** @brief 只由托管会话代理启用，并要求每台已配对设备被重新授权。 */
@@ -263,6 +283,26 @@ namespace lr::windows
         bool AutoApproveDirectSessions = false;
         /** @brief 剪贴板文件暂存根目录，空时自动按权限选择安全目录。 */
         std::filesystem::path ClipboardStagingRoot;
+        /** @brief 合成模式的主机规格数据源。未设置时只返回空载荷，不探测本机设备。 */
+        std::function<Bytes()> TestHostInfo;
+        /** @brief 回环夹具的完整壁纸帧。合成模式缺少此项时不查询用户桌面。 */
+        std::function<Bytes()> TestWallpaper;
+        /** @brief 仅回环合成画面可启用实际局域网视频收发，或模拟独立视频端口不通。 */
+        bool TestDirectVideo = false;
+        bool TestDropDirectVideo = false;
+        /** @brief 允许显示接收请求，逐文件确认仍然必需。 */
+        bool FileReceiving = true;
+        /** @brief 安装代理只转交数据，不接收目标路径。 */
+        std::shared_ptr<ReceiverFiles> FileRelay;
+    };
+
+    /** @brief 一次已配对主机的硬件查询结果，成功和失败字段互斥。 */
+    struct DeviceHardwareResult
+    {
+        /** @brief 成功时为已验证的 HostInfoReply UTF-8 JSON 对象。 */
+        std::string Json;
+        /** @brief 失败或取消时可向用户展示的原因，不包含设备数据。 */
+        std::string Error;
     };
 
     class DesktopService
@@ -272,18 +312,55 @@ namespace lr::windows
         ~DesktopService();
 
         void Listen(std::optional<Interface> Network);
+        /**
+         * @brief 提交已识别并核验的本机 Tailscale 接收接口，或传入空值关闭自动组网入口。
+         * @param Network 建议的接口；与 Listen、配置及网络变化以 I/O 线程顺序处理，不更改主网卡选择。
+         * @note 仅当原接收启用、设置开启且当前路由允许 LAN 时打开同一 Control/Pair 端口。
+         * @details 接口失效或关闭时只结束组网接收；新组网入口不继承同网直连、账号或自动批准。
+         */
+        void SetTailnetInterface(std::optional<Interface> Network);
         /** @brief 异步重建中继接收登记，保留已建立的远控会话。 */
         void RefreshHubRegistration();
         void StartPairing(std::chrono::seconds Duration = std::chrono::seconds(120), bool PublicCode = false,
             PairingFormat Format = PairingFormat::Legacy, bool Reusable = false);
         void CancelPairing();
-        void Pair(PairCode Code);
-        void Pair(std::string NumericCode);
+        /** @brief RequestId 为工作区单次请求编号，不上网、不写入信任表，不替代授权。 */
+        void Pair(PairCode Code, std::int64_t RequestId = 0);
+        void Pair(std::string NumericCode, std::int64_t RequestId = 0);
         void CancelPairRequest();
         void Confirm(std::uint64_t Id, bool Allow);
+        /**
+         * @brief 在服务 I/O 线程查询一台已配对电脑，后一次查询会取消前一次。
+         * @param Id 信任表中的远端证书指纹。
+         * @param Nearby 同指纹发现记录提供的局域网地址提示，不改变信任或路由策略。
+         * @return 立即返回独占结果，查询结束时先兑现结果再通知 StateChanged。销毁结果不阻塞。
+         * @details 局域网连接失败时至多回退一次到允许的中继。总时限 9 秒，服务析构会关闭查询通道。
+         */
+        [[nodiscard]] auto QueryDeviceHardware(Digest Id, std::optional<Address> Nearby = {})
+            -> std::future<DeviceHardwareResult>;
+        /** @brief 在 I/O 线程取消当前硬件查询，未完成的结果以取消原因返回。 */
+        auto CancelDeviceHardware()
+            -> void;
+        /** @brief 单独请求授权设备的壁纸。Cached 为本机已有 JPEG 的摘要，命中时返回单字节 1。
+         *  空字节表示拒绝或无图，传输中断返回 nullopt。未支持新版的接收端可降级至单帧壁纸。 */
+        [[nodiscard]] auto QueryDeviceWallpaper(Digest Id, std::optional<Address> Nearby = {},
+            std::optional<Digest> Cached = {})
+            -> std::future<std::optional<Bytes>>;
+        /** @brief 仅结束封面读取，硬件详情、视频及文件会话不受影响。 */
+        auto CancelDeviceWallpaper() -> void;
+        /** @brief 已配对的观看请求。TailnetHint 为同指纹的组网候选，只允许在 LAN 建连失败、TLS 开始前切换。 */
         void Connect(Digest Peer, Address Address, VideoConfig Quality, void* Window,
-            Clock::time_point RequestedAt = Clock::now(), QualityPolicy Policy = {});
-        /** @brief 通过局域网直连同账号设备（不经中继、同账号自动免批准）。 */
+            Clock::time_point RequestedAt = Clock::now(), QualityPolicy Policy = {}, bool DiscoveredLan = false,
+            IPv4 TailnetHint = {});
+        /**
+         * @brief 向已配对设备发起只传输文件的独立会话，不申请桌面、显示或输入权限。
+         * @param Peer 信任表中的远端证书指纹。
+         * @param Nearby 同指纹发现记录提供的局域网地址提示，不改变信任或路由策略。
+         * @note 不等待对方确认；进度经快照发布，Disconnect 或改写信任表立即终止通道。
+         * @details 仅使用实际可用的同网路由或原证书绑定的自建服务。对端拒绝后本次会话结束，不会自动重连。
+         */
+        void ConnectFiles(Digest Peer, std::optional<Address> Nearby = {});
+        /** @brief 使用本机账号凭据向局域网同账号设备发起连接，保留被控端的确认策略。 */
         void ConnectLanAccount(Digest Peer, Address Address, std::string PeerName, VideoConfig Quality,
             void* Window, Clock::time_point RequestedAt = Clock::now(), QualityPolicy Policy = {});
         /** @brief 通过可信局域网免配对码直连开启了局域网直连的同网段设备。 */
@@ -294,8 +371,16 @@ namespace lr::windows
         void LogoutAccount();
         void RemoveAccountDevice(Digest Peer);
         void RefreshAccountDirectory();
-        /** @brief 同步离线局域网同账号凭据（用于主界面与后台接收代理保持一致）。 */
-        void SetAccountLanCredentials(std::string User, std::optional<Digest> Secret);
+        /**
+         * @brief 异步保存或清除接收代理的同账号局域网凭据。
+         * @param User 账号名，清除时传空字符串。
+         * @param Secret 已派生的凭据，清除时传空值。
+         * @param ExplicitLogin 仅用户本次明确登录时为 true，启动及重试同步不得替换损坏的缓存。
+         * @return 本次持久化的结果。丢弃回执不阻塞调用线程。
+         */
+        auto SetAccountLanCredentials(std::string User, std::optional<Digest> Secret,
+            bool ExplicitLogin = false)
+            -> std::future<bool>;
         /** @brief 读取当前缓存的离线局域网同账号凭据（用户名与派生密钥）。 */
         [[nodiscard]] auto AccountLanCredentials() const
             -> std::pair<std::string, std::optional<Digest>>;
@@ -309,7 +394,14 @@ namespace lr::windows
         void AllowVirtualDisplay(bool Enabled);
         void AllowScreenModes(bool Enabled);
         void ChangeQuality(VideoConfig Quality, std::uint64_t Generation = 0, QualityPolicy Policy = {});
-        void SetDirect(Digest Peer, bool Allow);
+        /**
+         * @brief 异步更新已配对设备的直连许可。
+         * @param Peer 远端证书指纹。
+         * @param Allow 是否允许直连。
+         * @return 本次更新结果。工作区可直接丢弃回执，代理在信任表写入后收到成功结果。
+         */
+        auto SetDirect(Digest Peer, bool Allow)
+            -> std::future<bool>;
 
         /**
      * @brief 由本机调用方设置安装版接收端的无人值守授权。
@@ -322,10 +414,31 @@ namespace lr::windows
         void AllowSecureDesktop(bool Enabled);
         /** @brief 控制是否允许同局域网设备免配对、免本机批准直连（默认关闭，仅作用于本机监听子网）。 */
         void SetTrustedLanDirect(bool Enabled);
+        /** @brief 动态控制文件接收与邀请确认，不更改出站文件能力或信任。 */
+        void SetFileReceiving(bool Enabled);
 
-        void Revoke(Digest Peer);
-        /** @brief 安装版代理保存本机授权的配对记录。 */
-        void RememberMachinePeer(Peer Peer);
+        /**
+         * @brief 异步撤销配对并结束相关授权。
+         * @param Peer 被撤销设备的证书指纹。
+         * @return 本次撤销结果。工作区可直接丢弃回执，代理在信任表写入后收到成功结果。
+         */
+        auto Revoke(Digest Peer)
+            -> std::future<bool>;
+        /**
+         * @brief 安装版代理异步保存本机授权的配对记录。
+         * @param Peer 经管道授权和校验的设备记录。新记录不能随请求获得直连许可。
+         * @return 本次写入结果，拒绝无效身份或未提交的记录。
+         */
+        auto RememberMachinePeer(Peer Peer)
+            -> std::future<bool>;
+        /**
+         * @brief 仅供接收代理的管道线程在回复前等待一次写入，最长一秒。
+         * @param Completion 由本服务的配对、直连、撤销或账号变更操作返回的回执。
+         * @return 已确认成功才返回 true。工作区、服务 I/O 线程、关闭、异常和超时均返回 false。
+         * @details 过期的排队请求不会执行。已经开始的写入可能在超时后结束，不自动重发。
+         */
+        [[nodiscard]] auto AwaitReceiverChange(std::future<bool> Completion) const noexcept
+            -> bool;
         /** @brief 安装版主控更新代理拥有的信任记录的只读副本。 */
         void RefreshMachinePeers(std::vector<Peer> Peers);
         /** @brief 本机用户按代次标识结束对应的已授权终端。 */
@@ -376,6 +489,9 @@ namespace lr::windows
         void DisplayChanged();
         [[nodiscard]] DesktopState Snapshot() const;
 
+        /** @brief 本机发起的连接记录，按新到旧返回。省略设备指纹时仅供本机诊断页查询。 */
+        [[nodiscard]] auto Connections(std::optional<Digest> Device = {}) const -> ConnectionHistory;
+
         /**
      * @brief 从任意调用线程读取最近一次发布的无人值守设置。
      * @return 安装版接收端已开启时返回 true，其余情况返回 false。
@@ -387,6 +503,16 @@ namespace lr::windows
 
     private:
         struct State;
+        /** @brief 排除工作区身份、服务工作线程和本机窗口线程，仅代理管道调用使用回执等待时限。 */
+        [[nodiscard]] auto CanAwaitReceiverChange() const noexcept
+            -> bool;
+        /**
+         * @brief 在服务线程按序执行并发布变更，不另外创建线程。
+         * @param Apply 拥有操作参数的回调，返回本次提交结果。
+         * @return 由服务线程交付的单次结果。
+         */
+        [[nodiscard]] auto PostReceiverChange(std::function<bool()> Apply)
+            -> std::future<bool>;
         std::unique_ptr<State> Implementation;
     };
 

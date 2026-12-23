@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../session/quality_dialog.dart';
 import '../devices/device_cards.dart';
+import '../devices/device_details_dialog.dart';
 import '../devices/workbench.dart';
 import 'windows_workspace.dart';
 import '../../widgets/winui3/winui3_controls.dart';
@@ -23,6 +24,7 @@ import '../../widgets/workspace/workspace_widgets.dart';
 import 'wireless_display_page.dart';
 
 part 'workspace_dialogs_flow.dart';
+part 'manual_address_dialog.dart';
 
 const _Pages = ['我的设备', '本机接收', '设置', '远程协助'];
 const _Icons = [
@@ -63,6 +65,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Object? _WindowsDeviceId;
   bool _BrowseWindowsDevices = false;
   int _PanelRevision = 0;
+  int _NetworkRequest = 0;
   String? _LastPanel;
 
   @override
@@ -75,6 +78,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState StateValue) {
+    if (StateValue == AppLifecycleState.hidden ||
+        StateValue == AppLifecycleState.paused) {
+      _AfterPair = null;
+    }
     if (StateValue == AppLifecycleState.resumed) {
       unawaited(_Model.Refresh());
       _SchedulePanel();
@@ -86,6 +93,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (View != null) {
       if (_Page == 1 && !View.SupportsHosting) _Page = 0;
       final Panel = View.OpenPanel;
+      if ((Panel == 'settings' || Panel == 'receiver') &&
+          View.OpenPanelRevision > _PanelRevision) {
+        _PanelRevision = View.OpenPanelRevision;
+        _LastPanel = Panel;
+        _PendingPanel = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _PanelRevision == View.OpenPanelRevision) {
+            _OpenWindowsPage(
+              Panel == 'settings'
+                  ? 2
+                  : View.SupportsHosting
+                  ? 1
+                  : 0,
+            );
+          }
+        });
+      }
       if ((Panel == 'quality' || Panel == 'files') &&
           View.OpenPanelRevision > 0 &&
           (View.OpenPanelRevision > _PanelRevision ||
@@ -97,6 +121,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _PendingPanel = Request == _VisiblePanel ? null : Request;
       }
       if (defaultTargetPlatform == TargetPlatform.windows) {
+        _ContinuePairing(View);
         if (View.DesktopDevices.isEmpty) {
           _WindowsDeviceId = null;
           _BrowseWindowsDevices = false;
@@ -131,13 +156,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void _PageTo(int Next) {
     if (widget.ReceiverOnly) return;
+    if (Next != 0) _AfterPair = null;
     if (_Page != Next) setState(() => _Page = Next);
     if (Next == 1 && _Model.View?.InstalledReception == true) {
       unawaited(_Model.Run('accept', 'openInstalledReceiver'));
     }
   }
 
+  @override
   void _ShowWindowsDevice(RemoteDevice Device) {
+    _AfterPair = null;
     _Search.clear();
     setState(() {
       _WindowsDeviceId = _Model.View?.DirectoryKey(Device) ?? Device.Id;
@@ -147,6 +175,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _ShowWindowsDirectory() {
+    _AfterPair = null;
     setState(() {
       _BrowseWindowsDevices = true;
       _Page = 0;
@@ -159,6 +188,52 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       setState(() => _BrowseWindowsDevices = false);
     }
     _PageTo(Page);
+  }
+
+  void _OpenNetworkSettings() {
+    if (widget.ReceiverOnly) return;
+    _AfterPair = null;
+    setState(() {
+      ++_NetworkRequest;
+      _Page = 2;
+    });
+  }
+
+  Widget? _WindowsIssue(WorkspaceSnapshot View) {
+    if (_Model.ConnectionIssue case final Issue?) {
+      return InlineNotice(
+        Issue,
+        Error: true,
+        ActionLabel: '重试',
+        Action: _Model.Refresh,
+      );
+    }
+    if (View.Approval != null) return null;
+    if (View.NetworkUnavailable || View.InterfaceNeedsSetup) {
+      return InlineNotice(
+        View.NetworkUnavailable ? '网络设置暂不可用，已暂停自动接收。' : '原网卡设置不可用，请重新选择接收网卡。',
+        ActionLabel: '检查网络设置',
+        Action: _OpenNetworkSettings,
+      );
+    }
+    if (View.AccountSyncPending) {
+      return InlineNotice(
+        '接收服务尚未确认账号变更，正在重试。旧账号可能仍可用。',
+        Error: true,
+        ActionLabel: '查看本机接收',
+        Action: () => _PageTo(1),
+      );
+    }
+    if (View.Account?['status'] case final String Status
+        when Status.isNotEmpty) {
+      return InlineNotice(
+        Status,
+        Error: true,
+        ActionLabel: '查看账号',
+        Action: _OpenAccount,
+      );
+    }
+    return null;
   }
 
   bool _DisplayOpen = false;
@@ -201,6 +276,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           return WorkspaceDialog(
             Title: '账号',
             IconValue: WorkspaceSymbols.User,
+            Opaque: true,
             Width: 320,
             Content: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -218,6 +294,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         ? '正在同步同账号设备'
                         : '局域网账号',
                   ),
+                if (Data?['status'] case final String Status
+                    when Status.isNotEmpty)
+                  InlineNotice(Status, Error: true),
+                if (_Model.View?.AccountSyncPending == true)
+                  const InlineNotice('正在重试同步到本机接收服务。'),
                 CommandIssue(_Model, 'account'),
               ],
             ),
@@ -284,15 +365,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Widget _Brand(BuildContext Context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(
-        WorkspaceSymbols.Monitor,
-        size: 20,
-        color: Theme.of(Context).colorScheme.primary,
-      ),
+      const PaperKiteBrandMark(SizeValue: 22),
       const SizedBox(width: 8),
       const Flexible(
         child: Text(
-          'LanRemote',
+          'PaperKite',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(fontWeight: FontWeight.w600),
@@ -379,6 +456,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (Windowed && ActivePage == 0 && View != null && !widget.ReceiverOnly) {
       return WindowsDevicesWorkbench(
         Model: _Model,
+        Visible: _Page == 0 && !_DisplayOpen,
         Search: _Search,
         FocusValue: _SearchFocus,
         SelectedId: _WindowsDeviceId,
@@ -386,18 +464,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         DeviceRail: DeviceRail,
         Select: _ShowWindowsDevice,
         ShowDirectory: _ShowWindowsDirectory,
+        Receive: () => _PageTo(1),
+        OpenNetwork: _OpenNetworkSettings,
         Add: () => _Add(),
+        Paste: () => _Add(Paste: true),
         Manage: _Manage,
         SessionBanner: Session,
         FeedbackBanner: _Feedback(View),
-        ConnectionIssueBanner: _Model.ConnectionIssue != null
-            ? InlineNotice(
-                _Model.ConnectionIssue!,
-                Error: true,
-                ActionLabel: '重试',
-                Action: _Model.Refresh,
-              )
-            : null,
+        ConnectionIssueBanner: _WindowsIssue(View),
       );
     }
     return Column(
@@ -498,6 +572,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               ActionLabel: '重试',
                               Action: _Model.Refresh,
                             ),
+                          if (View == null && _Model.CanUsePersonalWorkspace)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: WinUiButton(
+                                Label: '先使用个人设备列表',
+                                OnPressed: _Model.Busy('personal')
+                                    ? null
+                                    : _Model.UsePersonalWorkspace,
+                              ),
+                            ),
                           if (View == null &&
                               ActivePage == 1 &&
                               !widget.ReceiverOnly &&
@@ -516,6 +600,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             ),
                             CommandIssue(_Model, 'accept'),
                           ],
+                          if (Windowed &&
+                              ActivePage == 2 &&
+                              View == null &&
+                              _Model.ConnectionIssue != null)
+                            WinUiSurface(
+                              Radius: 8,
+                              Child: AppearanceRow(
+                                Appearance: widget.Appearance,
+                                ChangeAppearance: widget.ChangeAppearance,
+                                AppearanceIssue: widget.AppearanceIssue,
+                              ),
+                            ),
                           if (View == null && _Model.ConnectionIssue == null)
                             const LinearProgressIndicator(
                               semanticsLabel: '正在读取设备状态',
@@ -527,6 +623,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               ReceiveControls(
                                 _Model,
                                 Windowed: Windowed,
+                                Visible: _Page == 1,
+                                OpenNetwork: widget.ReceiverOnly
+                                    ? null
+                                    : _OpenNetworkSettings,
                                 RevokeMobile: widget.ReceiverOnly
                                     ? null
                                     : _Manage,
@@ -558,6 +658,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             SettingsRows(
                               _Model,
                               Windowed: Windowed,
+                              NetworkRequest: _NetworkRequest,
+                              OpenReceive: widget.ReceiverOnly
+                                  ? null
+                                  : () => _PageTo(1),
+                              OpenDevice: widget.ReceiverOnly
+                                  ? null
+                                  : _ShowWindowsDevice,
+                              OpenDirectory: widget.ReceiverOnly
+                                  ? null
+                                  : () {
+                                      _Search.clear();
+                                      _ShowWindowsDirectory();
+                                    },
+                              OpenManual: widget.ReceiverOnly
+                                  ? null
+                                  : _OpenManualAddress,
                               Appearance: widget.Appearance,
                               ChangeAppearance: widget.ChangeAppearance,
                               AppearanceIssue: widget.AppearanceIssue,
@@ -625,6 +741,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): () {
           if (_Model.View?.CanConnect == true) _Add();
         },
+      if (defaultTargetPlatform == TargetPlatform.windows &&
+          !widget.ReceiverOnly &&
+          _Page == 0 &&
+          !_DisplayOpen &&
+          _Model.View?.CanConnect == true &&
+          _Model.View!.DesktopDevices.isEmpty)
+        const SingleActivator(LogicalKeyboardKey.keyV, control: true): () {
+          if (!_DialogOpen && !_SearchFocus.hasFocus) _Add(Paste: true);
+        },
       const SingleActivator(LogicalKeyboardKey.f5): () {
         if (_Model.View != null) _Model.Run('devices', 'discover');
       },
@@ -660,68 +785,67 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       ? '正在共享画面'
                       : '正在被远控')
                 : null;
-            return ValueListenableBuilder<bool>(
-              valueListenable: WinUiSystemTransparency,
-              builder: (Context, Transparent, _) => Scaffold(
-                backgroundColor: Transparent ? Colors.transparent : null,
-                body: WindowsWorkspace(
-                  Destinations: [
-                    for (final I in Pages)
-                      (Id: I, Icon: _Icons[I], Title: _Pages[I]),
-                  ],
-                  Selected: _Page,
-                  OnSelect: _OpenWindowsPage,
-                  Actions: widget.ReceiverOnly
-                      ? null
-                      : (
-                          User: View?.Account?['user'] as String? ?? '',
-                          Account: View?.Account == null ? null : _OpenAccount,
-                          DisplayOpen: _DisplayOpen,
-                          ExtendedDisplay: View == null || View.Approval != null
-                              ? null
-                              : _OpenDisplays,
-                        ),
-                  Accepting: View?.Accepting == true,
-                  OnlineCount: View?.OnlineDesktops ?? 0,
-                  ActiveSessionLabel: ActiveSessionLabel,
-                  HasSelectedDeviceEntry: _Page == 0 && Desktops.isNotEmpty,
-                  DeviceEntries: widget.ReceiverOnly || Desktops.isEmpty
-                      ? null
-                      : WindowsDeviceEntries(
-                          View: View!,
-                          Search: _Search,
-                          FocusValue: _SearchFocus,
-                          SelectedId: _Page == 0 && !_BrowseWindowsDevices
-                              ? _WindowsDeviceId ??
-                                    View.DirectoryKey(Desktops.first)
-                              : null,
-                          ShowAll: _Page == 0 && _BrowseWindowsDevices,
-                          Select: _ShowWindowsDevice,
-                          ShowDirectory: _ShowWindowsDirectory,
-                        ),
-                  Content: (DeviceRail) {
-                    _VisitedWindowsPages.add(_Page);
-                    final ActiveIndex = Pages.indexOf(_Page);
-                    return WinUiPageDeck(
-                      ActiveIndex: ActiveIndex < 0 ? 0 : ActiveIndex,
-                      Children: [
-                        for (final PageId in Pages)
-                          _VisitedWindowsPages.contains(PageId)
-                              ? RepaintBoundary(
-                                  key: ValueKey('win-page-$PageId'),
-                                  child: _Body(
-                                    Context,
-                                    true,
-                                    Windowed: true,
-                                    DeviceRail: DeviceRail,
-                                    OverridePage: PageId,
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
-                      ],
-                    );
-                  },
-                ),
+            // 标题与导航直接显示 Mica，正文在内部叠一层中性填充和分界线。
+            return Scaffold(
+              backgroundColor: FluentTokensScope.UseGlass(Context)
+                  ? Colors.transparent
+                  : FluentTokens.FromContext(Context).MicaBase,
+              body: WindowsWorkspace(
+                Destinations: [
+                  for (final I in Pages)
+                    (Id: I, Icon: _Icons[I], Title: _Pages[I]),
+                ],
+                Selected: _Page,
+                OnSelect: _OpenWindowsPage,
+                Actions: widget.ReceiverOnly
+                    ? null
+                    : (
+                        User: View?.Account?['user'] as String? ?? '',
+                        Account: View?.Account == null ? null : _OpenAccount,
+                        DisplayOpen: _DisplayOpen,
+                        ExtendedDisplay: View == null || View.Approval != null
+                            ? null
+                            : _OpenDisplays,
+                      ),
+                OnlineCount: View?.OnlineDesktops ?? 0,
+                ActiveSessionLabel: ActiveSessionLabel,
+                HasSelectedDeviceEntry: _Page == 0 && Desktops.isNotEmpty,
+                DeviceEntries: widget.ReceiverOnly || Desktops.isEmpty
+                    ? null
+                    : WindowsDeviceEntries(
+                        View: View!,
+                        Search: _Search,
+                        FocusValue: _SearchFocus,
+                        SelectedId: _Page == 0 && !_BrowseWindowsDevices
+                            ? _WindowsDeviceId ??
+                                  View.DirectoryKey(Desktops.first)
+                            : null,
+                        ShowAll: _Page == 0 && _BrowseWindowsDevices,
+                        Select: _ShowWindowsDevice,
+                        ShowDirectory: _ShowWindowsDirectory,
+                      ),
+                Content: (DeviceRail) {
+                  _VisitedWindowsPages.add(_Page);
+                  final ActiveIndex = Pages.indexOf(_Page);
+                  return WinUiPageDeck(
+                    ActiveIndex: ActiveIndex < 0 ? 0 : ActiveIndex,
+                    Children: [
+                      for (final PageId in Pages)
+                        _VisitedWindowsPages.contains(PageId)
+                            ? RepaintBoundary(
+                                key: ValueKey('win-page-$PageId'),
+                                child: _Body(
+                                  Context,
+                                  true,
+                                  Windowed: true,
+                                  DeviceRail: DeviceRail,
+                                  OverridePage: PageId,
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                    ],
+                  );
+                },
               ),
             );
           }

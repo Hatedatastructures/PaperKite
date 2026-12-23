@@ -5,9 +5,12 @@
 
 #include <openssl/rand.h>
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -17,6 +20,13 @@
 
 namespace lr::windows
 {
+    namespace
+    {
+        // 接收管道的总时限为 1500 毫秒，保留剩余时间用于管道调度和回包。
+        constexpr auto ReceiverChangeWait = std::chrono::seconds(1);
+        constexpr auto ReceiverChangeFailed = "接收服务未能保存设置，请重试。";
+    }
+
     DesktopService::State::State(std::filesystem::path Directory, std::string DeviceName,
         DesktopOptions Config)
         : Options(std::move(Config)), Lock(runtime::LockStore(Directory)),
@@ -27,7 +37,9 @@ namespace lr::windows
           Store(Directory / "trust.bin"),
           Trust(Options.MachineIdentity ? std::move(Options.MachinePeers) : Store.Load()),
           Server(DeviceIdentity, true), Client(DeviceIdentity, false),
-          DiagnosticPath(Directory / "diagnostics.log"), KeepAlive(asio::make_work_guard(Io))
+          DiagnosticPath(Directory / "diagnostics.log"),
+          Journal(Options.ManagedReceiver ? std::filesystem::path{} : Directory / L"connections.bin"),
+          KeepAlive(asio::make_work_guard(Io))
     {
         ValidateInternet(Options.Internet, Options.TestInternet);
         LoadAccountLanCache();
@@ -50,6 +62,7 @@ namespace lr::windows
         Latest.HubOnline = HubOnline;
         Latest.HubStatus = HubStatus;
         Latest.Network = ListenInterface;
+        Latest.TailnetNetwork = TailnetBound_;
         Latest.Pairing = Code;
         Latest.ShortPairingCode = ShortPairingCode;
         Latest.PublishingShortPairingCode = PairOffer && ShortPairingCode.empty();
@@ -75,12 +88,43 @@ namespace lr::windows
                 Latest.Session.File = Active->Files->Progress();
             }
         }
+        const bool Pending = Latest.Session.Hosting && Latest.Session.File.Phase == FilePhase::Incoming;
+        if (FilePrompt != Pending)
+        {
+            // 收到请求就暂停远端输入，不等选择框显示，也不覆盖仍在进行的本机交互。
+            {
+                std::scoped_lock Guard(InteractionMutex);
+                FilePrompt = Pending;
+                LocalInteraction = Pending || UserDialog;
+            }
+            if (Pending && Active && Active->Permit) Active->Permit->Release();
+        }
         Latest.Status = Status;
         Latest.Adding = PairingClient && !PairingCancelled;
         Latest.StatusCode = runtime::StatusCategory(Status);
+        if (!Options.ManagedReceiver)
+        {
+            std::uint64_t Data = 0;
+            if (Active && !Active->Info.Hosting)
+            {
+                if (Active->Wire) Data += Active->Wire->TakeTraffic();
+                if (Active->FastInputSend) Data += Active->FastInputSend->TakeTraffic();
+                if (Active->FileDial && Active->FileDial != Active->Wire)
+                {
+                    Data += Active->FileDial->TakeTraffic();
+                }
+            }
+            Journal.Observe(Latest.Session, {Active ? Active->Peer : Digest{},
+                Active ? Active->Clicked : Clock::time_point{}, Data, Latest.StatusCode});
+        }
         if (Latest.Adding || Status == "paired")
         {
             Latest.PairedDevice = PairedDevice;
+        }
+        Latest.PairRequestId = PairRequestId;
+        if (Status == "paired" && !PairingClient)
+        {
+            Latest.PairedId = PairedId;
         }
         LogState(Latest);
         bool ResumePreload = false;
@@ -129,6 +173,18 @@ namespace lr::windows
         {
             Store.Save(Next.Peers());
         }
+        for (auto* Query : {&Hardware_, &Wallpaper_})
+        {
+            if (!Query->Wire) continue;
+            const auto* Before = Trust.Find(Query->Peer);
+            const auto* After = Next.Find(Query->Peer);
+            if (!Before && !After) continue;
+            if (!Before || !After || Before->Address != After->Address ||
+                Before->HubCertificate != After->HubCertificate)
+            {
+                Query->Stop();
+            }
+        }
         Trust = std::move(Next);
     }
 
@@ -169,6 +225,7 @@ namespace lr::windows
     auto DesktopService::State::CloseDirectListener()
         -> void
     {
+        CloseTailnet();
         if (Listener)
         {
             boost::system::error_code Ignored;
@@ -177,9 +234,74 @@ namespace lr::windows
         }
     }
 
+    auto DesktopService::State::CloseTailnet() -> void
+    {
+        for (auto* Socket : {&TailnetPairListener_, &TailnetListener_})
+        {
+            if (*Socket)
+            {
+                boost::system::error_code Ignored;
+                (*Socket)->close(Ignored);
+                Socket->reset();
+            }
+        }
+        for (const auto& Entry : TailnetChannels_)
+        {
+            if (const auto Wire = Entry.lock())
+            {
+                if (Active && Active->Info.Hosting && Active->Wire == Wire)
+                {
+                    CloseSession();
+                }
+                Wire->Close();
+            }
+        }
+        TailnetChannels_.clear();
+        TailnetBound_.reset();
+    }
+
+    auto DesktopService::State::RefreshTailnet() -> void
+    {
+        const auto& Link = TailnetCandidate_;
+        const bool Fixture = Options.TestPattern && Options.TestInterface && Link &&
+            Link->Address.Value == 0x7f000002 && Options.TestInterface->Address.Value == 0x7f000001;
+        const bool Eligible = Link && Link->Tailscale && Link->Mesh && Link->Index &&
+            (Fixture || ((Link->Address.Value >> 22) == 0x191 && !Options.TestInterface));
+        if (!Listener || !ListenInterface || !Eligible || !Options.Internet.TailnetEnabled ||
+            Closing || Options.TestInternet || !CanUseRoute(MediaRoute::Lan))
+        {
+            CloseTailnet();
+            return;
+        }
+        if (TailnetBound_ && TailnetBound_->Address == Link->Address && TailnetBound_->Index == Link->Index)
+        {
+            return;
+        }
+        CloseTailnet();
+        // 接收者已有活动主网卡。若主入口恰是同一网卡，仅复用套接字，不重复绑定。
+        if (Link->Address != ListenInterface->Address)
+        {
+            try
+            {
+                TailnetListener_ = Bind(*Link, Options.Control, false);
+            }
+            catch (const std::exception&)
+            {
+                Status = "Tailscale 接收端口不可用，原接收网卡保持不变。";
+                return;
+            }
+        }
+        TailnetBound_ = Link;
+        if (PairListener && Code && Code->Address.Ip == ListenInterface->Address)
+        {
+            BindTailnetPairing();
+        }
+    }
+
     auto DesktopService::State::StopListening()
         -> void
     {
+        WallpaperCache_ = std::make_shared<WallpaperCache>();
         Terminals.Clear();
         StopHubRegistration();
         ClosePairing();
@@ -237,6 +359,8 @@ namespace lr::windows
             [this]
             {
                 Closing = true;
+                Hardware_.Stop();
+                Wallpaper_.Stop();
                 if (EnrollmentLink)
                 {
                     EnrollmentLink->Close();
@@ -281,7 +405,9 @@ namespace lr::windows
                 Owner.StopListening();
                 if (Network)
                 {
-                    const auto Interfaces = LanInterfaces();
+                    // 回环测试使用注入的网卡，无需枚举用户实际网卡或防火墙配置。
+                    const auto Interfaces = Owner.Options.TestInterface ? std::vector<Interface>{}
+                                                                        : LanInterfaces();
                     const auto Found = std::ranges::find_if(Interfaces,
                         [&](const auto& Device)
                         {
@@ -310,19 +436,34 @@ namespace lr::windows
                             catch (const std::exception&)
                             {
                                 Owner.Status =
-                                    "端口 45861 被另一个 LanRemote 进程占用，请关闭重复窗口或后台服务后重试。";
+                                    "端口 45861 被另一个 PaperKite 进程占用，请关闭重复窗口或后台服务后重试。";
                                 Owner.Update();
                                 return;
                             }
                         }
                     }
+                    Owner.Status.clear();
                     Owner.ListenInterface = Selected;
+                    Owner.RefreshTailnet();
                     Owner.PrepareVideo(true);
                     Owner.StartHubRegistration();
                 }
-                Owner.Status.clear();
+                else
+                {
+                    Owner.Status.clear();
+                }
                 Owner.Update();
             });
+    }
+
+    void DesktopService::SetTailnetInterface(std::optional<Interface> Network)
+    {
+        Implementation->Post([Owner = Implementation.get(), Network = std::move(Network)]
+        {
+            Owner->TailnetCandidate_ = Network;
+            Owner->RefreshTailnet();
+            Owner->Update();
+        });
     }
 
     void DesktopService::RefreshHubRegistration()
@@ -348,6 +489,8 @@ namespace lr::windows
         Implementation->Post(
             [Owner = Implementation.get(), Settings = std::move(Settings)]
             {
+                Owner->Hardware_.Stop();
+                Owner->Wallpaper_.Stop();
                 const bool HubOnly = runtime::HubOnlyReceiving(Settings);
                 bool ListenerFailed = false;
                 if (Owner->ListenInterface && !HubOnly && !Owner->Listener)
@@ -375,6 +518,9 @@ namespace lr::windows
                 }
                 Owner->AccountRequest.reset();
                 Owner->AccountAuth.reset();
+                // 切换网络后旧请求的回调会因代次不符退出，不能让它负责清除忙碌状态。
+                Owner->Account.Busy = false;
+                Owner->Account.Status.clear();
                 if (Owner->AccountLanSecret_ && !Owner->AccountLanUser_.empty())
                 {
                     Owner->Account.User = Owner->AccountLanUser_;
@@ -390,12 +536,14 @@ namespace lr::windows
                 Owner->RestoreAccount = true;
                 Owner->Options.Internet = Settings;
                 Owner->ClosePairing();
+                Owner->RefreshTailnet();
                 if (Owner->PairingClient)
                 {
                     Owner->PairingCancelled = true;
                     Owner->PairingClient->Close();
                 }
-                if (Owner->Active && (HubOnly || Owner->Active->Info.Route != MediaRoute::Lan))
+                if (Owner->Active && (HubOnly || Owner->Active->Info.Route != MediaRoute::Lan ||
+                    (Owner->Active->Info.TailnetPeer.Value && !Settings.TailnetEnabled)))
                 {
                     Owner->CloseSession();
                 }
@@ -473,9 +621,79 @@ namespace lr::windows
             });
     }
 
-    void DesktopService::SetDirect(Digest Peer, bool Allow)
+    auto DesktopService::CanAwaitReceiverChange() const noexcept
+        -> bool
     {
-        Implementation->Post(
+        const auto& Owner = *Implementation;
+        const auto Window = static_cast<HWND>(Owner.Options.ClipboardOwner);
+        return Owner.Options.ManagedReceiver && !Owner.Options.MachineIdentity &&
+            Owner.Worker.get_id() != std::this_thread::get_id() &&
+            (!Window || GetWindowThreadProcessId(Window, nullptr) != GetCurrentThreadId());
+    }
+
+    auto DesktopService::PostReceiverChange(std::function<bool()> Apply)
+        -> std::future<bool>
+    {
+        auto* Owner = Implementation.get();
+        const auto Deadline = CanAwaitReceiverChange() ? Clock::now() + ReceiverChangeWait
+                                                       : Clock::time_point::max();
+        std::promise<bool> Reply;
+        auto Completion = Reply.get_future();
+        // 由服务线程串行提交，管道超时后仍由该线程持有参数和回执，不借用调用方栈。
+        asio::post(Owner->Io, [Owner, Deadline, Apply = std::move(Apply), Reply = std::move(Reply)]() mutable
+        {
+            if (Owner->Closing || Clock::now() >= Deadline)
+            {
+                Reply.set_value(false);
+                return;
+            }
+            bool Saved = false;
+            try
+            {
+                try
+                {
+                    Saved = Apply();
+                    if (Saved && Owner->Status == ReceiverChangeFailed)
+                    {
+                        Owner->Status.clear();
+                    }
+                }
+                catch (const std::exception& Error)
+                {
+                    Owner->Status = Owner->Options.ManagedReceiver ? ReceiverChangeFailed : Error.what();
+                }
+                Owner->Update();
+            }
+            catch (...)
+            {
+                Saved = false;
+            }
+            Reply.set_value(Saved);
+        });
+        return Completion;
+    }
+
+    auto DesktopService::AwaitReceiverChange(std::future<bool> Completion) const noexcept
+        -> bool
+    {
+        if (!Completion.valid() || !CanAwaitReceiverChange())
+        {
+            return false;
+        }
+        try
+        {
+            return Completion.wait_for(ReceiverChangeWait) == std::future_status::ready && Completion.get();
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    auto DesktopService::SetDirect(Digest Peer, bool Allow)
+        -> std::future<bool>
+    {
+        return PostReceiverChange(
             [Owner = Implementation.get(), Peer, Allow]
             {
                 auto Next = Owner->Trust;
@@ -490,7 +708,7 @@ namespace lr::windows
                 {
                     Owner->MediaResume.reset();
                 }
-                Owner->Update();
+                return true;
             });
     }
 
@@ -522,6 +740,23 @@ namespace lr::windows
             });
     }
 
+    void DesktopService::SetFileReceiving(bool Enabled)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Enabled]
+            {
+                Owner->Options.FileReceiving = Enabled;
+                if (!Enabled && Owner->Active && Owner->Active->Files)
+                {
+                    auto& Link = Owner->Active->Files;
+                    const auto File = Link->Progress();
+                    if (File.Phase == FilePhase::Incoming) Link->Decide(File.Id, {});
+                    if (File.Phase == FilePhase::Receiving) Link->Cancel(File.Id);
+                }
+                Owner->Update();
+            });
+    }
+
     void DesktopService::EndTerminal(std::uint64_t Id)
     {
         Implementation->Post([Owner = Implementation.get(), Id] { Owner->Terminals.End(Id); });
@@ -544,18 +779,20 @@ namespace lr::windows
             });
     }
 
-    void DesktopService::Revoke(Digest Peer)
+    auto DesktopService::Revoke(Digest Peer)
+        -> std::future<bool>
     {
-        Implementation->Post(
+        return PostReceiverChange(
             [Owner = Implementation.get(), Peer]
             {
                 auto Next = Owner->Trust;
                 if (!Next.Revoke(Peer))
                 {
-                    return;
+                    return false;
                 }
                 Owner->Terminals.Revoke(Peer);
                 Owner->Preview_.Clear();
+                Owner->WallpaperCache_ = std::make_shared<State::WallpaperCache>();
                 Owner->DevPreview_.RevokePeer(Hex(Peer));
                 if (Owner->Active && Owner->Active->Peer == Peer)
                 {
@@ -566,22 +803,24 @@ namespace lr::windows
                     Owner->MediaResume.reset();
                 }
                 Owner->Commit(std::move(Next));
-                Owner->Update();
+                return true;
             });
     }
 
-    void DesktopService::RememberMachinePeer(Peer PeerInfo)
+    auto DesktopService::RememberMachinePeer(Peer PeerInfo)
+        -> std::future<bool>
     {
-        Implementation->Post(
+        return PostReceiverChange(
             [Owner = Implementation.get(), PeerInfo = std::move(PeerInfo)]() mutable
             {
-                if (Owner->Options.ManagedReceiver &&
-                    PeerInfo.Fingerprint != Owner->DeviceIdentity.Fingerprint)
+                if (!Owner->Options.ManagedReceiver || Owner->Options.MachineIdentity ||
+                    PeerInfo.Fingerprint == Owner->DeviceIdentity.Fingerprint || !PeerInfo.Address.Port)
                 {
-                    PeerInfo.Direct = false;
-                    Owner->Remember(std::move(PeerInfo));
-                    Owner->Update();
+                    return false;
                 }
+                PeerInfo.Direct = false;
+                Owner->Remember(std::move(PeerInfo));
+                return true;
             });
     }
 
@@ -592,7 +831,7 @@ namespace lr::windows
             {
                 if (Owner->Options.MachineIdentity)
                 {
-                    Owner->Trust = TrustRegistry(std::move(Peers));
+                    Owner->Commit(TrustRegistry(std::move(Peers)));
                     Owner->Update();
                 }
             });
@@ -659,6 +898,11 @@ namespace lr::windows
     {
         std::scoped_lock Guard(Implementation->ViewMutex);
         return Implementation->View;
+    }
+
+    auto DesktopService::Connections(std::optional<Digest> Device) const -> ConnectionHistory
+    {
+        return Implementation->Journal.Read(Device);
     }
 
     auto DesktopService::UnattendedAccessEnabled() const

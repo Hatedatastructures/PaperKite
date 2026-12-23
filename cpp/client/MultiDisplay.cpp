@@ -299,7 +299,7 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
     auto Sub = std::make_unique<win::SessionWindow>(std::move(SubCb));
     Sub->SetPreferences(SessionUi_);
     Sub->SetDarkTheme(DarkMode_);
-    Sub->Create(L"LanRemote · " + win::Wide(Target_->Name) + L" · 独立屏幕 " + std::to_wstring(DisplayId),
+    Sub->Create(L"PaperKite · " + win::Wide(Target_->Name) + L" · 独立屏幕 " + std::to_wstring(DisplayId),
         reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)), true);
     Sub->Update(L"正在打开独立屏幕…", 0, 0, false);
     void* Render = Sub->RenderHandle();
@@ -693,9 +693,10 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
         Sub->Update(SubStatus, StreamIt->Video.Width, StreamIt->Video.Height, SubReady, false,
             {Info.ClipboardSupported && !Info.ClipboardPending, Info.AudioShared, Info.AudioMuted, Id, {},
                 Info.Generation, Info.File.Available,
-                {StreamIt->Video.ActiveFps, StreamIt->Video.ActiveFps, Info.BitrateKbps / 1000.,
+                {StreamIt->Video.ActiveFps, StreamIt->Video.ActiveFps, Info.Traffic.VideoMbps,
                     StreamIt->Video.MediaRttMs, StreamIt->Video.Dropped, StreamIt->Video.Frames,
-                    Info.SignalingRttMs, Info.InputRttMs, Info.FastInputActive, CodecName},
+                    Info.SignalingRttMs, Info.InputRttMs, Info.FastInputActive, CodecName,
+                    Info.Traffic.LanBytes, Info.Traffic.OtherBytes, Info.Traffic.BytesPerSecond, Info.Traffic.Lan},
                 Info.ClipboardSync, Info.RelativePointer, SrcW, SrcH, {}, false, Info.InputPaused,
                 Info.ConfiguredPolicy.Mode, false, {},
                 Info.ConfiguredPolicy.FollowRefresh ? 0u : Info.ConfiguredVideo.Fps,

@@ -32,11 +32,34 @@ namespace lr::windows
         ShortPairingCode.clear();
         PairUntil = {};
         PairTimer.cancel();
+        if (TailnetPairListener_)
+        {
+            boost::system::error_code Ignored;
+            TailnetPairListener_->close(Ignored);
+            TailnetPairListener_.reset();
+        }
         if (PairListener)
         {
             boost::system::error_code Ignored;
             PairListener->close(Ignored);
             PairListener.reset();
+        }
+    }
+
+    auto DesktopService::State::BindTailnetPairing() -> void
+    {
+        if (!TailnetListener_ || !TailnetBound_ || TailnetPairListener_)
+        {
+            return;
+        }
+        try
+        {
+            TailnetPairListener_ = Bind(*TailnetBound_, Options.Pair, true);
+        }
+        catch (const std::exception&)
+        {
+            // 同一个添加码不能在无法监听的地址上生效。保留主入口的配对能力。
+            Status = "Tailscale 配对端口被占用，请关闭重复运行的纸鸢后再试。";
         }
     }
 
@@ -183,7 +206,7 @@ namespace lr::windows
         }
     }
 
-    auto DesktopService::State::BeginAddPeer(std::variant<PairCode, std::string> Request)
+    auto DesktopService::State::BeginAddPeer(std::variant<PairCode, std::string> Request, std::int64_t RequestId)
         -> void
     {
         if (PairingClient || Active)
@@ -192,6 +215,8 @@ namespace lr::windows
         }
         Status.clear();
         PairedDevice.clear();
+        PairedId.clear();
+        PairRequestId = RequestId;
         PairingClient = std::make_shared<ControlChannel>(Io.get_executor(), Client, false);
         Update();
         asio::co_spawn(Io, AddPeer(PairingClient, std::move(Request)), asio::detached);
@@ -287,7 +312,7 @@ namespace lr::windows
             }
             else
             {
-                if (UsingProxy())
+                if (!CanUseRoute(MediaRoute::Lan) && (UsingProxy() || Adding.Address.Ip.IsLocalRange()))
                 {
                     throw ProtocolError("proxy mode requires a self-hosted pairing code");
                 }
@@ -355,6 +380,7 @@ namespace lr::windows
             PairedDevice = PeerName;
             Remember({Adding.Fingerprint, std::move(PeerName), {Adding.Address.Ip, Port}, false,
                 Adding.HubCertificate});
+            PairedId = Hex(Adding.Fingerprint);
             Status = "paired";
         }
         catch (const std::exception& Error)

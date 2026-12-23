@@ -83,17 +83,16 @@ namespace lr::media
         }
     } // namespace
 
-    auto Endpoint::EndpointState::AttachDirectSender(VideoCodec Codec, bool Nvenc)
+    auto Endpoint::EndpointState::AttachDirectSender()
         -> void
     {
-        Backend = std::string(Nvenc ? "DirectLan USO+FEC / NVENC " : "DirectLan USO+FEC / ") +
-            detail::CodecTagName(Codec);
+        Backend.insert(0, "DirectLan FEC / ");
         DirectTransport = std::make_unique<DirectLanTransport>(
             Options.Local, 0, *Options.DirectLanKey, true);
         DirectAppElement = gst_bin_get_by_name(GST_BIN(Video), "direct_sink");
     }
 
-    auto Endpoint::EndpointState::AttachDirectReceiver(VideoCodec Codec)
+    auto Endpoint::EndpointState::AttachDirectReceiver()
         -> void
     {
         DirectTransport = std::make_unique<DirectLanTransport>(
@@ -120,7 +119,7 @@ namespace lr::media
                 },
                 this, nullptr);
         }
-        Backend = std::string("DirectLan URO+FEC / D3D11 ") + detail::CodecTagName(Codec);
+        Backend.insert(0, "DirectLan FEC / ");
     }
 
     auto Endpoint::EndpointState::StartDirectBridge()
@@ -214,6 +213,7 @@ namespace lr::media
                     {
                         DirectForceKeyframe.store(false, std::memory_order_release);
                         LastSenderKeyframe = NowCtrl;
+                        Damage.Reset = true;
                         (void)detail::SendUpstreamForceKeyUnit(MediaElement, 0);
                         if (NativeCapture)
                         {
@@ -273,6 +273,10 @@ namespace lr::media
                                                 DirectTransport->PollControl(4);
                                                 SwitchToThread();
                                             }
+                                        }
+                                        if (Stop.stop_requested() || Stopping.load(std::memory_order_acquire))
+                                        {
+                                            break;
                                         }
                                         const std::size_t Offset = Idx * DirectMaxChunkPayload;
                                         const std::size_t Len =

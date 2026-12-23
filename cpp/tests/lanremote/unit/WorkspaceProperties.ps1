@@ -2,7 +2,7 @@
 # No GUI or product processes. Measure-WindowsWorkspace only defines its functions.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot '../../../scripts/Measure/Measure-WindowsWorkspace.ps1')
+. (Join-Path $PSScriptRoot '../../../../scripts/Measure/Measure-WindowsWorkspace.ps1')
 
 $Log = [IO.Path]::GetTempFileName()
 $Writer = $null

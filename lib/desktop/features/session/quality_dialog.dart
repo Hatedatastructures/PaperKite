@@ -413,6 +413,14 @@ class _QualityDialogState extends State<QualityDialog> {
       Submit: _Save,
       Unavailable: _Unavailable,
       Rows: [
+        if (View.SessionQuality.DataSaver == true)
+          InlineNotice(
+            View.DamageSupported == false
+                ? '请更新被控端以启用动态省流。'
+                : View.Recording
+                ? '录屏期间暂停动态省流。'
+                : '已开启动态省流。静止时减少传输，运动时沿用所选画质和帧率。',
+          ),
         QualityMenuChoice(
           '分辨率',
           WorkspaceSymbols.Monitor,
@@ -528,6 +536,8 @@ class _QualityDialogState extends State<QualityDialog> {
           if (_LimitNetwork && _Read('maxKbps') == 0) _Write('maxKbps', 100000);
         }),
         if (_LimitNetwork) Number('网络上限', 'maxKbps', 'Mbps'),
+        if (_LimitNetwork)
+          const InlineNotice('视频最多使用网络上限的 80%，其余留给音频、控制和传输开销。'),
         Number('抖动缓冲', 'jitterMs', 'ms', IconValue: WorkspaceSymbols.Network),
         for (final Message in [View.QualityFallback, View.AutomaticAdjustment])
           if (_Unavailable == null && Message.trim().isNotEmpty)
@@ -641,7 +651,7 @@ class _QualityDialogState extends State<QualityDialog> {
                 KeyValue: 'bitrateKbps',
                 Controller: _Numbers['bitrateKbps']!,
                 Helper:
-                    '可设 0.5 至 1000 Mbps · 当前编码上限 ${(_Codec == 'av1' || _Codec == 'hevc') ? 240 : 50} Mbps',
+                    '视频编码目标，瞬时值可波动。当前编码上限 ${(_Codec == 'av1' || _Codec == 'hevc') ? 500 : 50} Mbps',
                 OnChanged: (_) => setState(() => _BitrateFollowsFormat = false),
               ),
               if (SuggestedBitrate != null &&
@@ -695,6 +705,10 @@ class _QualityDialogState extends State<QualityDialog> {
               OnVirtualChanged: (V) => setState(() => _Virtual = V),
               OnUseViewportSize: () => setState(() => _SetSize('viewport')),
             ),
+            if (_WindowsBitrate && _LimitNetwork)
+              const InlineNotice(
+                '视频最多使用网络上限的 80%。例如网络上限为 100 Mbps 时，视频目标最多为 80 Mbps。',
+              ),
           ],
         ),
       );

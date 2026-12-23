@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
+import 'icons.dart';
 import 'tokens.dart';
 
 /// WinUI 3 官方 `SelectorBar`（扁平页签 + 底部 3px 主题蓝指示条）。
@@ -97,10 +98,11 @@ class _SelectorBarItem<T> extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (IconValue != null) ...[
-                      Icon(
-                        IconValue,
-                        size: 14,
-                        color: Active ? Tokens.Accent : Tokens.InkSecondary,
+                      FluentLineIcon(
+                        IconValue!,
+                        SizeValue: 16,
+                        Active: Active,
+                        Disabled: OnTap == null,
                       ),
                       const SizedBox(width: 7),
                     ],

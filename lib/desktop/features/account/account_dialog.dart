@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../../widgets/winui3/winui3_controls.dart';
+import '../../widgets/workspace/notices.dart';
 import '../../core/workspace_controller.dart';
 import '../workspace/workspace_dialogs.dart';
 
@@ -41,6 +42,8 @@ class _AccountDialogState extends State<AccountDialog> {
     return CommandDialog(
       Width: Windows ? 350 : 430,
       WinUiActions: Windows,
+      Opaque: Windows,
+      IconValue: WorkspaceSymbols.User,
       Title: !Windows
           ? (HubEnabled ? '登录服务账号' : '登录账号（局域网离线直连）')
           : Register
@@ -56,7 +59,7 @@ class _AccountDialogState extends State<AccountDialog> {
           ? '使用自建服务管理员提供的邀请码注册。'
           : HubEnabled
           ? '登录后，自动同步同一服务账号下的设备。'
-          : '登录后，同账号设备可在局域网内免确认直连。',
+          : '登录后，可在局域网内发现同账号的设备。',
       Action: !Windows
           ? '继续'
           : Register
@@ -161,11 +164,14 @@ class _AccountDialogState extends State<AccountDialog> {
             autofocus: Controller == _User,
             autocorrect: false,
             enableSuggestions: false,
+            enableIMEPersonalizedLearning: !Secret,
             obscureText: Secret && !(Password && _ShowPassword),
             textInputAction: Last ? TextInputAction.done : TextInputAction.next,
             onSubmitted: Last ? (_) => Submit() : null,
             decoration: InputDecoration(
               hintText: Hint,
+              filled: true,
+              fillColor: T.Night ? T.ControlBg : Colors.white,
               prefixIconConstraints: const BoxConstraints.tightFor(
                 width: 38,
                 height: 38,
@@ -205,6 +211,9 @@ class _AccountDialogState extends State<AccountDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.Model.View?.Account?['status'] case final String Status
+              when Status.isNotEmpty)
+            InlineNotice(Status, Error: true),
           Field('账号', '输入账号', _User, 'account-user', WorkspaceSymbols.User),
           const SizedBox(height: 14),
           Field(

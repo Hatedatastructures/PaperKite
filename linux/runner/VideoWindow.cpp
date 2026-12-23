@@ -203,7 +203,7 @@ namespace lanremote
         default:
             break;
         }
-        const auto Title = Peer + " · " + Status + " · LanRemote";
+        const auto Title = Peer + " · " + Status + " · PaperKite";
         gtk_window_set_title(Window(), Title.c_str());
     }
 

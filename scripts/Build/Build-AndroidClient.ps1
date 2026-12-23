@@ -62,7 +62,7 @@ try {
     $Pubspec = Get-Content (Join-Path $ProjectDir "pubspec.yaml") -Raw
     $Version = if ($Pubspec -match 'version:\s*([0-9]+\.[0-9]+\.[0-9]+)') { $Matches[1] } else { "0.6.50" }
     $Suffix = $Configuration.ToLowerInvariant()
-    $DestApk = Join-Path $OutputDir "LanRemote-$Version-android-$Suffix.apk"
+    $DestApk = Join-Path $OutputDir "PaperKite-$Version-android-$Suffix.apk"
     Copy-Item -Force $SourceApk $DestApk
     $Hash = (Get-FileHash -Algorithm SHA256 $DestApk).Hash.ToLowerInvariant()
     Set-Content -Path "$DestApk.sha256" -Value "$Hash  $(Split-Path $DestApk -Leaf)" -Encoding Ascii

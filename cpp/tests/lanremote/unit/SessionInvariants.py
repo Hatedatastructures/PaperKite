@@ -5,6 +5,9 @@ import re
 import z3 as z
 
 
+ROOT = Path(__file__).resolve().parents[4]
+
+
 def ordered(source, *stages):
     cursor = 0
     for stage in stages:
@@ -14,11 +17,10 @@ def ordered(source, *stages):
 def first_snapshot(verify):
     # A newly created active session with ClipboardSync initially disabled.
     # The strand finishes Update before invoking the first synchronous observer.
-    root = Path(__file__).resolve().parents[3]
-    runtime = root / "cpp/src/platform/windows/runtime"
+    runtime = ROOT / "cpp/src/platform/windows/runtime"
     service = (runtime / "Service.cpp").read_text(encoding="utf-8")
     viewer = (runtime / "ViewerHandshake.cpp").read_text(encoding="utf-8")
-    public = (root / "cpp/include/platform/windows/Runtime.hpp").read_text(encoding="utf-8")
+    public = (ROOT / "cpp/include/platform/windows/Runtime.hpp").read_text(encoding="utf-8")
     publish = "SetPhase(Current, Phase::Streaming);"
     if viewer.count(publish) != 1 or "bool ClipboardSync = false;" not in public:
         raise AssertionError("recheck initial state and publication sites")
@@ -48,14 +50,13 @@ def first_snapshot(verify):
 
 
 def frame_publication(verify):
-    root = Path(__file__).resolve().parents[3]
-    progress = (root / "cpp/include/media/detail/FrameProgress.hpp").read_text(encoding="utf-8")
+    progress = (ROOT / "cpp/include/media/detail/FrameProgress.hpp").read_text(encoding="utf-8")
     ordered(progress, "Sizes_[Next & 1].store(Size, std::memory_order_release);",
             "Count_.store(Next, std::memory_order_release);",
             "const auto Count = Count_.load(std::memory_order_acquire);",
             "Sizes_[Count & 1].load(std::memory_order_acquire);",
             "if (Count == Count_.load(std::memory_order_acquire))")
-    endpoint = (root / "cpp/src/media/Endpoint.cpp").read_text(encoding="utf-8")
+    endpoint = (ROOT / "cpp/src/media/Endpoint.cpp").read_text(encoding="utf-8")
     ordered(endpoint, "Self.Frames.Publish(Self.PendingFrameSize);", "Self.RecordActiveFrameTime(true);")
     print("CHECKED alternating release stores, acquire reread and notification order")
     # One serialized writer, coherent atomic locations, fewer than 2^64 publications in the session.
@@ -137,7 +138,7 @@ def direct_video(verify):
 
 
 def late_video(verify):
-    root = Path(__file__).resolve().parents[3] / "cpp/src/media"
+    root = ROOT / "cpp/src/media"
     encoder = (root / "EncoderControl.cpp").read_text(encoding="utf-8")
     surface = (root / "DxgiSurface.cpp").read_text(encoding="utf-8")
     ordered(encoder, 'HasProperty(Encoder, "repeat-sequence-header")',
@@ -176,8 +177,7 @@ def late_video(verify):
 
 
 def reassembly(verify):
-    root = Path(__file__).resolve().parents[3]
-    source = (root / "cpp/src/base/DirectTransport.cpp").read_text(encoding="utf-8")
+    source = (ROOT / "cpp/src/base/DirectTransport.cpp").read_text(encoding="utf-8")
     ordered(source, "Target->ReceivedData = 0;", "if (Slot.Present[Header->ShardIndex])",
             "Slot.Parity.resize(", "Slot.Present[Header->ShardIndex] = true;",
             "Slot.ReceivedData += Header->ShardIndex < Slot.DataShards;", "++Slot.ReceivedCount;",
@@ -229,7 +229,7 @@ def reassembly(verify):
 
 
 def decode_queue(verify):
-    source = (Path(__file__).resolve().parents[3] / "android/app/src/main/kotlin"
+    source = (ROOT / "android/app/src/main/kotlin"
               / "org/lanremote/lanremote/fec/FecDecodeQueue.kt").read_text(encoding="utf-8")
     ordered(source, "ThreadPoolExecutor(1, 1,", "ArrayBlockingQueue(4)", "Worker.queue.clear()",
             "Chain().also { Current.set(it) }", "Worker.execute", "if (!Group.Valid)",
@@ -258,8 +258,7 @@ def decode_queue(verify):
 
 
 def startup(verify):
-    root = Path(__file__).resolve().parents[3]
-    linux = (root / "cpp/src/runtime/controller/Viewer.cpp").read_text(encoding="utf-8")
+    linux = (ROOT / "cpp/src/runtime/controller/Viewer.cpp").read_text(encoding="utf-8")
     ordered(linux, "const auto Remaining = *RecoverUntil - Clock::now();",
             "if (Remaining <= Clock::duration::zero())", "ceil<ControlChannel::Duration>(Remaining)",
             "Elapsed < 100ms ? 2ms : 20ms")
@@ -278,7 +277,7 @@ def startup(verify):
            z.And(new >= t, new <= old, old - new <= 18000,
                  z.If(t <= 100000, new - t < 2000, new == old)))
 
-    folder = root / "lib/mobile/desktop"
+    folder = ROOT / "lib/mobile/desktop"
     page = (folder / "desktop_page.dart").read_text(encoding="utf-8")
     session = (folder / "desktop_web_session.dart").read_text(encoding="utf-8")
     ordered(page, "late final WebViewController _Web = WebViewController();", "void initState()")
@@ -298,12 +297,12 @@ def startup(verify):
 
 
 def capture(verify):
-    directory = Path(__file__).resolve().parents[3] / "cpp/src/media"
+    directory = ROOT / "cpp/src/media"
     source = (directory / "DxgiDuplicator.cpp").read_text(encoding="utf-8")
     ordered(source, "const auto Due = detail::CaptureDue(Next, GatePeriod);",
             "PacerWake.wait_until(Guard, Stop, Due", "DxgiDupl->AcquireNextFrame(",
             "!detail::WriteTexture(", "Next = detail::AfterCapture(", "ToPush = FinishCapture(")
-    helper = (directory.parents[2] / "cpp/include/media/detail/D3d11Memory.hpp").read_text(encoding="utf-8")
+    helper = (ROOT / "cpp/include/media/detail/D3d11Memory.hpp").read_text(encoding="utf-8")
     ordered(helper, "gst_memory_map(Memory, &Map,", "D3d11DeviceLock Guard(Native->device);",
             "Populate(reinterpret_cast", "gst_memory_unmap(Memory, &Map);", "return true;")
     if "Next > GateNow" in source:
@@ -359,7 +358,7 @@ def capture(verify):
 
 
 def caption(verify):
-    path = Path(__file__).resolve().parents[3] / "cpp/include/platform/windows/detail/desktop"
+    path = ROOT / "cpp/include/platform/windows/detail/desktop"
     ids = (path / "SessionIds.hpp").read_text(encoding="utf-8")
     fields = dict(re.findall(r"constexpr (?:int|unsigned) (\w+) = (\d+);", ids))
     values = [int(fields["Caption" + suffix + "Id"]) for suffix in ("Min", "Max", "Close")]
@@ -427,8 +426,7 @@ def device_rows(verify):
     verify("Linux insertion preserves prior membership of every other address",
            other != offered, z.Select(updated, other) == z.Select(seen, other))
 
-    root = Path(__file__).resolve().parents[3] / "windows/runner/Workspace"
-    header = (root / "BridgeState.hpp").read_text(encoding="utf-8")
+    header = (ROOT / "cpp/client/BridgeState.hpp").read_text(encoding="utf-8")
     control = header[header.index("inline auto VisibleControls"):header.index("using Controls =")]
     for name in ("Session.File.Id", "Session.ClipboardAllowed", "Session.InputBlocked", "Current.Confirmation->Id"):
         if name not in control:

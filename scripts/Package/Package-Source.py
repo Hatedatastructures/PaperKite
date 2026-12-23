@@ -16,31 +16,44 @@ def Main():
     Version = Release[1]
     Destination = Root / "dist/source"
     Destination.mkdir(parents=True, exist_ok=True)
-    Archive = Destination / f"LanRemote-{Version}-source.zip"
-    Inputs = [Root / Name for Name in ("AGENTS.md", "CMakeLists.txt", "CMakePresets.json", "README.md", ".gitignore", ".clang-format")]
+    Product = f"PaperKite-{Version}"
+    Archive = Destination / f"{Product}-source.zip"
+    Inputs = [Root / Name for Name in ("AGENTS.md", "CMakeLists.txt", "CMakePresets.json", "README.md", "QuickStart.md",
+                                      ".gitignore", ".gitattributes", ".clang-format", ".clang-tidy", ".tidy-safe",
+                                      "analysis_options.yaml", "devtools_options.yaml", "pubspec.yaml", "pubspec.lock")]
     if (Root / "LICENSE").is_file():
         Inputs.append(Root / "LICENSE")
     Excluded = {"obj", "generated files", "__pycache__", ".vs", ".git", ".dart_tool", ".widget_preview",
-                "ephemeral", ".symlinks", ".plugin_symlinks", ".gradle", "deriveddata", "pods"}
+                "ephemeral", ".symlinks", ".plugin_symlinks", ".gradle", ".kotlin", ".cxx", "deriveddata", "pods",
+                "captures", "xcuserdata", ".idea", ".vscode"}
+    LocalFiles = {"local.properties", "key.properties", "credentials.json", "secrets.json", "generated.xcconfig",
+                  "flutter_export_environment.sh", "generatedpluginregistrant.java", "generatedpluginregistrant.h",
+                  "generatedpluginregistrant.m", "gradlew", "gradlew.bat", "gradle-wrapper.jar"}
     Binaries = {".user", ".pyc", ".exe", ".dll", ".so", ".dylib", ".lib", ".obj", ".pdb",
-                ".o", ".a", ".zip", ".deb", ".apk", ".aab", ".pkg", ".dmg", ".ipa", ".gz"}
-    for Parent in ("Apps", "Include", "Src", "Servers", "Test", "Scripts", "Packaging", "Docs"):
+                ".o", ".a", ".zip", ".deb", ".apk", ".aab", ".pkg", ".dmg", ".ipa", ".gz", ".msi", ".msix",
+                ".jks", ".keystore", ".pem", ".key", ".pfx", ".p12", ".cer", ".crt", ".log", ".tmp"}
+    for Parent in (".github", "android", "assets", "cpp", "docs", "ios", "lib", "linux", "packaging", "scripts",
+                   "servers", "test", "windows"):
         if not (Root / Parent).is_dir():
             raise FileNotFoundError(Root / Parent)
-        # Acceptance records use build directories for the compiler and test logs they link to.
-        Ignored = Excluded if Parent in ("Docs", "Scripts") else Excluded | {"build"}
+        Ignored = Excluded if Parent == "scripts" else Excluded | {"build"}
         for Directory, Children, Files in os.walk(Root / Parent):
             Folder = Path(Directory)
+            if Folder == Root / "docs/Evidence":
+                # Only release the written reports, never local screenshots or raw logs.
+                Children.clear()
+                Files = [Name for Name in Files if Name.endswith(".md")]
             Children[:] = sorted(Name for Name in Children
                                  if Name.casefold() not in Ignored and not (Folder / Name).is_symlink())
             Inputs.extend(File for File in map(Folder.joinpath, Files)
-                          if File.suffix.casefold() not in Binaries and not File.is_symlink())
-    with NamedTemporaryFile(dir=Destination, prefix=f"LanRemote-{Version}-", suffix=".tmp", delete=False) as Temp:
+                          if File.suffix.casefold() not in Binaries and not File.is_symlink()
+                          and File.name.casefold() not in LocalFiles and not File.name.startswith(".env"))
+    with NamedTemporaryFile(dir=Destination, prefix=f"{Product}-", suffix=".tmp", delete=False) as Temp:
         Staged = Path(Temp.name)
     try:
         with ZipFile(Staged, "w", ZIP_DEFLATED) as Output:
             for File in sorted(Inputs):
-                Output.write(File, f"LanRemote-{Version}/" + File.relative_to(Root).as_posix())
+                Output.write(File, f"{Product}/" + File.relative_to(Root).as_posix())
         with ZipFile(Staged) as Output:
             if Output.testzip():
                 raise ValueError("Source ZIP failed its CRC check")

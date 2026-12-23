@@ -350,7 +350,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
                       initialValue: _Name,
                       decoration: const InputDecoration(
                         labelText: '项目名称',
-                        hintText: '如 LanRemote',
+                        hintText: '如 PaperKite',
                       ),
                       onChanged: (V) => _Name = V,
                     ),

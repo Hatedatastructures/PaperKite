@@ -6,7 +6,7 @@ import z3 as z
 from SessionInvariants import ordered
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 MOBILE = ROOT / "lib/mobile"
 
 
@@ -213,7 +213,7 @@ def directory(verify):
 
 def controllers(verify):
     """Serialized platform callbacks, distinct event sinks per subscription, valid encoded axes."""
-    platform = ROOT / ""
+    platform = ROOT
     android = platform / "android/app/src/main/kotlin/org/lanremote/lanremote"
     pad = (android / "GamepadState.kt").read_text(encoding="utf-8")
     bridge = (android / "GamepadBridge.kt").read_text(encoding="utf-8")
@@ -561,10 +561,10 @@ def session_tools(verify):
             "Events->SetStreamHandler(nullptr);", "SetChildContent(nullptr);", "Controller.reset();",
             "if (Message == WM_CLOSE)", "if (Closing_)", "Closing_ = true;", "Alive_->store(false,",
             "Destroy();")
-    ordered((native / "Desktop/SessionThread.cpp").read_text(encoding="utf-8"), "SessionWindow::SetToolPane(",
+    ordered((native / "desktop/SessionThread.cpp").read_text(encoding="utf-8"), "SessionWindow::SetToolPane(",
             "std::exchange(Self.ToolPane, nullptr)", "Self.DismissPanel(RestoreFocus);",
             "Self.ToolPane = Target;", "if (Lifetime->OnUiThread())", "Lifetime->PostUiTask(Apply);")
-    loop = (native / "Runtime/ViewerSession.cpp").read_text(encoding="utf-8")
+    loop = (native / "runtime/ViewerSession.cpp").read_text(encoding="utf-8")
     ordered(loop, "Attempt.PresentationFailed)", "Attempt.Reuse || Attempt.KnowsVideoSwitch",
             "Attempt.Authenticated && Attempt.Wire->Open() && !Current->Stopped && !Closing",
             "Current->Machine.Restart();", "Current->Ready = false;",
@@ -572,7 +572,7 @@ def session_tools(verify):
             "Attempt.PresentationFailed = true;", "Attempt.Retry = Current->Ready ||",
             "Loop.StartupAv1 && Loop.Quality.Codec == VideoCodec::Av1", "LowerViewerQuality(Loop, Status)",
             "HandleViewerRollback(Loop, Attempt);", "CleanupViewerAttempt(Loop, Attempt)")
-    ordered((native / "Runtime/ViewerQuality.cpp").read_text(encoding="utf-8"), "if (Loop.Rollback &&",
+    ordered((native / "runtime/ViewerQuality.cpp").read_text(encoding="utf-8"), "if (Loop.Rollback &&",
             "!Attempt.AuthorizationLost", "Loop.Quality = Loop.Rollback->Quality;",
             "Loop.SelectedDisplay = Loop.Rollback->Display;", "Current->QualityPolicy = Loop.Rollback->Policy;",
             "Loop.Rollback.reset();", "Attempt.Retry = true;", "Attempt.AdvanceRoute = false;")

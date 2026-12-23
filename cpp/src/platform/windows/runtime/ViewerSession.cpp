@@ -27,6 +27,11 @@ namespace lr::windows
             Status = ProxyFailureText(Attempt.Bridge->DialFailure());
             Attempt.Retry = false;
         }
+        if (Attempt.AuthorizationLost || Attempt.Wire->IdentityRejected())
+        {
+            Attempt.Retry = false;
+            Attempt.AdvanceRoute = false;
+        }
         if (Attempt.TelemetryAlive &&
             Attempt.TelemetryAlive->exchange(false, std::memory_order_acq_rel))
         {
@@ -38,6 +43,7 @@ namespace lr::windows
             {
             }
         }
+        if (Active == Current && Current->Ready) Update();
         InputGeneration.store(0, std::memory_order_release);
         {
             std::scoped_lock Guard(InputMutex);
@@ -187,10 +193,12 @@ namespace lr::windows
         Current->Info.Phase = Phase::Reconnecting;
         Current->Ready = false;
         Current->Info.Video = {};
+        Current->Info.SendingMedia = false;
         Current->Info.ReceiveFps = Current->Info.SendFps = Current->Info.BitrateKbps = 0;
         Update();
         // Acknowledged switches are already on a live authenticated channel.
-        if (!Loop.CarriedWire || !Attempt.SentRestart || !Attempt.SwitchOnWire)
+        if (!(Attempt.DialingLan && Attempt.AdvanceRoute) &&
+            (!Loop.CarriedWire || !Attempt.SentRestart || !Attempt.SwitchOnWire))
         {
             co_await runtime::Pause(std::chrono::milliseconds(500));
         }
@@ -221,10 +229,14 @@ namespace lr::windows
         Loop.Workspace = Loop.Clipboard || Loop.Audio || Options.ListDisplays || Loop.Files;
         Current->Info.AudioMuted = Options.MuteAudio;
         const auto* Trusted = Trust.Find(Current->Peer);
-        const bool SavedHub = !Loop.WorkspaceRoute && Trusted && Trusted->HubCertificate &&
-            Trusted->Address == TargetAddress &&
-            (TargetAddress.Ip == Options.Internet.HubAddress || TargetAddress.Ip.IsPublicUnicast());
-        if (SavedHub && (!UsingHub() || Trusted->HubCertificate != Options.Internet.HubCertificate))
+        const bool LanOnly = Loop.LanAccount || Loop.TrustedLan;
+        const bool HubPair = !Loop.WorkspaceRoute && !LanOnly && Trusted && Trusted->HubCertificate;
+        // 旧版本可能将一次局域网连接地址写入中转配对记录，服务也可能与电脑共用 IP。
+        // 只有同指纹的新候选能区分这两种来源，不能将保存的服务地址直接当作本机地址。
+        const bool SavedHub = HubPair && !Current->DiscoveredLan;
+        Loop.Hub = !LanOnly && UsingHub() &&
+            (!HubPair || Trusted->HubCertificate == Options.Internet.HubCertificate);
+        if (SavedHub && !Loop.Hub)
         {
             Status = "the paired device requires its original self-hosted service";
             if (Active == Current)
@@ -234,14 +246,30 @@ namespace lr::windows
             Update();
             co_return;
         }
-        const bool HasLan = !Loop.WorkspaceRoute && !SavedHub && CanUseRoute(MediaRoute::Lan) &&
-            Route(TargetAddress.Ip) && !Options.TestInternet;
-        Loop.Hub = UsingHub();
-        if (HasLan)
+        if (!Loop.WorkspaceRoute && !SavedHub && CanUseRoute(MediaRoute::Lan) && !Options.TestInternet)
+        {
+            Loop.InitialRoute = Route(TargetAddress.Ip);
+            if (Current->TailnetHint.Value && Current->TailnetHint == TargetAddress.Ip &&
+                Loop.InitialRoute && !Loop.InitialRoute->Tailscale)
+            {
+                Loop.InitialRoute.reset();
+            }
+            if (!Loop.InitialRoute && Current->TailnetHint.Value && Options.Internet.TailnetEnabled)
+            {
+                const auto Alternative = Route(Current->TailnetHint);
+                if (Alternative && Alternative->Tailscale)
+                {
+                    Loop.TargetAddress.Ip = Current->TailnetHint;
+                    Loop.InitialRoute = Alternative;
+                }
+            }
+        }
+        if (Loop.InitialRoute)
         {
             Loop.Routes.push_back(MediaRoute::Lan);
         }
-        if (Loop.Hub || (!Loop.WorkspaceRoute && !HasLan && InternetAddress(TargetAddress.Ip)))
+        if (Loop.Hub || (!Loop.WorkspaceRoute && !LanOnly && !HubPair && !Current->DiscoveredLan && !Loop.InitialRoute &&
+                            InternetAddress(TargetAddress.Ip)))
         {
             for (const auto Link : {MediaRoute::Internet, MediaRoute::TurnUdp, MediaRoute::TurnTls})
             {
@@ -270,6 +298,8 @@ namespace lr::windows
             Attempt.Lan = Attempt.Transport == MediaRoute::Lan;
             Attempt.ViaHub = !Attempt.Lan && Loop.Hub;
             Attempt.NextRoute = Loop.RouteIndex + 1 < Loop.Routes.size();
+            Current->Info.DamageSupported = false;
+            Current->Info.Recording = false;
             Attempt.Extended = Loop.Workspace || Attempt.Transport != MediaRoute::Lan ||
                 UsesAdvancedVideo(Loop.Quality) || Current->QualityPolicy.AdaptBitrate;
             Current->Info.Requested = Loop.Quality;
@@ -373,7 +403,7 @@ namespace lr::windows
                 Status = !Attempt.AccessAuthError.empty() ? Attempt.AccessAuthError : Error.what();
                 Attempt.VideoFailure = Error.Reason;
                 Attempt.AuthorizationLost = Error.Reason == Rejection::Declined ||
-                    Error.Reason == Rejection::Untrusted;
+                    Error.Reason == Rejection::Untrusted || Error.Reason == Rejection::RelayCertificate;
                 if (Loop.Workspace && Attempt.Authenticated && !Attempt.SessionReply &&
                     Error.Reason == Rejection::Protocol)
                 {
@@ -406,7 +436,8 @@ namespace lr::windows
                              (Loop.WorkspaceRoute && Error.Reason == Rejection::Internet)) &&
                     (Current->MediaResume || Loop.WorkspaceRoute) && Attempt.NextRoute)
                 {
-                    Attempt.Retry = Attempt.AdvanceRoute = true;
+                    Attempt.Retry = true;
+                    Attempt.AdvanceRoute = true;
                 }
                 else if (Attempt.Authenticated && Error.Reason == Rejection::Unavailable &&
                     LowerViewerQuality(Loop, Error.what()))
@@ -452,10 +483,10 @@ namespace lr::windows
                 else if (!Current->Stopped)
                 {
                     Status = "the signaling connection was interrupted";
-                    const bool LanUnavailable =
-                        Attempt.Lan && Loop.Hub && !Attempt.Authenticated && Attempt.NextRoute;
+                    const bool LanUnavailable = Attempt.DialingLan && Loop.Hub && Attempt.NextRoute;
                     Attempt.Retry = Current->MediaResume.has_value() || LanUnavailable;
-                    Attempt.AdvanceRoute = Attempt.Retry && !Current->Ready && Attempt.NextRoute;
+                    Attempt.AdvanceRoute = Attempt.Retry && !Current->Ready && Attempt.NextRoute &&
+                        (!Attempt.Lan || Attempt.DialingLan || Attempt.Authenticated);
                     if (Attempt.Extended && !Attempt.Retry && Error.code() == asio::error::eof)
                     {
                         Status = "the device requires a compatible advanced protocol version";
@@ -481,9 +512,15 @@ namespace lr::windows
                     Status = Error.what();
                     Attempt.Retry = Current->MediaResume.has_value() ||
                         (Loop.WorkspaceRoute && Attempt.Authenticated && Attempt.Wire->Open() &&
-                            Attempt.NextRoute);
-                    Attempt.AdvanceRoute = Attempt.Retry && !Current->Ready && Attempt.NextRoute;
-                    if (Attempt.Authenticated && Attempt.SessionReply && !Current->Ready &&
+                            Attempt.NextRoute) || (Attempt.DialingLan && Attempt.NextRoute);
+                    Attempt.AdvanceRoute = Attempt.Retry && !Current->Ready && Attempt.NextRoute &&
+                        (!Attempt.Lan || Attempt.DialingLan || Attempt.Authenticated);
+                    if (Attempt.DirectVideo && !Loop.RetriedLanVideo && Current->MediaResume &&
+                        !Loop.LanAccount && !Loop.TrustedLan && !Loop.Rollback && !Loop.Rebuilding)
+                    {
+                        Attempt.AdvanceRoute = false;
+                    }
+                    else if (Attempt.Authenticated && Attempt.SessionReply && !Current->Ready &&
                         !Attempt.AdvanceRoute && LowerViewerQuality(Loop, Status))
                     {
                         Attempt.Retry = true;
@@ -496,6 +533,17 @@ namespace lr::windows
                         Loop.Fallback = true;
                     }
                 }
+            }
+            // 已授权的原生同网视频未出帧或活动画面断流。沿原配对恢复一次，保留质量和信任，
+            // 不将用户拒绝、证书失败或普通画质切换解释为传输异常。
+            if (Attempt.DirectVideo && Attempt.Retry && !Loop.RetriedLanVideo && Current->MediaResume &&
+                !Loop.LanAccount && !Loop.TrustedLan && !Attempt.AuthorizationLost &&
+                !Attempt.ReceivedRejection && !Attempt.SwitchOnWire && !Attempt.PresentationFailed &&
+                !Current->Stopped && !Loop.Rebuilding && !Loop.Rollback)
+            {
+                Loop.RetriedLanVideo = true;
+                Attempt.AdvanceRoute = false;
+                Current->Info.AutomaticAdjustment = "局域网视频中断，正在同一网络内恢复画面。";
             }
             HandleViewerRollback(Loop, Attempt);
             if (!(co_await CleanupViewerAttempt(Loop, Attempt)))

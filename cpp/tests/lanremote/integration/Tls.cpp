@@ -11,6 +11,9 @@
 #include <sstream>
 #ifdef LR_TEST_WINDOWS_CREDENTIALS
 #include <platform/windows/Credentials.hpp>
+#include <platform/windows/detail/ReceiverPreferences.hpp>
+#include <platform/windows/detail/ReceiverProfile.hpp>
+#include <platform/windows/detail/WorkspacePreferences.hpp>
 #include <windows.h>
 #include <barrier>
 #include <random>
@@ -94,6 +97,319 @@ void VerifyCredentialFailures(const std::filesystem::path& Root)
     std::ifstream Preserved(Path, std::ios::binary);
     Check(std::string(std::istreambuf_iterator<char>(Preserved), {}) == "invalid identity",
         "unreadable or corrupt identity was replaced");
+}
+
+void VerifyPreferenceRecovery(const std::filesystem::path& Root)
+{
+    using namespace lr::windows;
+    const auto Devices = Root / "device-preferences.bin";
+    const auto Session = Root / "session-ui.bin";
+    const auto Appearance = Root / "appearance.bin";
+    const auto Network = Root / "internet.bin";
+    const auto Permission = Root / "receiving-enabled.bin";
+    PreferenceFile DeviceFile, SessionFile, AppearanceFile, NetworkFile;
+    Check(DeviceFile.Read(Devices, LoadDevicePreferences).empty() && !DeviceFile.Recovered() &&
+            DeviceFile.ForSave() == Devices && !std::filesystem::exists(Devices), "new profile changed during read");
+    SaveUserSettings(Appearance, ToBytes("system"));
+    const auto Invalid = std::string("unreadable preference fixture");
+    for (const auto& File : {Devices, Session, Network, Permission})
+        std::ofstream(File, std::ios::binary) << Invalid;
+    Check(DeviceFile.Read(Devices, LoadDevicePreferences).empty() && DeviceFile.Error() &&
+            DeviceFile.Recovered() && DeviceFile.NeedsSetup(), "unreadable preferences blocked startup");
+    Check(SessionFile.Read(Session, ReadSessionPreferences).Launch == SessionLaunch::Window &&
+            SessionFile.Recovered(), "unreadable window preference did not fall back");
+    Check(AppearanceFile.Read(Appearance, ReadAppearance) == "system" && !AppearanceFile.Recovered(),
+        "independent window setting was lost");
+    Check(!NetworkFile.Read(Network, LoadInternet).Enabled && NetworkFile.NeedsSetup(),
+        "failed network settings must suspend automatic reception");
+    Check(!LoadPermission(Permission, true), "invalid permissions enabled receiving");
+    Check(!LoadPermission(Root / "unattended.bin") && !LoadPermission(Root / "trusted-lan-direct.bin") &&
+            LoadPermission(Root / "new-optional.bin", true),
+        "default setting mismatch");
+    for (const auto* Flag : {"enabled", "disabled", "unknown", ""})
+    {
+        SaveUserSettings(Permission, ToBytes(Flag));
+        Check(LoadPermission(Permission, true) == (std::string_view(Flag) == "enabled"),
+            "a disabled or malformed flag grants access");
+    }
+    Check(!std::filesystem::exists(DeviceFile.ForSave()) && !std::filesystem::exists(SessionFile.ForSave()),
+        "reading damaged preferences created files");
+    const Digest Id{};
+    SaveDevicePreferences(DeviceFile.ForSave(), {{Id, {"Desk", true, 123}}});
+    SaveUserSettings(SessionFile.ForSave(), Bytes{1, 2, 1, 0, 1, 0});
+    SaveInternet(NetworkFile.ForSave(), InternetSettings{});
+    for (const auto& File : {Devices, Session, Network})
+    {
+        std::ifstream Original(File, std::ios::binary);
+        Check(std::string(std::istreambuf_iterator<char>(Original), {}) == Invalid,
+            "recovery replaced protected data");
+    }
+    const auto Reloaded = DeviceFile.Read(Devices, LoadDevicePreferences);
+    const auto Ui = SessionFile.Read(Session, ReadSessionPreferences);
+    Check(Reloaded.at(Id).Pinned && Reloaded.at(Id).Alias == "Desk" && Ui.LastFullscreen &&
+            Ui.Launch == SessionLaunch::Remember && Ui.CloseWithF9 && !DeviceFile.NeedsSetup(),
+        "recovery preferences did not survive restart");
+    Check(!NetworkFile.Read(Network, LoadInternet).Enabled && !NetworkFile.NeedsSetup(),
+        "explicitly saved offline settings treated as unreadable");
+    const auto DeniesWrite = [](const auto& File)
+    {
+        try { (void)File.ForSave(); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    SaveUserSettings(NetworkFile.ForSave(), {});
+    (void)NetworkFile.Read(Network, LoadInternet);
+    Check(NetworkFile.NeedsSetup() && DeniesWrite(NetworkFile), "empty network recovery silently enabled defaults");
+    SaveUserSettings(SessionFile.ForSave(), Bytes{1, 3, 1, 0, 1, 0});
+    (void)SessionFile.Read(Session, ReadSessionPreferences);
+    Check(SessionFile.NeedsSetup() && DeniesWrite(SessionFile), "damaged secondary file is writable");
+    SaveDevicePreferences(Devices, {{Id, {"Restored", false, 8}}});
+    Check(DeviceFile.Read(Devices, LoadDevicePreferences).at(Id).Alias == "Restored" &&
+            DeviceFile.ForSave() == Devices, "restored original was ignored");
+    {
+        const auto Handle = CreateFileW(Devices.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(Handle != INVALID_HANDLE_VALUE, "cannot open preference fixture for exclusive access");
+        const std::unique_ptr<void, decltype(&CloseHandle)> Locked(Handle, CloseHandle);
+        Check(DeviceFile.Read(Devices, LoadDevicePreferences).empty() && DeniesWrite(DeviceFile),
+            "temporary lock should be read-only");
+    }
+    try
+    {
+        (void)TrustStore(Session).Load();
+        throw std::runtime_error("invalid trust record accepted");
+    }
+    catch (const ProtectedDataError& Error)
+    {
+        Check(Error.Kind == ProtectedDataError::Record::TrustedPeers && Error.Code != 0,
+            "trust validation lost its error details");
+    }
+    std::cout << "Optional Windows preferences isolated, originals preserved, access flags fail closed\n";
+}
+
+// 测试进程只拥有自己新建的临时目录。真实机器目录的保护策略另行验证，测试不需要管理员权限。
+auto CheckFixturePreferencePaths(const std::filesystem::path& Original)
+    -> void
+{
+    Check(Original.parent_path().filename() == L"Machine" &&
+            (Original.filename() == L"internet.bin" || Original.filename() == L"receiver-interface.bin"),
+        "unexpected receiver preference fixture");
+    for (const auto& Path : {Original, lr::windows::PreferenceFile::RecoveryPath(Original)})
+    {
+        if (std::filesystem::exists(Path))
+        {
+            Check(std::filesystem::is_regular_file(Path) && std::filesystem::hard_link_count(Path) == 1,
+                "invalid receiver fixture file");
+        }
+    }
+}
+
+[[nodiscard]] auto Rejected(auto Operation)
+    -> bool
+{
+    try
+    {
+        Operation();
+        return false;
+    }
+    catch (const std::runtime_error&)
+    {
+        return true;
+    }
+}
+
+[[nodiscard]] auto FixtureBytes(const std::filesystem::path& Path)
+    -> std::string
+{
+    std::ifstream Input(Path, std::ios::binary);
+    Check(Input.is_open(), "missing receiver fixture");
+    return std::string(std::istreambuf_iterator<char>(Input), {});
+}
+
+auto VerifyReceiverPreferenceRecovery(const std::filesystem::path& Root)
+    -> void
+{
+    namespace Win = lr::windows;
+    const auto Profile = Root / L"ReceiverData" / L"Machine";
+    Check(std::filesystem::create_directories(Profile), "receiver profile fixture already exists");
+    const auto Network = Profile / L"internet.bin";
+    const auto Adapter = Profile / L"receiver-interface.bin";
+    const auto NetworkCopy = Win::PreferenceFile::RecoveryPath(Network);
+    const auto AdapterCopy = Win::PreferenceFile::RecoveryPath(Adapter);
+    const auto Selection = Win::ReceiverInterfacePreference{
+        "{00000000-0000-0000-0000-000000000001}", *IPv4::Parse("192.168.1.15")};
+    Win::ReceiverPreferences Fresh(Profile, CheckFixturePreferencePaths);
+    Check(Fresh.CanListen() && !Fresh.Selected() && std::filesystem::is_empty(Profile),
+        "missing receiver settings should retain first-use behavior");
+    Fresh.SaveInterface(Selection);
+    Fresh.SaveInterface(std::nullopt);
+    Win::ReceiverPreferences Stopped(Profile, CheckFixturePreferencePaths);
+    Check(!Stopped.CanListen() && !Stopped.InterfaceFile().NeedsSetup() && !Stopped.Selected(),
+        "an explicit stop was confused with first use");
+    const auto Invalid = std::string("invalid protected preference");
+    std::ofstream(Network, std::ios::binary) << Invalid;
+    Win::ReceiverPreferences NetworkOnly(Profile, CheckFixturePreferencePaths);
+    Check(NetworkOnly.NetworkFile().NeedsSetup() && !NetworkOnly.NetworkFile().ReadOnly() &&
+            !NetworkOnly.CanListen() && !NetworkOnly.InterfaceFile().NeedsSetup(),
+        "network failure lost the saved stop state");
+    Win::InternetSettings Settings;
+    Settings.RouteMode = Win::RouteMode::Relay;
+    NetworkOnly.SaveNetwork(Settings);
+    Check(!NetworkOnly.CanListen() && !NetworkOnly.NetworkFile().NeedsSetup() &&
+            FixtureBytes(Network) == Invalid && Win::LoadInternet(NetworkCopy).RouteMode == Settings.RouteMode,
+        "repairing the network enabled a stopped receiver or changed its original");
+
+    SaveUserSettings(Adapter, ToBytes("LRINTERFACE1 {ZZZZZZZZ-0000-0000-0000-000000000001} 192.168.1.15"));
+    const auto Malformed = FixtureBytes(Adapter);
+    Win::ReceiverPreferences AdapterOnly(Profile, CheckFixturePreferencePaths);
+    Check(!AdapterOnly.CanListen() && AdapterOnly.InterfaceFile().NeedsSetup() &&
+            !AdapterOnly.NetworkFile().NeedsSetup() && !std::filesystem::exists(AdapterCopy),
+        "a malformed adapter id fell back to another network");
+    AdapterOnly.SaveInterface(std::nullopt);
+    Check(FixtureBytes(Adapter) == Malformed, "saving a stop replaced an invalid primary adapter");
+    SaveUserSettings(Adapter, ToBytes(Selection.Encode()));
+    Win::ReceiverPreferences RestoredPrimary(Profile, CheckFixturePreferencePaths);
+    Check(!RestoredPrimary.CanListen() && !RestoredPrimary.Selected() &&
+            String(LoadUserSettings(AdapterCopy)) == Win::ReceiverInterfacePreference::Stopped,
+        "an old primary setting undid a later stop");
+    RestoredPrimary.SaveInterface(Selection);
+    Win::ReceiverPreferences Resumed(Profile, CheckFixturePreferencePaths);
+    Check(Resumed.CanListen() && Resumed.Selected() && Resumed.Selected()->Address == Selection.Address &&
+            Resumed.Network().RouteMode == Settings.RouteMode,
+        "explicit receiver settings failed to survive restart");
+
+    std::ofstream(Adapter, std::ios::binary) << Malformed;
+    SaveUserSettings(AdapterCopy, {});
+    SaveUserSettings(NetworkCopy, ToBytes("bad network version"));
+    const auto BadNetworkCopy = FixtureBytes(NetworkCopy);
+    const auto BadAdapterCopy = FixtureBytes(AdapterCopy);
+    Win::ReceiverPreferences Damaged(Profile, CheckFixturePreferencePaths);
+    Check(!Damaged.CanListen() && Damaged.NetworkFile().ReadOnly() && Damaged.InterfaceFile().ReadOnly() &&
+            !Damaged.NetworkFile().Retryable() && !Damaged.InterfaceFile().Retryable(),
+        "unreadable receiver copies became writable or retryable");
+    Check(!Damaged.ReloadUnavailable() && !Damaged.ReloadUnavailable() &&
+            Rejected([&] { Damaged.SaveNetwork(Settings); }) &&
+            Rejected([&] { Damaged.SaveInterface(std::nullopt); }) &&
+            FixtureBytes(Network) == Invalid && FixtureBytes(Adapter) == Malformed &&
+            FixtureBytes(NetworkCopy) == BadNetworkCopy && FixtureBytes(AdapterCopy) == BadAdapterCopy,
+        "repeated repair attempts replaced damaged settings");
+}
+
+auto VerifyReceiverPreferenceLocks(const std::filesystem::path& Root, bool Recovery)
+    -> void
+{
+    namespace Win = lr::windows;
+    const auto Profile = Root / L"ReceiverData" / L"Machine";
+    Check(std::filesystem::create_directories(Profile), "receiver lock fixture already exists");
+    const auto Network = Profile / L"internet.bin";
+    const auto Adapter = Profile / L"receiver-interface.bin";
+    const auto Target = Recovery ? Win::PreferenceFile::RecoveryPath(Network) : Network;
+    if (Recovery)
+    {
+        std::ofstream(Network, std::ios::binary) << "bad primary";
+    }
+    Win::InternetSettings Settings;
+    Settings.RouteMode = Win::RouteMode::Relay;
+    Win::SaveInternet(Target, Settings);
+    SaveUserSettings(Adapter, ToBytes("192.168.1.5"));
+    const auto Original = FixtureBytes(Target);
+    const auto Lock = [](const std::filesystem::path& Path)
+    {
+        const auto File = CreateFileW(Path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(File != INVALID_HANDLE_VALUE, "cannot lock receiver fixture");
+        return std::unique_ptr<void, decltype(&CloseHandle)>(File, CloseHandle);
+    };
+    auto NetworkLock = Lock(Target);
+    auto AdapterLock = Lock(Adapter);
+    Win::ReceiverPreferences Preferences(Profile, CheckFixturePreferencePaths);
+    Check(!Preferences.CanListen() && Preferences.NetworkFile().ReadOnly() &&
+            Preferences.NetworkFile().Retryable() && Preferences.InterfaceFile().Retryable() &&
+            !Preferences.ReloadUnavailable() && !Preferences.CanListen(),
+        "sharing violations did not suspend receiver settings");
+    NetworkLock.reset();
+    Check(Rejected([&] { Preferences.SaveNetwork({}); }) && FixtureBytes(Target) == Original,
+        "stale defaults replaced settings after unlock");
+    Check(Preferences.ReloadUnavailable() && Preferences.Network().RouteMode == Settings.RouteMode &&
+            !Preferences.NetworkFile().ReadOnly() && Preferences.InterfaceFile().Retryable() &&
+            !Preferences.CanListen(), "partial reload started reception");
+    AdapterLock.reset();
+    Check(!Preferences.ReloadUnavailable() && !Preferences.ReloadUnavailable() && Preferences.Selected() &&
+            !Preferences.CanListen() && FixtureBytes(Target) == Original,
+        "repeated reload enabled the receiver or wrote the network");
+    Preferences.SaveInterface(Win::ReceiverInterfacePreference{
+        "{00000000-0000-0000-0000-000000000001}", *IPv4::Parse("192.168.1.5")});
+    Check(Preferences.CanListen(), "explicit listener enable was not accepted after reload");
+    AdapterLock = Lock(Adapter);
+    Check(Rejected([&] { Preferences.SaveInterface(std::nullopt); }) && !Preferences.CanListen() &&
+            Preferences.InterfaceFile().Retryable() && Preferences.InterfaceFile().ReadOnly(),
+        "failed stop persistence re-enabled reception");
+}
+
+auto VerifyReceiverNetworkConfirmation(const std::filesystem::path& Root)
+    -> void
+{
+    namespace Win = lr::windows;
+    const auto Profile = Root / L"ReceiverData" / L"Machine";
+    Check(std::filesystem::create_directories(Profile), "receiver network fixture already exists");
+    const auto Network = Profile / L"internet.bin";
+    SaveUserSettings(Network, {});
+    const auto Invalid = FixtureBytes(Network);
+    Win::ReceiverPreferences Preferences(Profile, CheckFixturePreferencePaths);
+    const Win::ReceiverInterfacePreference Selection{
+        "{00000000-0000-0000-0000-000000000001}", *IPv4::Parse("192.168.1.15")};
+    Check(!Preferences.CanListen() && Preferences.NetworkFile().NeedsSetup() &&
+            Rejected([&] { Preferences.SaveInterface(Selection); }) &&
+            !std::filesystem::exists(Profile / L"receiver-interface.bin"),
+        "a network fault allowed automatic or manual reception before confirmation");
+    Preferences.SaveNetwork({});
+    Check(Preferences.CanListen() && FixtureBytes(Network) == Invalid,
+        "explicit offline network settings did not unblock the default receiver");
+    Win::InternetSettings Updated;
+    Updated.RouteMode = Win::RouteMode::Relay;
+    const auto Copy = Win::PreferenceFile::RecoveryPath(Network);
+    Win::SaveInternet(Copy, Updated);
+    const auto OtherSave = FixtureBytes(Copy);
+    Check(Rejected([&] { Preferences.SaveNetwork({}); }) && !Preferences.CanListen() &&
+            Preferences.NetworkFile().ReadOnly() && Preferences.ReloadUnavailable() &&
+            Preferences.Network().RouteMode == Updated.RouteMode && !Preferences.CanListen() &&
+            FixtureBytes(Copy) == OtherSave, "a stale save replaced a changed network preference");
+}
+
+auto VerifyMachinePreferences(const std::filesystem::path& Root)
+    -> void
+{
+    namespace Win = lr::windows;
+    VerifyReceiverPreferenceRecovery(Root / L"corrupt");
+    VerifyReceiverNetworkConfirmation(Root / L"network");
+    VerifyReceiverPreferenceLocks(Root / L"locked", false);
+    VerifyReceiverPreferenceLocks(Root / L"locked-copy", true);
+    const auto Data = Root / L"ReceiverData";
+    const auto Profile = Data / L"Machine";
+    Check(std::filesystem::create_directories(Profile), "receiver path fixture already exists");
+    const auto Network = Profile / L"internet.bin";
+    const auto Trust = Profile / L"trust.bin";
+    const auto Recovery = Win::PreferenceFile::RecoveryPath(Network);
+    Check(Rejected([&] { (void)Win::PrepareReceiverProfile(Data); }) &&
+            Rejected([&] { Win::CheckReceiverPreferencePaths(Network); }) &&
+            Rejected([&] { Win::CheckReceiverPreferencePaths(Trust); }) && std::filesystem::is_empty(Profile),
+        "an unprotected profile was accepted or an absent machine identity was recreated");
+    Win::ReceiverPreferences Preferences(Profile, CheckFixturePreferencePaths);
+    std::ofstream(Trust, std::ios::binary) << "preserve trust";
+    std::filesystem::create_hard_link(Trust, Recovery);
+    try
+    {
+        Win::CheckReceiverFile(Recovery);
+        throw std::runtime_error("hard-linked recovery accepted");
+    }
+    catch (const std::runtime_error& Failure)
+    {
+        Check(std::string_view(Failure.what()) == "invalid receiver profile path",
+            "receiver recovery link passed file-type validation");
+    }
+    Check(Rejected([&] { Preferences.SaveNetwork({}); }) && !Preferences.CanListen() &&
+            Preferences.NetworkFile().ReadOnly() && FixtureBytes(Trust) == "preserve trust" &&
+            std::filesystem::hard_link_count(Recovery) == 2 && !std::filesystem::exists(Network),
+        "a link added after loading was modified during save");
+    std::cout << "Machine receiver preferences, locked reload, explicit stop and path checks passed\n";
 }
 
 void VerifyConcurrentIdentity(const std::filesystem::path& Path)
@@ -379,7 +695,13 @@ try
     }
 #ifdef LR_TEST_WINDOWS_CREDENTIALS
     Fixture Fixture;
+    VerifyMachinePreferences(Fixture.Path / "receiver");
+    if (Count == 2 && std::string_view(Args[1]) == "--receiver-preferences")
+    {
+        return 0;
+    }
     VerifyCredentialFailures(Fixture.Path);
+    VerifyPreferenceRecovery(Fixture.Path);
     VerifyConcurrentIdentity(Fixture.Path / "concurrent");
     const auto Host = IdentityStore(Fixture.Path / "host").LoadOrCreate("Host");
     const auto Client = IdentityStore(Fixture.Path / "viewer").LoadOrCreate("Viewer");

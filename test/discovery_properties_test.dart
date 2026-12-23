@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/core/udp_lan_discovery.dart';
+import 'package:paperkite_workspace/mobile/core/udp_lan_discovery.dart';
 
 class _Port extends Fake implements RawDatagramSocket {
   _Port([this.FailAt = '']);

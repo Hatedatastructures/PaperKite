@@ -93,6 +93,7 @@ namespace
         const auto Main = MakeWindow(Win::WorkspaceWindowTitle);
         const auto Receiver = MakeWindow(Win::ReceiverWindowTitle);
         Require(Main && Receiver, "could not create fixture windows");
+        Require(Win::InstalledReceiverWindow() == Receiver, "receiver lookup did not select the fixture");
         ReceiverView HomePage(Main);
         ReceiverView ReceiverPage(Receiver);
         View MainView{&HomePage, false};
@@ -108,8 +109,9 @@ namespace
         PostMessageW(Receiver, WM_CLOSE, 0, 0);
         WaitFor(OnMain, "leaving the receiver view did not restore the main window");
 
+        Require(SetWindowTextW(Main, Win::LegacyWorkspaceWindowTitle) != FALSE, "could not set legacy title");
         Require(HomePage.Open(), "could not reopen protected receiver view");
-        WaitFor(IsReceiving, "reopening the receiver view did not hide the main window");
+        WaitFor(IsReceiving, "receiver view did not hide the legacy workspace");
         DestroyWindow(Receiver);
         WaitFor(OnMain, "losing the receiver window did not restore the main window");
         DestroyWindow(Main);

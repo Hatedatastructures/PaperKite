@@ -33,6 +33,9 @@ namespace lr::windows
         bool PhoneReady = false;
         /** @brief Android 设备的可选商品名，Name 仍保留可用于 USB 匹配的原始型号。 */
         std::string MarketName{};
+        /** @brief 来自当前可见 Tailscale 节点的单播应答，不授予同网账号或免配对权限。 */
+        bool Tailnet = false;
+        auto operator==(const DiscoveredDevice&) const -> bool = default;
     };
 
     class DiscoveryService

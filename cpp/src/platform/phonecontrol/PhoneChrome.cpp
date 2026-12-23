@@ -57,7 +57,7 @@ namespace lr::phone::detail
 
     PhoneChrome::~PhoneChrome()
     {
-        for (auto Font : {Text_, Small_, Icons_, Symbols_})
+        for (auto Font : {Text_, Small_})
         {
             DeleteObject(Font);
         }
@@ -68,38 +68,50 @@ namespace lr::phone::detail
         return MulDiv(Dip, Dpi_, 96);
     }
 
+    auto PhoneChrome::ApplyTheme(bool DarkTheme)
+        -> void
+    {
+        Dark_ = DarkTheme;
+        if (!Owner_)
+        {
+            return;
+        }
+        const bool Contrast = Style::HighContrast();
+        Colors_ = Style::SelectSessionPalette(Dark_, Contrast);
+        const BOOL Dark = Dark_ && !Contrast;
+        const DWORD Corner = 2;
+        Transparent_ = !Contrast && Style::SystemTransparencyEnabled();
+        const DWORD Material = Transparent_ ? 2 : 1;
+        DwmSetWindowAttribute(Owner_, 20, &Dark, sizeof(Dark));
+        DwmSetWindowAttribute(Owner_, 33, &Corner, sizeof(Corner));
+        Glass_ = SUCCEEDED(DwmSetWindowAttribute(Owner_, 38, &Material, sizeof(Material))) && Material == 2;
+        const MARGINS Insets{0, 0, Glass_ ? Px(Top) : 1, Glass_ ? Px(Dock) : 0};
+        Glass_ = SUCCEEDED(DwmExtendFrameIntoClientArea(Owner_, &Insets)) && Glass_;
+        InvalidateRect(Owner_, nullptr, FALSE);
+        for (auto* Menu : {&Main_, &Sub_})
+        {
+            if (Menu->Window && IsWindowVisible(Menu->Window))
+            {
+                ApplyPanelTheme(*Menu);
+                InvalidateRect(Menu->Window, nullptr, FALSE);
+            }
+        }
+    }
+
     auto PhoneChrome::Configure(HWND Owner, UINT Dpi) -> void
     {
         Owner_ = Owner;
         Dpi_ = Dpi ? Dpi : 96;
         Hide();
-        const bool Contrast = Style::HighContrast();
-        Colors_ = Style::SelectSessionPalette(Dark_, Contrast);
-        if (!Contrast)
-        {
-            Colors_.Chrome = Style::Tint(Dark_ ? 0x1C1F26 : 0xEDF2FA);
-        }
-        const BOOL Dark = Dark_ && !Contrast;
-        const DWORD Corner = 2;
-        const DWORD Material = !Contrast && Style::SystemTransparencyEnabled() ? 2 : 1;
-        DwmSetWindowAttribute(Owner, 20, &Dark, sizeof(Dark));
-        DwmSetWindowAttribute(Owner, 33, &Corner, sizeof(Corner));
-        Glass_ = SUCCEEDED(DwmSetWindowAttribute(Owner, 38, &Material, sizeof(Material))) && Material == 2;
-        const MARGINS Insets{0, 0, Glass_ ? Px(Top) : 1, Glass_ ? Px(Dock) : 0};
-        Glass_ = SUCCEEDED(DwmExtendFrameIntoClientArea(Owner, &Insets)) && Glass_;
+        ApplyTheme(Dark_);
         const auto Font = [&](HFONT& Target, int Size, const wchar_t* Family)
         {
             DeleteObject(Target);
             Target = CreateFontW(-Px(Size), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, Family);
         };
-        Font(Text_, 14, L"Segoe UI");
-        Font(Small_, 13, L"Segoe UI");
-        Font(Symbols_, 15, L"Segoe Fluent Icons");
-        if (Style::HasSessionIcons())
-        {
-            Font(Icons_, 16, L"lucide");
-        }
+        Font(Text_, 14, L"Microsoft YaHei UI");
+        Font(Small_, 12, L"Microsoft YaHei UI");
         if (!Tips_)
         {
             Tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
@@ -178,49 +190,6 @@ namespace lr::phone::detail
         return Point.y < Px(Top) && Hit(Point.x, Point.y) == Action::None ? HTCAPTION : HTCLIENT;
     }
 
-    auto PhoneChrome::Icon(Canvas& Bar, RECT Box, wchar_t Glyph, COLORREF Ink) const -> void
-    {
-        const bool Lucide = Icons_ && Glyph < 0xe700;
-        if (!Lucide)
-        {
-            switch (Glyph)
-            {
-            case 0xe181:
-                Glyph = 0xe70a;
-                break;
-            case 0xe166:
-                Glyph = 0xe8ea;
-                break;
-            case 0xe120:
-                Glyph = 0xe7f4;
-                break;
-            case 0xe299:
-                Glyph = 0xe9e9;
-                break;
-            case 0xe0f9:
-                Glyph = 0xe91b;
-                break;
-            case 0xe038:
-                Glyph = 0xe9d9;
-                break;
-            case 0xe104:
-                Glyph = 0xe80a;
-                break;
-            case 0xe148:
-                Glyph = 0xe72c;
-                break;
-            case 0xe3eb:
-                Glyph = 0xe77f;
-                break;
-            case 0xe0fe:
-                Glyph = 0xe946;
-                break;
-            }
-        }
-        const wchar_t Mark[]{Glyph, 0};
-        Bar.RenderText(Owner_, Lucide ? Icons_ : Symbols_, Mark, Box, Ink, Line | DT_CENTER);
-    }
-
     auto PhoneChrome::Paint(HDC Dc) const -> void
     {
         if (Buttons_.empty() || Width_ < 1)
@@ -267,7 +236,9 @@ namespace lr::phone::detail
         }
         const bool Tablet =
             Name_.find(L"平板") != std::wstring::npos || Name_.find(L"Pad") != std::wstring::npos;
-        Icon(Bar, {Px(10), 0, Px(29), H}, Virtual ? 0xe120 : Tablet ? 0xe181 : 0xe166, Colors_.Accent);
+        const auto Device = Virtual ? Symbol::Display : Tablet ? Symbol::Tablet : Symbol::Phone;
+        Style::SessionMark(Bar, {Px(10), 0, Px(28), H}, Px(16)).Draw(Device, Colors_.Muted,
+            Colors_.Contrast ? Colors_.Text : Colors_.Accent);
         const bool Notice = !Active || State_.StatusText.starts_with(L"手机端异常");
         const auto& Title = Notice && !State_.StatusText.empty() ? State_.StatusText : Name_;
         Bar.RenderText(Owner_, Small_, Title.c_str(), {Px(36), 0, Control.left - Px(Space + 8), H},
@@ -284,15 +255,19 @@ namespace lr::phone::detail
             auto R = Item.Box;
             const bool Hot = Hover == Item.Id || Press == Item.Id ||
                 (Item.Id == Action::Control && IsWindowVisible(Main_.Window));
-            const bool Danger = Hot && Item.Id == Action::Close;
-            const auto Ink = Danger ? RGB(255, 255, 255) : Colors_.Text;
+            const bool Danger = Hot && Item.Id == Action::Close && !Colors_.Contrast;
+            const auto Ink = Colors_.RowInk(Hot, Danger ? RGB(255, 255, 255) : Colors_.Text);
             if (Hot)
             {
                 InflateRect(&R, -Px(3), -Px(4));
-                Bar.FillRoundRect(R, static_cast<float>(Px(5)), Danger ? RGB(196, 43, 28) : Colors_.Text,
-                    Danger                 ? 255
-                        : Press == Item.Id ? 32
-                                           : 18);
+                if (Danger)
+                {
+                    Bar.FillRoundRect(R, static_cast<float>(Px(5)), RGB(196, 43, 28), 255);
+                }
+                else
+                {
+                    Style::HighlightRow(Bar, R, static_cast<float>(Px(5)), Colors_, Press == Item.Id);
+                }
             }
             const float X = (Item.Box.left + Item.Box.right) * .5f;
             const float Y = H * .5f;
@@ -302,7 +277,8 @@ namespace lr::phone::detail
             if (Item.Id == Action::Control)
             {
                 const int Left = Item.Box.left;
-                Icon(Bar, {Left + Px(9), 0, Left + Px(27), H}, 0xe299, Ink);
+                Style::SessionMark(Bar, {Left + Px(9), 0, Left + Px(27), H}, Px(16))
+                    .Draw(Symbol::Controls, Ink, Colors_.Contrast ? Ink : Colors_.Accent);
                 if (Width_ >= Px(FullControlWidth))
                 {
                     Bar.RenderText(Owner_, Small_, L"控制中心", {Left + Px(32), 0, Item.Box.right, H}, Ink,
@@ -335,23 +311,25 @@ namespace lr::phone::detail
     auto PhoneChrome::DrawDock(Canvas& Bar) const -> void
     {
         const int H = Px(Dock);
-        const COLORREF Ink = State_.Connected ? Colors_.Text : Colors_.Disabled;
         for (const auto& Item : Buttons_)
         {
             if (Item.Id < Action::Back)
                 continue;
             RECT Box{Item.Box.left, 0, Item.Box.right, H};
-            if (Item.Id == Hover || Item.Id == Press)
+            const bool Highlighted = State_.Connected && (Item.Id == Hover || Item.Id == Press);
+            const auto Ink = Colors_.RowInk(Highlighted, State_.Connected ? Colors_.Text : Colors_.Disabled);
+            const auto Accent = State_.Connected && !Colors_.Contrast ? Colors_.Accent : Ink;
+            if (Highlighted)
             {
                 RECT Hot = Box;
                 InflateRect(&Hot, -Px(2), -Px(5));
-                Bar.FillRoundRect(Hot, static_cast<float>(Px(5)), Ink, Item.Id == Press ? 32 : 16);
+                Style::HighlightRow(Bar, Hot, static_cast<float>(Px(5)), Colors_, Item.Id == Press);
             }
             const float X = (Box.left + Box.right) * .5f;
             const float Y = H * .5f;
             const float S = Px(10) * .5f;
             const auto Stroke = [&](float A, float B, float C, float D)
-            { Bar.StrokeLine(X + A * S, Y + B * S, X + C * S, Y + D * S, Px(10) * .09f, Ink); };
+            { Bar.StrokeLine(X + A * S, Y + B * S, X + C * S, Y + D * S, Px(10) * .11f, Ink); };
             switch (Item.Id)
             {
             case Action::Back:
@@ -361,7 +339,7 @@ namespace lr::phone::detail
             case Action::Home:
                 if (State_.VirtualDisplayActive)
                 {
-                    Icon(Bar, Box, 0xe104, Ink);
+                    Style::SessionMark(Bar, Box, Px(16)).Draw(Symbol::Apps, Ink, Accent);
                 }
                 else
                 {
@@ -377,7 +355,8 @@ namespace lr::phone::detail
                     Stroke(I, -1, I, 1);
                 break;
             case Action::Down:
-                Bar.FillRoundRect({Box.left - Px(6), Px(12), Box.left - Px(6) + 1, H - Px(12)}, 0, Ink, 48);
+                Bar.FillRoundRect({Box.left - Px(6), Px(12), Box.left - Px(6) + 1, H - Px(12)}, 0,
+                    Colors_.Edge, Colors_.Contrast ? 255 : 155);
                 [[fallthrough]];
             case Action::Up:
                 Stroke(-1.35f, -.5f, -.85f, -.5f);
@@ -386,12 +365,15 @@ namespace lr::phone::detail
                 Stroke(-.2f, 1.15f, -.85f, .5f);
                 Stroke(-.85f, .5f, -1.35f, .5f);
                 Stroke(-1.35f, .5f, -1.35f, -.5f);
-                Stroke(.45f, 0, 1.45f, 0);
+                Bar.StrokeLine(X + .45f * S, Y, X + 1.45f * S, Y, Px(10) * .11f, Accent);
                 if (Item.Id == Action::Up)
-                    Stroke(.95f, -.5f, .95f, .5f);
+                {
+                    Bar.StrokeLine(X + .95f * S, Y - .5f * S, X + .95f * S, Y + .5f * S,
+                        Px(10) * .11f, Accent);
+                }
                 break;
             case Action::Paste:
-                Icon(Bar, Box, 0xe3eb, Ink);
+                Style::SessionMark(Bar, Box, Px(16)).Draw(Symbol::Clipboard, Ink, Accent);
                 break;
             default:
                 break;
@@ -409,14 +391,14 @@ namespace lr::phone::detail
         {
             if (V)
             {
-                return {{Action::Landscape, L"横屏", L"1920 × 1080", 0, Preset_ == 0},
-                    {Action::Wide, L"宽屏", L"2160 × 1344", 0, Preset_ == 1},
-                    {Action::Portrait, L"竖屏", L"1080 × 2160", 0, Preset_ == 2}};
+                return {{Action::Landscape, L"横屏", L"1920 × 1080", Symbol::None, Preset_ == 0},
+                    {Action::Wide, L"宽屏", L"2160 × 1344", Symbol::None, Preset_ == 1},
+                    {Action::Portrait, L"竖屏", L"1080 × 2160", Symbol::None, Preset_ == 2}};
             }
-            return {{Action::Auto, L"自动", L"跟随窗口", 0, Quality_ == MirrorQuality::Automatic},
-                {Action::Native, L"原画", Limited ? L"已降载，点击重试" : L"原始分辨率", 0,
+            return {{Action::Auto, L"自动", L"跟随窗口", Symbol::None, Quality_ == MirrorQuality::Automatic},
+                {Action::Native, L"原画", Limited ? L"已降载，点击重试" : L"原始分辨率", Symbol::None,
                     Quality_ == MirrorQuality::Native && !Limited},
-                {Action::High, L"2K 高帧", L"流畅优先", 0, Quality_ == MirrorQuality::HighFps}};
+                {Action::High, L"2K 高帧", L"流畅优先", Symbol::None, Quality_ == MirrorQuality::HighFps}};
         }
         if (Parent == Action::Rate)
         {
@@ -424,7 +406,7 @@ namespace lr::phone::detail
             for (auto [Id, Fps] : {std::pair{Action::Fps144, 144}, {Action::Fps120, 120}, {Action::Fps90, 90},
                      {Action::Fps60, 60}})
             {
-                List.push_back({Id, std::to_wstring(Fps) + L" 帧/秒", L"", 0, T.TargetFpsSetting == Fps});
+                List.push_back({Id, std::to_wstring(Fps) + L" 帧/秒", L"", Symbol::None, T.TargetFpsSetting == Fps});
             }
             return List;
         }
@@ -435,7 +417,7 @@ namespace lr::phone::detail
             std::swprintf(Mbps, std::size(Mbps), L"%.1f Mbps", T.BitrateMbps);
             std::vector<Row> Details{{Action::None, L"接收帧率", Rate(T.Fps)}, {Action::None, L"呈现帧率", Rate(T.PresentFps)},
                 {Action::None, L"往返延迟", T.RttMs < 0 ? L"—" : std::to_wstring(T.RttMs) + L" ms"},
-                {Action::None, L"实时码率", Mbps}, {Action::None, L"视频尺寸", Size, 0, false, true},
+                {Action::None, L"实时码率", Mbps}, {Action::None, L"视频尺寸", Size, Symbol::None, false, true},
                 {Action::None, L"视频编码", T.IsHevc ? L"H.265" : L"H.264"},
                 {Action::None, L"连接方式", T.UsbFastPath ? L"USB" : T.UdpActive ? L"局域网 UDP" : L"局域网 TCP"}};
             if (T.UdpActive)
@@ -448,30 +430,30 @@ namespace lr::phone::detail
         std::vector<Row> List;
         if (!V && (T.CanDim || T.CanScreenOff || T.Dim || T.ScreenOff))
         {
-            List.push_back({Action::Normal, L"正常亮屏", L"", 0, !T.ScreenOff && !T.Dim});
+            List.push_back({Action::Normal, L"正常亮屏", L"", Symbol::None, !T.ScreenOff && !T.Dim});
             if (T.CanDim || T.Dim)
             {
-                List.push_back({Action::Dim, L"最低亮度", L"保持亮屏", 0, T.Dim && !T.ScreenOff});
+                List.push_back({Action::Dim, L"最低亮度", L"保持亮屏", Symbol::None, T.Dim && !T.ScreenOff});
             }
             if (T.CanScreenOff || T.ScreenOff)
             {
-                List.push_back({Action::Off, L"真息屏", L"可能降帧", 0, T.ScreenOff});
+                List.push_back({Action::Off, L"真息屏", L"可能降帧", Symbol::None, T.ScreenOff});
             }
         }
         const auto Mode = Limited ? L"原画 · 已降载" : Quality_ == MirrorQuality::Automatic ? L"自动"
             : Quality_ == MirrorQuality::Native                ? L"原画"
                                                                : L"2K 高帧";
         List.push_back(
-            {Action::Quality, V ? L"虚拟屏尺寸" : L"画质", V ? Size : Mode, 0xe0f9, false, !List.empty()});
-        List.push_back({Action::Rate, L"目标帧率", std::to_wstring(T.TargetFpsSetting) + L" 帧/秒", 0xe038});
+            {Action::Quality, V ? L"虚拟屏尺寸" : L"画质", V ? Size : Mode, Symbol::Picture, false, !List.empty()});
+        List.push_back({Action::Rate, L"目标帧率", std::to_wstring(T.TargetFpsSetting) + L" 帧/秒", Symbol::Rate});
         List.push_back({Action::Audio, L"声音", T.AudioEnabled ? L"播放中" : L"已静音",
-            static_cast<wchar_t>(T.AudioEnabled ? 0xe767 : 0xe74f)});
+            T.AudioEnabled ? Symbol::Audio : Symbol::Muted});
         List.push_back({Action::Virtual, V ? L"返回主屏" : L"切换到虚拟屏", L"",
-            static_cast<wchar_t>(V ? 0xe166 : 0xe120), false, true});
+            V ? Symbol::Phone : Symbol::Display, false, true});
         if (V)
-            List.push_back({Action::Apps, L"启动应用", L"", 0xe104});
-        List.push_back({Action::Refresh, L"刷新画面", L"", 0xe148});
-        List.push_back({Action::Stats, L"连接详情", Rate(T.PresentFps >= 0 ? T.PresentFps : T.Fps), 0xe0fe,
+            List.push_back({Action::Apps, L"启动应用", L"", Symbol::Apps});
+        List.push_back({Action::Refresh, L"刷新画面", L"", Symbol::Refresh});
+        List.push_back({Action::Stats, L"连接详情", Rate(T.PresentFps >= 0 ? T.PresentFps : T.Fps), Symbol::Info,
             false, true});
         return List;
     }
@@ -504,7 +486,7 @@ namespace lr::phone::detail
     {
         RECT Client{};
         GetClientRect(Menu.Window, &Client);
-        Canvas Surface(Dc, Client.right, Client.bottom, Glass_, Colors_.Field);
+        Canvas Surface(Dc, Client.right, Client.bottom, Style::MenuBackground(Colors_, Menu.Acrylic));
         for (int I = 0; I < static_cast<int>(Menu.Rows.size()); ++I)
         {
             const auto& Entry = Menu.Rows[I];
@@ -512,29 +494,34 @@ namespace lr::phone::detail
             if (Entry.Group)
             {
                 const int Y = Box.top - Px(5);
-                Surface.FillRoundRect({Px(12), Y, Client.right - Px(12), Y + 1}, 0, Colors_.Text, 28);
+                Style::MenuDivider(Surface, Px(5), Y, Colors_);
             }
-            if (I == Menu.Hot && Entry.Id != Action::None)
+            const bool Highlighted = I == Menu.Hot && Entry.Id != Action::None;
+            const auto Ink = Colors_.RowInk(Highlighted, Colors_.Text);
+            const auto Muted = Style::MenuSecondary(Colors_, Highlighted);
+            if (Highlighted)
             {
-                Surface.FillRoundRect(Box, static_cast<float>(Px(5)), Colors_.Text,
-                    Menu.Pressed == I ? 26 : 15);
+                Style::HighlightRow(Surface, Box, static_cast<float>(Px(4)), Colors_, Menu.Pressed == I);
             }
-            RECT Mark{Px(13), Box.top, Px(33), Box.bottom};
-            if (Entry.Icon)
-                Icon(Surface, Mark, Entry.Icon, Colors_.Text);
+            if (Entry.Icon != Symbol::None)
+            {
+                const RECT Mark{Px(16), Box.top, Px(32), Box.bottom};
+                Style::SessionMark(Surface, Mark, Px(16)).Draw(Entry.Icon, Muted,
+                    Colors_.Contrast ? Ink : Colors_.Accent);
+            }
             if (Entry.Checked)
             {
-                Surface.FillCircle(Px(23) * 1.f, (Box.top + Box.bottom) * .5f, Px(4) * .5f, Colors_.Text);
+                Surface.FillCircle(Px(24) * 1.f, (Box.top + Box.bottom) * .5f, Px(4) * .5f, Muted);
             }
             if (HasChildren(Entry.Id))
             {
-                Surface.RenderText(Owner_, Text_, L"›", {Px(224), Box.top, Px(242), Box.bottom},
-                    Colors_.Muted, Line | DT_CENTER);
+                const RECT Arrow{Px(224), Box.top, Px(242), Box.bottom};
+                Style::SessionMark(Surface, Arrow, Px(16)).Draw(Symbol::Chevron, Muted, Muted);
             }
-            Box.left = Px(Entry.Id == Action::None ? 16 : 40);
+            Box.left = Px(Entry.Id == Action::None ? 16 : 42);
             Box.right = Px(HasChildren(Entry.Id) ? 222 : 235);
-            Surface.RenderText(Owner_, Text_, Entry.Label.c_str(), Box, Colors_.Text, Line);
-            Surface.RenderText(Owner_, Small_, Entry.Value.c_str(), Box, Colors_.Muted, Line | DT_RIGHT);
+            Surface.RenderText(Owner_, Text_, Entry.Label.c_str(), Box, Ink, Line);
+            Surface.RenderText(Owner_, Small_, Entry.Value.c_str(), Box, Muted, Line | DT_RIGHT);
         }
         Surface.BlitTo(Dc, 0, 0);
     }
@@ -544,6 +531,13 @@ namespace lr::phone::detail
         POINT At{std::max<int>(Buttons_[3].Box.right, std::min(Width_, Px(258))), Px(Top)};
         ClientToScreen(Owner_, &At);
         return At;
+    }
+
+    auto PhoneChrome::ApplyPanelTheme(Panel& Menu) const
+        -> void
+    {
+        Menu.Acrylic = Style::ApplyWin11PopupMaterial(Menu.Window, Dark_ && !Colors_.Contrast, Transparent_,
+            Colors_.Contrast ? DWMWA_COLOR_DEFAULT : Colors_.Edge);
     }
 
     auto PhoneChrome::Show(Panel& Menu, POINT At) -> void
@@ -562,12 +556,12 @@ namespace lr::phone::detail
             }();
             if (!Class)
                 return;
-            Menu.Window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, PopupClass, L"控制中心",
-                WS_POPUP, At.x, At.y, 1, 1, Owner_, nullptr, GetModuleHandleW(nullptr), &Menu);
+            Menu.Window = CreateWindowExW(Style::MenuExtendedStyle, PopupClass, L"控制中心",
+                Style::MenuWindowStyle, At.x, At.y, 1, 1, Owner_, nullptr, GetModuleHandleW(nullptr), &Menu);
             if (!Menu.Window)
                 return;
         }
-        Style::ApplyWin11PopupMaterial(Menu.Window, Dark_, Glass_, Colors_.Edge);
+        ApplyPanelTheme(Menu);
         MONITORINFO Monitor{sizeof(Monitor)};
         GetMonitorInfoW(MonitorFromPoint(At, MONITOR_DEFAULTTONEAREST), &Monitor);
         const auto& Work = Monitor.rcWork;
@@ -741,10 +735,12 @@ namespace lr::phone::detail
         if (!Menu)
             return DefWindowProcW(Window, Msg, W, L);
         auto& Chrome = *Menu->Chrome;
+        if (const auto Result = Style::MenuFrame(Window, Msg, W, L, Menu->Acrylic))
+        {
+            return *Result;
+        }
         switch (Msg)
         {
-        case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {

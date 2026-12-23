@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -15,6 +16,46 @@ namespace
 {
 
     namespace win = lr::windows;
+
+    // 使用观看目标的指纹关联快照。设备可以有备注，名称也可能重名。
+    // 不把发现包、历史连接或尚未完成的协商作为已建立链路上报。
+    [[nodiscard]] auto ViewerLink(const win::SessionInfo& Info,
+        const std::optional<workspace::ViewerTarget>& Target, const win::TailnetSnapshot& Tailnet)
+        -> workspace::Value
+    {
+        if (Info.Hosting || Info.Phase != lr::Phase::Streaming || !Info.Generation ||
+            Info.Origin == win::ConnectionOrigin::Assistance)
+        {
+            return {};
+        }
+        if (Info.Tool == win::SessionTool::Files && Info.FilePeer)
+        {
+            return workspace::EncodeMap({{"id", lr::Hex(*Info.FilePeer)},
+                {"route", Info.TailnetPeer.Value ? Tailnet.RouteText(Info.TailnetPeer) :
+                    std::string(Info.Proxied ? "代理 · 自建中继" :
+                    Info.SignalingViaHub ? "自建中继" : "局域网直连")}});
+        }
+        if (!Target || Target->AssistanceKey)
+        {
+            return {};
+        }
+        const auto Rtt = [](double Value)
+        {
+            return Value >= 0 && std::isfinite(Value) ? std::round(Value * 100.0) / 100.0 : -1.0;
+        };
+        return workspace::EncodeMap({
+            {"id", lr::Hex(Target->Peer)},
+            {"route", Info.Proxied ? std::string("代理 · TURN TLS") : Info.TailnetPeer.Value
+                    ? Tailnet.RouteText(Info.TailnetPeer) : win::Utf8(win::RouteText(Info.Route))},
+            {"mediaRttMs", Rtt(Info.Video.MediaRttMs)},
+            {"fastInput", Info.FastInputActive},
+            {"inputRttMs", Info.FastInputActive ? Rtt(Info.InputRttMs) : -1.0},
+            {"width", static_cast<int>(Info.Video.Width)},
+            {"height", static_cast<int>(Info.Video.Height)},
+            {"fps", std::isfinite(Info.ReceiveFps)
+                ? static_cast<int>(std::round(std::clamp(Info.ReceiveFps, 0.0, 1000.0))) : 0},
+        });
+    }
 
     [[nodiscard]] auto FormatSelectedQualityTier(const win::SessionInfo& Info)
         -> std::wstring_view
@@ -70,7 +111,13 @@ auto WorkspaceBridge::State::WithMachineReceiver(win::DesktopState Current) cons
     }
     const auto& Reception = Managed_->State;
     Current.Accepting = Reception.Accepting;
+    if (!MachineIdentity_ || !Managed_->CanManage)
+    {
+        // 个人主控不合并机器配对、添加码、网络及授权请求。
+        return Current;
+    }
     Current.LanListening = Reception.LanListening;
+    Current.TailnetNetwork = Reception.TailnetNetwork;
     Current.HubOnline = Current.HubOnline || Reception.HubOnline;
     Current.Network = Reception.Network;
     Current.UnattendedAccessEnabled = Reception.UnattendedAccessEnabled;
@@ -89,17 +136,13 @@ auto WorkspaceBridge::State::WithMachineReceiver(win::DesktopState Current) cons
         Current.Session = Reception.Session;
     }
     win::runtime::MergeReceiverPeers(Current.Peers, Reception.Peers);
-    if (!Managed_->CanManage && Current.Status.empty() && LocalStatus_.empty())
-    {
-        Current.Status = "当前 Windows 帐户未获本机接收管理授权。";
-    }
     return Current;
 }
 
 auto WorkspaceBridge::State::LanPairingRestricted(const win::DesktopState& Current) const
     -> bool
 {
-    if (!Receiver_)
+    if (!Receiver_ || Current.TailnetNetwork)
     {
         return false;
     }
@@ -126,7 +169,7 @@ auto WorkspaceBridge::State::FindNearby(const std::vector<win::DiscoveredDevice>
 auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
     -> workspace::List
 {
-    auto Rows = win::runtime::DeviceRows(Current, Service_->Fingerprint(), Discovery_->Devices(),
+    auto Rows = win::runtime::DeviceRows(Current, Service_->Fingerprint(), NearbyDevices(),
         Networks_, Preferences_);
     workspace::List Result;
     Result.reserve(Rows.size());
@@ -145,10 +188,14 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
     using workspace::Value;
 
     const auto& Session = Current.Session;
-    List Interfaces;
+    List Interfaces, MeshInterfaces;
     for (const auto& Network : Networks_)
     {
         Interfaces.emplace_back(Network.Address.Str());
+        if (Network.Mesh)
+        {
+            MeshInterfaces.emplace_back(Network.Address.Str());
+        }
     }
     const auto Selected = Current.Network ? Current.Network->Address.Str()
         : Networks_.empty()               ? std::string{}
@@ -176,22 +223,69 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
     Display.cbSize = sizeof(Display);
     GetMonitorInfoW(Monitor, &Display);
     const auto LocalFingerprint = Service_->Fingerprint();
+    List Recovered;
+    const auto Note = [&Recovered](const win::PreferenceFile& File, std::string Name)
+    {
+        if (!File.Recovered())
+            return;
+        if (File.Error())
+            Name += "（Windows 错误 " + std::to_string(File.Error()) + "）";
+        Recovered.emplace_back(std::move(Name));
+    };
+    Note(DeviceFile_, "设备备注和置顶");
+    Note(SessionFile_, "会话界面");
+    Note(AppearanceFile_, "窗口主题");
+    if (!MachineIdentity_)
+    {
+        Note(NetworkFile_, "个人网络偏好");
+    }
+    const bool Manager = MachineIdentity_ && Managed_ && Managed_->CanManage;
+    const bool NetworkReadOnly = MachineIdentity_
+        ? !Manager || Managed_->NetworkReadOnly || (NetworkUnavailable_ && !Managed_->NetworkNeedsSetup)
+        : NetworkFile_.ReadOnly();
+    if (Manager && NetworkUnavailable_)
+    {
+        Recovered.emplace_back("接收服务网络设置");
+    }
+    if (Manager && Managed_->InterfaceNeedsSetup)
+    {
+        Recovered.emplace_back("接收服务网卡设置");
+    }
     return workspace::EncodeMap({
         {"machine", Machine_},
+        {"recoveredPreferences", std::move(Recovered)},
+        {"networkUnavailable", NetworkUnavailable_},
+        {"networkReadOnly", NetworkReadOnly},
+        {"tailnet", workspace::EncodeMap({{"enabled", Internet_.TailnetEnabled},
+            {"state", Tailnet_.Status.State}, {"count", static_cast<int>(Tailnet_.Devices.size())},
+            {"listening", Current.TailnetNetwork && Tailnet_.Network &&
+                Current.TailnetNetwork->Address == Tailnet_.Network->Address}})},
+        {"interfaceNeedsSetup", Manager && Managed_->InterfaceNeedsSetup},
+        {"interfaceReadOnly", Manager && Managed_->InterfaceReadOnly},
+        {"preferencesLocked", DeviceFile_.ReadOnly() || SessionFile_.ReadOnly() ||
+                (AppearanceFile_.Recovered() && AppearanceFile_.ReadOnly()) ||
+                NetworkReadOnly || (Manager && Managed_->InterfaceReadOnly)},
+        {"personalControl", PersonalMode_ || (MachineAgent_ && !MachineIdentity_ && Managed_ && Managed_->CanManage)},
+        {"receiverManaged", MachineAgent_},
+        {"accountSyncPending", MachineIdentity_ && (AccountSyncPending_ || SignOutRequested_) &&
+                (!Manager || NextAccountRetry_ != lr::Clock::time_point{})},
+        {"supportsDeviceWallpaper", !Receiver_ && (!MachineIdentity_ || Manager)},
         {"devices", Devices(Current)},
         {"interfaces", std::move(Interfaces)},
+        {"meshInterfaces", std::move(MeshInterfaces)},
         {"interface", Selected},
         {"accepting", Current.Accepting},
+        {"lanListening", Current.LanListening},
         {"receiverStateAvailable", !MachineAgent_ || Managed_.has_value()},
-        {"canManageReceiver", !MachineAgent_ || (Managed_ && Managed_->CanManage)},
+        {"canManageReceiver", !MachineAgent_ || Manager},
         {"installedReception", InstalledReception_ && !MachineAgent_},
         {"installedReceiverAvailable", HasInstalledReceiver_ && !MachineAgent_},
-        {"supportsUnattendedAccess", Receiver_ || (Managed_ && Managed_->CanManage)},
+        {"supportsUnattendedAccess", Receiver_ || Manager},
         {"unattendedAccessEnabled", Current.UnattendedAccessEnabled},
         {"trustedLanDirectEnabled", Current.TrustedLanDirectEnabled},
         {"accessPasswordEnabled", Current.AccessPasswordEnabled},
         {"accessLocked", Current.AccessLocked},
-        {"supportsSecureDesktop", Managed_ && Managed_->CanManage},
+        {"supportsSecureDesktop", Manager},
         {"secureDesktopEnabled", Current.SecureDesktopEnabled},
         {"lanPairingRestricted", LanPairingRestricted(Current)},
         // 安装版代理的 PAIR LAN 使用固定的短期码，便携版可指定有效期。
@@ -207,18 +301,26 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
         {"active", Session.Phase != lr::Phase::Disconnected},
         {"hosting", Session.Hosting},
         {"filesOnly", Session.Tool == win::SessionTool::Files},
+        {"supportsFileSessions", !Receiver_},
         {"viewOnly", Session.Tool == win::SessionTool::View},
         {"session", win::Utf8(win::PhaseText(Session.Phase)) + " · " + Session.Peer},
+        {"viewerLink", ViewerLink(Session, Target_, Tailnet_)},
         {"phase", workspace::PhaseName(Phase)},
         {"generation", static_cast<std::int64_t>(Session.Generation)},
         {"adding", Current.Adding},
         {"pairedDevice", Current.PairedDevice},
+        {"pairRequestId", Current.PairRequestId},
+        {"pairedId", Current.PairedId},
         {"errorCode", Current.StatusCode},
         {"clipboardSupported", Session.ClipboardSupported},
         {"clipSupported", Session.ClipboardSupported},
         {"clipAllowed", Session.ClipboardAllowed},
         {"inputBlocked", Session.InputBlocked},
         {"fileEnabled", Session.File.Available},
+        {"fileReceiving", FileReceiving_},
+        {"fileReceiveOnly", MachineIdentity_ && Session.Hosting},
+        {"reportAllowed", ReportAllowed_},
+        {"supportsConnectionHistory", !Receiver_},
         {"file", workspace::EncodeFile(Session.File)},
         {"hostAudio", HostAudio_},
         {"virtualDisplay", VirtualAllowed_},
@@ -229,6 +331,10 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
         {"sessionPreferences", workspace::EncodeSessionPreferences(SessionUi_)},
         {"quality", workspace::EncodeQuality(DefaultQuality_, DefaultPolicy_)},
         {"sessionQuality", workspace::EncodeQuality(Session.ConfiguredVideo, Session.ConfiguredPolicy)},
+        {"damageSupported", Session.DamageSupported},
+        {"recording", Session.Recording},
+        {"videoTransition", Session.VideoTransition},
+        {"qualityFallback", Session.QualityFallback},
         {"localQualityPath", Session.LocalQualityPath},
         {"wirelessDisplay", Session.Hosting && Session.WirelessDisplay},
         {"clipboardItem",
@@ -286,6 +392,8 @@ auto WorkspaceBridge::State::QualitySnapshot() const
         {"phase", workspace::PhaseName(Info.Phase)},
         {"generation", static_cast<std::int64_t>(Info.Generation)},
         {"sessionQuality", workspace::EncodeQuality(Info.ConfiguredVideo, Info.ConfiguredPolicy)},
+        {"damageSupported", Info.DamageSupported},
+        {"recording", Info.Recording},
         {"localQualityPath", Info.LocalQualityPath},
         {"sourceWidth", static_cast<int>(Info.SourceWidth)},
         {"sourceHeight", static_cast<int>(Info.SourceHeight)},
@@ -321,6 +429,15 @@ auto WorkspaceBridge::State::BuildSessionDetails() const
     if (Info.ConfiguredPolicy.SizeMode == lr::VideoSizeMode::Fixed)
     {
         Detail << L" · " << Requested.MaxWidth << L" × " << Requested.MaxHeight;
+    }
+    if (Info.ConfiguredPolicy.DataSaver)
+    {
+        Detail << L"\r\n省流模式   ";
+        if (!Info.DamageSupported) Detail << L"对端版本不支持，请更新被控端";
+        else if (Info.Recording) Detail << L"录制期间暂停";
+        else if (!Info.Video.DynamicSaver) Detail << L"等待对端应用";
+        else if (!Info.Video.RegionsEnabled) Detail << L"静止画面去重 · 当前格式使用常规视频";
+        else Detail << L"动态省流 · 已收到 " << Info.Video.RegionFrames << L" 次局部更新";
     }
     Detail << L"\r\n实际采集   ";
     if (Info.Capture.Width && Info.Capture.Height)
@@ -360,7 +477,10 @@ auto WorkspaceBridge::State::BuildSessionDetails() const
         Detail << L"—";
     }
     Detail << L"\r\n发送 / 接收帧率   " << Info.SendFps << L" / " << Info.ReceiveFps << L" fps"
-           << L"\r\n接收 RTP   " << Info.BitrateKbps / 1000.0 << L" Mbps" << L"\r\n视频缓冲目标   "
+           << L"\r\n实测视频码率（全部屏幕）   " << std::max(0., Info.Traffic.VideoMbps) << L" Mbps"
+           << L"\r\n本次局域网   " << Info.Traffic.LanBytes / 1e6 << L" MB"
+           << L"\r\n本次公网及其他网络   " << Info.Traffic.OtherBytes / 1e6 << L" MB"
+           << L"\r\n视频缓冲目标   "
            << Info.MediaBufferMs << L" ms" << L"\r\n呈现队列丢帧   " << Info.Video.Dropped
            << L"\r\n\r\n显示与编解码\r\n显示源   " << Info.SourceWidth << L" × " << Info.SourceHeight;
     if (Info.SourceRefresh)
@@ -372,13 +492,15 @@ auto WorkspaceBridge::State::BuildSessionDetails() const
            << (Info.Color == lr::VideoColor::Hdr10 ? L"HDR10"
                       : Info.ToneMapped            ? L"SDR 色调映射"
                                                    : L"SDR")
-           << L"\r\n所选码率目标   " << Requested.Kbps / 1000.0 << L" Mbps" << L"\r\n当前编码目标   "
+           << L"\r\n所选码率目标   " << (Info.ConfiguredPolicy.AdaptBitrate ? L"自动 · " : L"手动 · ")
+           << Requested.Kbps / 1000.0 << L" Mbps" << L"\r\n当前编码目标   "
            << Info.TargetKbps / 1000.0 << L" Mbps";
     if (Info.EncoderLimitKbps)
     {
-        Detail << L"\r\n本次编码上限   " << Info.EncoderLimitKbps / 1000.0 << L" Mbps";
+        Detail << L"\r\n协商编码能力上限   " << Info.EncoderLimitKbps / 1000.0 << L" Mbps";
     }
-    Detail << L"\r\n用户网络上限   ";
+    Detail << L"\r\n编码目标允许瞬时波动。流量按应用收发统计，含文件和音频。"
+           << L"\r\n用户网络上限   ";
     if (Requested.NetworkKbps)
     {
         Detail << Requested.NetworkKbps / 1000.0 << L" Mbps";

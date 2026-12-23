@@ -234,7 +234,7 @@ class PhoneHostService : Service() {
             startForeground(NOTIF_ID, buildNotification())
         }
         // Keep PARTIAL_WAKE_LOCK + WIFI_MODE_FULL_LOW_LATENCY alive for the entire hosting lifetime so
-        // ColorOS/HyperOS/Doze never sleep Wi-Fi or freeze LanRemote when minimized to background!
+        // ColorOS/HyperOS/Doze never sleep Wi-Fi or freeze PaperKite when minimized to background!
         acquirePerformanceLocks()
         startDaemonServer()
         startTcpServer()

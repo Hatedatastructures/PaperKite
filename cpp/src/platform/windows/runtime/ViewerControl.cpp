@@ -212,7 +212,8 @@ namespace lr::windows
                     {
                         Loop.Quality = InitialSourceQuality(Video, Source, Video.Codec,
                             Current->Info.LocalQualityPath,
-                            Source.NativeH264 && !Video.Software);
+                             Source.NativeH264 && !Video.Software);
+                        if (!Policy.AdaptBitrate) Loop.Quality.Kbps = Video.Kbps;
                         Video = Loop.Quality;
                     }
                     Current->QualityPolicy = Policy;
@@ -264,20 +265,24 @@ namespace lr::windows
                     FastOffer.Key0 = (FastOffer.Key0 << 8) | OfferMsg.Body[2 + I];
                     FastOffer.Key1 = (FastOffer.Key1 << 8) | OfferMsg.Body[10 + I];
                 }
-                FastOffer.PublicIp = IPv4{(std::uint32_t{OfferMsg.Body[18]} << 24) |
-                    (std::uint32_t{OfferMsg.Body[19]} << 16) |
-                    (std::uint32_t{OfferMsg.Body[20]} << 8) | OfferMsg.Body[21]};
-                FastOffer.PublicPort = static_cast<std::uint16_t>(
-                    (std::uint16_t{OfferMsg.Body[22]} << 8) | OfferMsg.Body[23]);
+                if (!Attempt.Lan)
+                {
+                    FastOffer.PublicIp = IPv4{(std::uint32_t{OfferMsg.Body[18]} << 24) |
+                        (std::uint32_t{OfferMsg.Body[19]} << 16) |
+                        (std::uint32_t{OfferMsg.Body[20]} << 8) | OfferMsg.Body[21]};
+                    FastOffer.PublicPort = static_cast<std::uint16_t>(
+                        (std::uint16_t{OfferMsg.Body[22]} << 8) | OfferMsg.Body[23]);
+                }
                 try
                 {
                     std::vector<lr::Address> HostCands;
-                    if (FastOffer.LocalPort != 0 && Loop.TargetAddress.Ip.Value != 0)
+                    if (!Attempt.ViaHub && FastOffer.LocalPort != 0 && Loop.TargetAddress.Ip.Value != 0)
                     {
                         HostCands.push_back(lr::Address{Loop.TargetAddress.Ip, FastOffer.LocalPort});
                     }
                     auto Sender = std::make_shared<media::FastInputSender>(
-                        AsyncRuntime::Shared().IoContext(), FastOffer, std::move(HostCands));
+                        AsyncRuntime::Shared().IoContext(), FastOffer, std::move(HostCands),
+                        Attempt.Lan ? Attempt.Local : IPv4{});
                     if (Options.CursorChanged)
                     {
                         Sender->SetCursorCallback(Options.CursorChanged);
@@ -434,6 +439,7 @@ namespace lr::windows
         const bool SampleReady = Now - Attempt.Stamp >= runtime::MinimumStatsInterval;
         if (SampleReady)
         {
+            Current->Info.SendingMedia = Attempt.SenderActive(Remote);
             if (Attempt.MediaStalled(!Current->InputRecoverySince && Attempt.SenderActive(Remote), Stats, Now))
             {
                 Attempt.Endpoint->Send({InputKind::Release});
@@ -583,9 +589,17 @@ namespace lr::windows
             }
             if (!Recovering && Current->NextStreamPerf)
             {
-                const auto Flags = *std::exchange(Current->NextStreamPerf, std::nullopt);
+                auto Flags = *std::exchange(Current->NextStreamPerf, std::nullopt);
+                if (Current->Info.DamageSupported)
+                {
+                    const bool Saver = Current->QualityPolicy.DataSaver && !Current->Info.Recording;
+                    const bool Regions = Saver && Attempt.Endpoint->CanPresentRegions();
+                    Attempt.Endpoint->SetDamageMode(Saver, Regions);
+                    Flags |= Saver ? (Regions ? 12u : 4u) : 0u;
+                }
                 co_await Wire->Write(Kind::StreamPerfControl, Bytes{Flags}, runtime::WireWait);
-                (void)co_await Wire->Read(runtime::WireWait);
+                const auto Ack = co_await Wire->Read(runtime::WireWait);
+                if (Ack.Kind != Kind::Pong) throw ProtocolError("invalid performance acknowledgement");
             }
             const bool HasPendingStreamWork = Current->Info.DisplayStreamsSupported &&
                 (Current->RefreshDisplayStreams ||

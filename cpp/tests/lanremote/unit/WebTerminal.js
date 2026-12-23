@@ -6,7 +6,7 @@ const Fs = require('node:fs');
 const Path = require('node:path');
 const Vm = require('node:vm');
 
-const Source = Fs.readFileSync(Path.resolve(__dirname, '../../../assets/terminal/terminal.js'), 'utf8');
+const Source = Fs.readFileSync(Path.resolve(__dirname, '../../../../assets/terminal/terminal.js'), 'utf8');
 
 function TerminalFixture(Native) {
   const Operations = [], Messages = [];

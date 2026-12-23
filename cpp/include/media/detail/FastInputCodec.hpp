@@ -77,13 +77,20 @@ namespace lr::media::detail
         return (std::uint64_t{IpHost} << 16) | std::uint64_t{PortHost};
     }
 
-    [[nodiscard]] inline auto NowLow32Us(std::chrono::steady_clock::time_point Origin) noexcept
+    using InputClock = std::chrono::steady_clock;
+
+    [[nodiscard]] constexpr auto ReplyFresh(InputClock::time_point Last, InputClock::time_point Now) noexcept
+        -> bool
+    {
+        return Now - Last <= std::chrono::milliseconds(750);
+    }
+
+    [[nodiscard]] inline auto NowLow32Us(InputClock::time_point Origin,
+        InputClock::time_point Now = InputClock::now()) noexcept
         -> std::uint32_t
     {
         return static_cast<std::uint32_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - Origin)
-                .count());
+            std::chrono::duration_cast<std::chrono::microseconds>(Now - Origin).count());
     }
 
     [[nodiscard]] inline auto BuildFastPacket(std::uint8_t Kind, std::uint32_t Seq,

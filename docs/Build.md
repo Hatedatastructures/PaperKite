@@ -16,6 +16,9 @@ Windows 原生 Release 构建后，在已经配置 OpenSSL 和 GStreamer 的普�
 | `motion-switch` | 完成上一项后，在同一对进程中断开再请求硬件 H.264 |
 | `motion-hardware`、`motion-av1`、`motion-hevc` | 分别请求硬件 H.264、AV1、HEVC，常规 WebRTC 输入 |
 | `motion-fast`、`motion-fast-hardware` | 软件或硬件 H.264，主控等待快速 UDP 输入就绪 |
+| `motion-direct` | 双进程配对，使用合成 H.264 画面、原生局域网视频和快速输入，不启用 Hub |
+| `motion-direct-blocked` | 写入合成中转配对记录，被控端模拟独立视频端口不可用，核对本地 WebRTC 恢复后的画面、输入和原有服务绑定 |
+| `motion-direct-shared` | 写入合成配对记录，保存的服务地址与新发现的设备 IP 相同，核对同指纹局域网直连 |
 
 读首帧行确认实际后端。`fast_input` 依次记录开始和结束快照上的快速通道状态、两个时刻的输入 RTT，单位毫秒，负数表示未知。两个快照均为活动仍不能推出每个包都走了快速通道。`reconnect` 给出第二次首帧、被控端就绪耗时和实际后端。被控端把输入时间戳留在内存中，统计结束后一次写出。
 
@@ -25,9 +28,13 @@ Windows 原生 Release 构建后，在已经配置 OpenSSL 和 GStreamer 的普�
 
 `ctest --test-dir out/windows-x64-nmake -R '^dxgi_surface$' -V` 使用隐藏窗口和测试图重放两种呈现模式、NV12 和 BGRA 格式、重新调整窗口尺寸以及重复释放。没有 D3D11 设备时报告跳过。它检查提交结果，不测物理屏幕显示时间。
 
-Windows CTest 的 `direct_lan_engine` 以 `--synthetic` 运行，跳过活动桌面查询。在支持 NVENC H.264 的环境，发送端先用测试图编码，故意让接收端错过开头 3、11、25 帧。每轮都要在收到新的关键帧后独立解码 1280×720 画面。缺少相应编解码器时，日志会单独标明 `late join unavailable`。无参数的原生基准还会访问实际桌面，日常回归使用 CTest 入口。
+Windows CTest 的 `direct_lan_engine` 以 `--synthetic` 运行，跳过活动桌面查询。32 个变长帧连续轮转 8 槽重传缓存，四次只保留目标帧的首片并从最旧的有效槽请求重传，按帧号和完整载荷逐字节核对。在支持 NVENC H.264 的环境，发送端先用测试图编码，故意让接收端错过开头 3、11、25 帧。每轮都要在收到新的关键帧后独立解码 1280×720 画面。缺少相应编解码器时，日志会单独标明 `late join unavailable`。无参数的原生基准还会访问实际桌面，日常回归使用 CTest 入口。
 
-Windows CTest 的 `isolated` 标签包含四项。下列模拟结果不覆盖实际驱动和系统剪贴板。
+Windows CTest 的 `isolated` 标签包含合成画面、本地回环和界面绘制场景。下列模拟结果不覆盖实际驱动和系统剪贴板。
+
+- `session_metrics` 在不同 DPI 和宽度下进行真实 GDI 绘制。`connection_journal` 验证多屏、跨网计数、停顿、连接时长、加密存取、损坏保护和容量。`managed_file_transfer` 使用临时身份及本机 TLS 验证收件许可、受限队列、逐块校验、不覆盖与零字节文件。`python scripts/Support/TestDiagnostics.py` 验证可选诊断接收器。
+
+- `lan_direct_session`、`lan_direct_recovery` 和 `lan_direct_shared_address` 使用两个只在回环上工作的测试进程，分别验证局域网视频、独立视频端口失效时的恢复和同地址记录。三项都要求传输画面、保持同网路由和成功协商快速输入。使用 `ctest --test-dir out/windows-x64-nmake -R '^lan_direct_' -V` 重放。
 
 - `display_extension_loopback` 与 `offline_account_clipboard` 共用生产代码和原回环场景，单独链接 [LocalDesktop.cpp](../cpp/tests/lanremote/integration/LocalDesktop.cpp)。它将剪贴板保存在进程内，请求修改显示或调用设备控制接口时以错误码 78 退出。普通探针 `lr_remote_tests` 没有链接这个替身，直接运行它的剪贴板参数会写入系统剪贴板。
 - `phone_window_properties` 创建隐藏的手机会话窗口和合成渲染子控件，检查标题、输入传递与关闭通知，不需要 USB 设备。
@@ -40,31 +47,37 @@ Windows CTest 的 `isolated` 标签包含四项。下列模拟结果不覆盖实
 
 ## Flutter 客户端
 
-Windows 客户端从 `` 构建，使用 Flutter 3.50.1 和 Dart 3.14.0。依赖路径与下文的 C++ 构建相同。使用 Visual Studio x64 Developer PowerShell，必要时传入 `-VCRedistDirectory` 指向 x64 VC++ 运行时。
+Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspace`，使用 Flutter 3.50.1 和 Dart 3.14.0。依赖路径与下文的 C++ 构建相同。使用 Visual Studio x64 Developer PowerShell，必要时传入 `-VCRedistDirectory` 指向 x64 VC++ 运行时。
 
 ~~~powershell
 .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk 'C:\SDKs\flutter' -RunChecks -ReleasePackage
 .\scripts\Build\Build-LanRemote.ps1 -Configuration Release -RunTests
-.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\LanRemote-0.6.52-win11-x64.zip'
+.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\PaperKite-0.6.62-win11-x64.zip'
 ~~~
 
 `-RunChecks` 运行 Flutter 静态检查和测试。`-ReleasePackage` 输出正式命名的客户端 ZIP、SHA-256 和包内清单。`-DeveloperShell` 使用已加载 MSVC/SDK 的 x64 NMake 环境，应用暂存于 `out/FlutterBundle`。
 
 `Test-FlutterProduct.ps1` 结束时清理解包副本和临时测试配置，保留验收报告和截图。调试时可传 `-KeepWorkFiles`。生成的自建服务测试身份是 `PrepareHubFixture` 的输出。
 
-用 `-Mode Appearance` 在隔离配置中验收 Windows 工作区。主窗口验收包括启动位置、按 DPI 计算的 848 × 584 逻辑像素固定尺寸、两个工具与两个窗口按钮命中、边缘禁止拉伸、标题栏双击与系统命令均不能最大化、最小化和托盘恢复。随后检查浅色和深色、画质偏好重启、协助方向、设置分组、设备目录和长备注。受限工作区和放大文字由 Flutter 工作区测试覆盖。
+用 `-Mode Appearance` 在隔离配置中验收 Windows 工作区。主窗按所在屏幕的物理工作区和有效 DPI 计算外框，以 920 × 680 逻辑像素为基准。检查启动位置、两个工具与两个窗口按钮命中、边缘禁止拉伸、标题栏双击与系统命令均不能最大化、最小化和托盘恢复。随后检查浅色和深色、画质偏好重启、协助方向、设置分组、设备目录和长备注。受限工作区和放大文字由 Flutter 工作区测试覆盖。
+
+`receiver_startup` 使用进程内管道替身检查迟到的代理、只读用户和新旧状态兼容。`runtime_pairing` 以合成硬件、合成壁纸和回环端点验证查询授权、取消、写入回执及自动登录中断。壁纸检查覆盖同路径换图、尺寸校验、授权变化、同账号局域网和组网路由。设置 `LR_TEST_WALLPAPER_DIR` 为已有目录可导出合成 JPEG，供[界面测试](FlutterUi.md)回放。`lr_tls_tests --receiver-preferences` 与 `lr_isolated_tests --offline-account-cache` 可单独重放接收偏好和登录缓存故障，不需要启动实际接收服务。
 
 普通用户的解包界面验收在独立的 `TEST-*` 配置中预置关闭接收，避免便携版首次启动时自动监听。仅验收中继登记和数字配对时，使用 `-Mode Pair -PairingOnly -LoopbackServerArchive <Windows 中继 ZIP>`。此模式通过两个隔离的解包客户端完成配对并核对设备行。需要验收画面时运行完整 `-Mode Pair`。
 
+`data_saver_loopback` 和 `data_saver_hevc` 在同一视频连接上分别对照 H.264 720p30 和 H.265 1080p60 的静态、光标闪烁、逐帧局部刷新和连续运动。检查帧率、画质和网络预算未变，以及从未显示的合成会话画布的实际像素。缺少 HEVC 硬件时后者返回 77。`dxgi_surface` 对 NV12、BGRA 输入检查重绘及恢复视频后的画布。`runtime_pairing` 验证原尺寸壁纸分段、同图检查、同路径换图、4K、竖屏、超宽屏和旧端分级回退。
+
+`VerifyWorkspacePackage.py` 在本机中继下测量主控端 SOCKS5 代理双向字节，包含 TLS、TURN、媒体、信令与确认流量，不含底层 IP 和 TCP 报头。可加 `--wan`，在主控的每条代理隧道每个方向模拟 2 Mbps 速率上限和 25 毫秒传播时延。该参数只改变测试代理，产品内省流开关不会设置相应上限。
+
 ### Windows MSI
 
-Windows 客户端交付一个 x64 MSI，包含主界面、LanRemoteReceiverService.exe 与 LanRemoteReceiverAgent.exe。Flutter ZIP 用于构建暂存和普通用户回环验收。提供 WiX 5 CLI 以及同版本的 Firewall 和 Util 扩展。Util 可与 Firewall 放在同一目录、从 WiX 扩展缓存读取，或用 `-UtilExtension` 指定。打包会核对 ZIP 内清单并登记服务恢复与同子网防火墙规则。
+Windows 客户端交付一个 x64 MSI，包含 `PaperKite.exe`、`PaperKiteReceiverService.exe` 与 `PaperKiteReceiverAgent.exe`。Flutter ZIP 用于便携运行、构建暂存和普通用户回环验收。提供 WiX 5 CLI 以及同版本的 Firewall 和 Util 扩展。Util 可与 Firewall 放在同一目录、从 WiX 扩展缓存读取，或用 `-UtilExtension` 指定。打包会核对 ZIP 内清单并登记服务恢复与同子网防火墙规则。
 
 ~~~powershell
-.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\LanRemote-0.6.52-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
+.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\PaperKite-0.6.62-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
 ~~~
 
-安装、升级和卸载先在获授权的独立 Windows 机器验收。卸载由 Windows Installer 停止服务并移除同子网规则。接收设备的信任和配置留在程序目录下的 ReceiverData，供再次安装使用。
+当前 Flutter 版本 `0.6.62+7` 对应 MSI 版本 `0.6.62`。升级沿用原 UpgradeCode。打包需要 x64 MSVC 开发者环境，脚本会将静态链接运行库的原生助手嵌入 MSI 的 Binary 表。交互安装在 InstallValidate 前核对安装路径、用户 SID、会话和窗口，使用原版退出命令，等待旧进程结束。InstallFinalize 后以 `--after-install` 启动工作区并核对新进程的可见主窗口。静默安装不启动界面。卸载由 Windows Installer 停止服务并移除应用规则。接收设备的信任和配置留在程序目录下的 ReceiverData。真实安装、升级和卸载应在获授权的独立 Windows 机器验收。
 
 ## Linux 主控预览构建
 
@@ -136,7 +149,7 @@ TLS 信令和 WebRTC DTLS 共用应用目录中的 OpenSSL 3.5.9。GStreamer 运
 在交互式 Windows 桌面运行。`Test-FlutterProduct.ps1` 核验包内文件，并可用独立用户数据目录和本机中继启动两个客户端。原生媒体探针随 CMake 测试构建。
 
 ~~~powershell
-$Zip = '.\dist\windows\LanRemote-0.6.52-win11-x64.zip'
+$Zip = '.\dist\windows\PaperKite-0.6.62-win11-x64.zip'
 $Probe = '.\out\windows-x64-nmake\lr_remote_tests.exe'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip
 ~~~
@@ -162,7 +175,7 @@ ZIP 是未签名的便携发布包。Flutter 引擎和 VC++ CRT DLL 放在应用
 
 ### 随包交付虚拟显示驱动
 
-`Build-FlutterWorkspace.ps1 -Package` 和 `Package-Windows.ps1` 均接受 `-VirtualDriverDirectory`。传入有再分发许可、通过 Windows 驱动发布签名的 SudoVDA x64 包，其目录包含 `SudoVDA.inf`、`SudoVDA.dll`、`SudoVDA.cat` 与许可文件 `LICENSE.txt`。通过签名和目录成员校验的文件放在 `drivers/SudoVDA/`，进入发行包清单和哈希校验。客户端使用虚拟屏时还会探测 SudoVDA 0.2 接口与看门狗。
+默认 ZIP 和 MSI 不包含虚拟显示驱动，MSI 跳过驱动安装。要随包交付驱动，给 `Build-FlutterWorkspace.ps1 -ReleasePackage` 或 `Package-Windows.ps1` 显式传入 `-VirtualDriverDirectory`。该目录须含有再分发许可的 SudoVDA x64 驱动文件 `SudoVDA.inf`、`SudoVDA.dll`、`SudoVDA.cat` 与许可文件 `LICENSE.txt`。打包时用 Windows SDK 的 `signtool.exe` 核对驱动签名和目录成员，文件放在 `drivers/SudoVDA/` 并计入清单。生成 MSI 时再次核验，只有携带合规驱动的包才会执行驱动安装。客户端使用虚拟屏时还会探测 SudoVDA 0.2 接口与看门狗。
 
 Apollo v0.4.6 里的 SudoVDA 目录由自签名证书签署，干净的 Windows 信任链校验失败。正式随包交付需要可再分发的受信签名版本。预览包默认按便携应用运行，驱动安装在被控端单独授权并执行。[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6) · [Windows 驱动签名](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/driver-signing)
 
@@ -193,9 +206,17 @@ Windows 原生服务需要 x64 MSVC、OpenSSL 3、Boost 和 Go 1.26。准备好 
 在交互式 Windows 11 桌面使用客户端和中继 ZIP。双客户端测试使用隔离设备身份和用户目录，通过本机中继配对。添加 `-PairingOnly` 可聚焦添加码和配对，完整 `Pair` 模式继续检查串流。网络探针另测服务停止及 UDP 不通，路径换成实际解包的位置。
 
 ~~~powershell
-$ServerZip = '.\dist\server\LanRemote-Server-0.6.52-win-x64.zip'
+$ServerZip = '.\dist\server\PaperKite-Server-0.6.62-win-x64.zip'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip -Mode Pair -LoopbackServerArchive $ServerZip
-.\scripts\Verify\Test-HubRemote.ps1 -ApplicationDirectory .\LanRemote -ServerDirectory .\LanRemote-Server-Windows -DesktopProbe $Probe -EvidenceDirectory .\out\hub-run
+.\scripts\Verify\Test-HubRemote.ps1 -ApplicationDirectory .\PaperKite -ServerDirectory .\PaperKite-Server-Windows -DesktopProbe $Probe -EvidenceDirectory .\out\hub-run
+~~~
+
+`runtime_pairing` 覆盖已配对设备的独立文件会话、拒绝、双向字节校验和受管接收限制。打包后可用下面的隔离探针检查强制代理与分流模式。探针使用临时身份、回环 Hub、TURN、HTTP CONNECT、SOCKS5、合成画面和内存输入回调。结果不代表真实跨运营商或 Clash TUN 环境。
+
+~~~powershell
+$WorkspaceProbe = '.\out\windows-x64-nmake\lr_workspace_hub_probe.exe'
+python cpp/tests/lanremote/integration/VerifyWorkspacePackage.py --app $Zip --server $ServerZip --probe $WorkspaceProbe
+python cpp/tests/lanremote/integration/VerifyWorkspacePackage.py --app $Zip --server $ServerZip --probe $WorkspaceProbe --split
 ~~~
 
 基线和候选探针应使用同一组依赖、同一 GPU 和相同画质。两者各预热一次，随后在 20 对中交替先后顺序。原始进程日志、动作时标与会话统计分别保留。
@@ -204,8 +225,8 @@ $ServerZip = '.\dist\server\LanRemote-Server-0.6.52-win-x64.zip'
 .\scripts\Measure\Measure-WindowsSession.ps1 -Baseline $beforeProbe -Candidate $probe -Pairs 20 -EvidenceDirectory .\out\performance-run
 ~~~
 
-对照测试可加 `-ApplicationDirectory .\LanRemote` 让两个版本加载同一解压包的 DLL 和插件。下列长测用两个新进程传送持续变化的 1080p60 测试画面，记录每五秒的帧数、收发速率、丢帧、两端私有内存和句柄。
+对照测试可加 `-ApplicationDirectory .\PaperKite` 让两个版本加载同一解压包的 DLL 和插件。下列长测用两个新进程传送持续变化的 1080p60 测试画面，记录每五秒的帧数、收发速率、丢帧、两端私有内存和句柄。
 
 ~~~powershell
-.\scripts\Measure\Measure-WindowsSoak.ps1 -ApplicationDirectory .\LanRemote -DesktopProbe $probe -EvidenceDirectory .\out\session-soak
+.\scripts\Measure\Measure-WindowsSoak.ps1 -ApplicationDirectory .\PaperKite -DesktopProbe $probe -EvidenceDirectory .\out\session-soak
 ~~~

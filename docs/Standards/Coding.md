@@ -1,4 +1,4 @@
-# LanRemote 编码规范
+# PaperKite 编码规范
 
 ## 通用规则
 
@@ -28,7 +28,7 @@
 | `cpp/src/network/signaling` | 设备身份、TLS、连接、代理和 Hub 客户端信令。基础授权在 `base`，由 `lr_core` 编译。 |
 | `cpp/src/runtime/controller`、`cpp/src/media` | 便携观看端负责编排会话，媒体端负责 GStreamer、编解码、采集和送显对接。 |
 | `cpp/src/platform/windows` | Windows 运行时、桌面窗口和输入回放、设备发现、显示控制、接收服务和系统资源。 |
-| `` | Flutter 工作区负责共享界面与命令，平台 runner 拥有桥接和原生窗口。 |
+| `lib`、`cpp/client`、各平台 runner | Flutter 工作区负责共享界面与命令，平台桥接和窗口由各自的原生模块管理。 |
 | `servers/Hub`、`servers/Turn` | Hub 拥有中继信令和账户状态，TURN 拥有媒体转发、准入及分配。 |
 | `Scripts`、`Packaging`、`cpp/tests/lanremote` | 构建、包和部署各自拥有入口。测试按真实模块或产品入口驱动。 |
 

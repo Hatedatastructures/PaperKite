@@ -50,6 +50,8 @@ namespace lr
         QualityMode Mode = QualityMode::Custom;
         /** @brief 是否跟随显示刷新率。 */
         bool FollowRefresh = false;
+        /** @brief 画面去重和区域刷新偏好。独立于分辨率、帧率及链路预算。 */
+        bool DataSaver = false;
         /**
          * @brief 比较两份质量策略。
          * @param Other 另一份策略。

@@ -109,7 +109,7 @@ final class AudioBridge {
             }
             activeRecord = rec;
             rec.startRecording();
-            System.out.println("LanRemote AudioBridge ACTIVE (48kHz stereo PCM REMOTE_SUBMIX)");
+            System.out.println("PaperKite AudioBridge ACTIVE (48kHz stereo PCM REMOTE_SUBMIX)");
 
             byte[] packet = new byte[3 + FRAME_BYTES];
             packet[0] = (byte) ((SAMPLE_RATE >> 8) & 0xFF);
@@ -136,7 +136,7 @@ final class AudioBridge {
             }
         } catch (Throwable err) {
             if (running.get()) {
-                System.err.println("LanRemote AudioBridge stopped: " + err);
+                System.err.println("PaperKite AudioBridge stopped: " + err);
             }
         } finally {
             running.set(false);
@@ -147,7 +147,7 @@ final class AudioBridge {
             if (activeRecord == rec) {
                 activeRecord = null;
             }
-            System.out.println("LanRemote AudioBridge RELEASED");
+            System.out.println("PaperKite AudioBridge RELEASED");
         }
     }
 }

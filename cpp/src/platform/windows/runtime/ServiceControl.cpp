@@ -117,6 +117,8 @@ namespace lr::windows
                 {
                     Started = Current->Media->StartRecording(OutputPath);
                     Current->Info.Recording = Current->Media->IsRecording();
+                    if (Started && Current->Info.DamageSupported && Current->QualityPolicy.DataSaver)
+                        Current->QueuePerformance();
                     Owner->Update();
                 }
                 Promise->set_value(Started);
@@ -138,6 +140,8 @@ namespace lr::windows
                 {
                     Current->Media->StopRecording();
                     Current->Info.Recording = false;
+                    if (Current->Info.DamageSupported && Current->QualityPolicy.DataSaver)
+                        Current->QueuePerformance();
                     Owner->Update();
                 }
             });
@@ -400,8 +404,7 @@ namespace lr::windows
                 }
                 Current->Info.FullFps = FullFps;
                 Current->Info.FullBitrate = FullBitrate;
-                Current->NextStreamPerf =
-                    static_cast<std::uint8_t>((FullFps ? 1u : 0u) | (FullBitrate ? 2u : 0u));
+                Current->QueuePerformance();
                 if (Current->QualityWake)
                 {
                     Current->QualityWake->cancel();
@@ -662,7 +665,9 @@ namespace lr::windows
 
     void DesktopService::SetLocalInteraction(bool Engaged)
     {
-        const bool WasEngaged = Implementation->LocalInteraction.exchange(Engaged);
+        std::scoped_lock Lock(Implementation->InteractionMutex);
+        Implementation->UserDialog = Engaged;
+        const bool WasEngaged = Implementation->LocalInteraction.exchange(Engaged || Implementation->FilePrompt);
         if (Engaged && !WasEngaged)
         {
             Implementation->Post(

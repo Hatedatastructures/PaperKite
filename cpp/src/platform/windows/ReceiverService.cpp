@@ -353,7 +353,7 @@ namespace
             const auto Profile = Directory / L"ReceiverData";
             if (!NormalDirectory(Profile) || !ProtectedPath(Profile) || !ProtectedPayload(Directory))
                 return false;
-            const auto App = Directory / L"LanRemoteReceiverAgent.exe";
+            const auto App = Directory / L"PaperKiteReceiverAgent.exe";
             const auto Attributes = GetFileAttributesW(App.c_str());
             if (Attributes == INVALID_FILE_ATTRIBUTES ||
                 (Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
@@ -440,7 +440,7 @@ namespace
         const auto RecoveryError = ConfigureRecovery();
         if (RecoveryError != ERROR_SUCCESS)
         {
-            OutputDebugStringW(L"LanRemote Receiver could not update its SCM recovery policy.");
+            OutputDebugStringW(L"PaperKite Receiver could not update its SCM recovery policy.");
         }
         HANDLE InterfaceRegistration = nullptr;
         HANDLE AddressRegistration = nullptr;

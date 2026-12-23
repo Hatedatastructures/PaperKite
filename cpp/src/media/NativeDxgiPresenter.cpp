@@ -122,8 +122,22 @@ namespace lr::media
         std::scoped_lock Lock(State_->Mutex);
         if (!State_->Stopped.load(std::memory_order_acquire) && State_->LastSample)
         {
-            (void)State_->Surface.Present(State_->LastSample);
+            (void)State_->Surface.Present(State_->LastSample, nullptr, true);
         }
+    }
+
+    auto NativeDxgiPresenter::ApplyRegion(const detail::ScreenDelta& Delta, GstClockTime Pts) noexcept -> bool
+    {
+        std::scoped_lock Lock(State_->Mutex);
+        if (State_->Stopped || !State_->LastSample) return false;
+        const auto* Buffer = gst_sample_get_buffer(State_->LastSample);
+        return Buffer && GST_BUFFER_PTS(Buffer) == Pts && State_->Surface.Present(State_->LastSample, &Delta);
+    }
+
+    auto NativeDxgiPresenter::CopyCanvas() const -> std::shared_ptr<const VideoStill>
+    {
+        std::scoped_lock Lock(State_->Mutex);
+        return State_->Surface.CopyCanvas();
     }
 
     auto NativeDxgiPresenter::Stop() noexcept -> void

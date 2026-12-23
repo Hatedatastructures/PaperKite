@@ -55,6 +55,8 @@ Dockerfile text eol=lf
 # Documentation & Git metadata
 *.md text eol=lf
 *.txt text eol=lf
+# Preserve the exact upstream Cascadia license bytes shipped with the font.
+assets/fonts/cascadia/LICENSE.txt -text -diff
 .gitattributes text eol=lf
 .gitignore text eol=lf
 .clang-format text eol=lf

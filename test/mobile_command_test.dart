@@ -4,11 +4,12 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lanremote_workspace/mobile/desktop/desktop_session.dart';
-import 'package:lanremote_workspace/mobile/core/device_identity.dart';
-import 'package:lanremote_workspace/mobile/core/lan_link.dart';
-import 'package:lanremote_workspace/mobile/core/mobile_pairing.dart';
-import 'package:lanremote_workspace/mobile/terminal/terminal_client.dart';
+import 'package:paperkite_workspace/mobile/desktop/desktop_session.dart';
+import 'package:paperkite_workspace/mobile/core/device_identity.dart';
+import 'package:paperkite_workspace/mobile/core/lan_link.dart';
+import 'package:paperkite_workspace/mobile/core/mobile_pairing.dart';
+import 'package:paperkite_workspace/mobile/core/relay.dart';
+import 'package:paperkite_workspace/mobile/terminal/terminal_client.dart';
 
 class _Peer extends PairedDevice {
   _Peer(this.Wire) : super('fixture', '127.0.0.1', 1, 'fixture');
@@ -74,6 +75,29 @@ class _Wire implements LanLink {
   void Close() => Closed = true;
 }
 
+class _PairWire extends _Wire {
+  @override
+  Future<LanFrame> Read([Duration Deadline = LanLink.SetupWait]) async {
+    final Name = utf8.encode('LanRemote Mobile');
+    return (
+      Kind: WireKind.Paired,
+      Body: Uint8List.fromList([Name.length, ...Name, 0, 1]),
+    );
+  }
+}
+
+class _PairRelay extends RelayProfile {
+  _PairRelay() : super('127.0.0.1', 443, 'a' * 64);
+  final Wire = _PairWire();
+
+  @override
+  Future<LanLink> Dial(
+    String Peer,
+    DeviceIdentity Identity,
+    String Purpose,
+  ) async => Wire;
+}
+
 class _TerminalWire extends _Wire {
   _TerminalWire(this.History, this.ExpectedInput);
   final List<int> History;
@@ -114,6 +138,33 @@ Future<void> _Run(DesktopSession Session, void Function() Ready) => Session.Run(
 );
 
 void main() {
+  test('旧版桌面端可从新移动端配对名称识别设备类型', () {
+    expect(DeviceIdentity.PairingName('android'), 'PaperKite Mobile (Android)');
+    expect(DeviceIdentity.PairingName('ios'), 'PaperKite Mobile (iOS)');
+    expect(DeviceIdentity.PairingName('windows'), 'PaperKite Mobile');
+  });
+
+  test('两种配对请求发送 PaperKite Mobile，保留原令牌和旧版对端名称', () async {
+    final Name = utf8.encode('PaperKite Mobile');
+    for (final Named in [false, true]) {
+      final Relay = _PairRelay();
+      final Token = (Named ? '4c525001' : '00000000') + '01' * 28;
+      final Code = LanPairCode.Parse(
+        'LR2:${Relay.Address}:${Relay.Port}:${'b' * 64}:${Relay.Pin}:$Token',
+      );
+      final Peer = await MobilePairing().Pair(
+        Code,
+        DeviceIdentity('fixture', 'fixture'),
+        (_) {},
+        Relay: Relay,
+      );
+      final Request = Relay.Wire.Sent.single;
+      expect(Request.Kind, Named ? WireKind.PairNamed : WireKind.Pair);
+      expect(Request.Body, [Name.length, ...Name, ...Code.Token]);
+      expect(Peer.Name, 'LanRemote Mobile');
+    }
+  });
+
   testWidgets('终端分段重放到水位后立即就绪，跨轮次粘贴逐字节有序且不超过上限', (Tester) async {
     final Rng = Random(0x4c525054);
     for (final Length in [0, 1, 1003, 1004, 3107, 32767, 32768, 32769]) {
