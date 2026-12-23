@@ -1,5 +1,20 @@
 # Windows 远控响应实测
 
+## 0.6.63 真彩桌面省流
+
+使用[合成桌面回环](../cpp/tests/lanremote/integration/DataSaver.cpp)的 `--444` 模式。Windows 上两端在本机连接，H.265、1920 × 1080、60 fps、目标 12 Mbps。NVDEC 解码输出核对为 Y444。每次切换场景后等待 500 毫秒，在同一会话内采样两秒。表中是一次运行的接收视频字节数，含局部更新，不含控制、音频及外层网络开销。
+
+| 合成场景 | WebRTC 关 | WebRTC 开 | DirectLan 关 | DirectLan 开 |
+| --- | ---: | ---: | ---: | ---: |
+| 静止文档 | 134,162 | 4,839 | 182,440 | 4,331 |
+| 文档内光标闪烁 | 134,630 | 6,759 | 178,224 | 6,706 |
+| 每帧刷新一处细节 | 145,487 | 11,473 | 204,402 | 14,632 |
+| 全屏滚动渐变 | 18,032 | 18,058 | 43,740 | 44,502 |
+
+每帧刷新一处细节时，两种路径都收到 120 次画面更新，其中 119 次为局部更新。全屏渐变时两条路径均回到视频，字节数略有上升。该渐变很容易压缩，不能据此估算实际视频、游戏或运营商计费流量。短时样本还会受关键帧时机影响。
+
+另用 [D3D11 合成纹理](../cpp/tests/lanremote/integration/DxgiSurface.cpp)验证滚动。317 × 193 的图像上移 16 行，新露出的区域为纯色，移动信息和残差共 133 字节，重建后每个像素一致。真实窗口是否复用取决于系统提供的移动信息和残差大小。运行方式见[构建说明](Build.md)。
+
 ## 0.6.55 同网连接与丢包恢复
 
 本次的优先级是让已配对的 Windows 电脑使用同网路径，并在专用视频端口失效时恢复。参考了 TailRemote 的[网卡排序](https://github.com/LewisOrton/tailremote/blob/f35f2523b973c085f096e1505306072e11428e99/windows/host/DirectNetwork.cpp)、[输入合并与可靠事件](https://github.com/LewisOrton/tailremote/blob/f35f2523b973c085f096e1505306072e11428e99/web/input-sender.js)和[编码器候选评估](https://github.com/LewisOrton/tailremote/blob/f35f2523b973c085f096e1505306072e11428e99/windows/host/media/EncoderSelection.cpp)。纸鸢沿用自身的 C++ 传输、设备证书和授权流程，具体选路和失败条件见[架构](Architecture.md#身份和局域网)。

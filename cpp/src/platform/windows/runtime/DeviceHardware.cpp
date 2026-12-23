@@ -173,13 +173,14 @@ namespace lr::windows
     }
 
     auto DesktopService::State::ReadDeviceData(DeviceQuery& Query, Digest Id, std::optional<Address> Nearby,
-        std::optional<Digest> Cached, WallpaperSize Size)
+        std::optional<Digest> Cached, WallpaperSize Size, bool DirectOnly)
         -> asio::awaitable<DeviceReply>
     {
         Query.Stop();
         const auto Fail = [](std::string Error) { return DeviceReply{{}, std::move(Error)}; };
         const auto* Saved = Trust.Find(Id);
         const bool Hint = Nearby && Nearby->Port == Options.Control;
+        if (DirectOnly && !Hint) co_return Fail("当前设备地址已变化，请重新确认。");
         const bool AccountLan = !Saved && Query.Request == Kind::PreviewSnapshotReq &&
             Hint && AccountLanSecret_ && Account.LanTag && !Options.TestInternet;
         const auto InitialTag = Account.LanTag;
@@ -203,9 +204,10 @@ namespace lr::windows
         }
         const bool MatchingHub = Saved && (!Saved->HubCertificate ||
             Saved->HubCertificate == Options.Internet.HubCertificate);
-        const bool AllowHub = MatchingHub && UsingHub() && CanUseRoute(MediaRoute::TurnTls, true);
+        const bool AllowHub = !DirectOnly && MatchingHub && UsingHub() && CanUseRoute(MediaRoute::TurnTls, true);
         if (!Local && !AllowHub)
         {
+            if (DirectOnly) co_return Fail("无法直连核实这台电脑，请检查局域网或组网状态。");
             if (Saved && Saved->HubCertificate && (!MatchingHub || !UsingHub()))
             {
                 co_return Fail("请连接配对时使用的中继，或在同一局域网内重试。");
@@ -264,6 +266,7 @@ namespace lr::windows
                 [Id](const Digest& Presented) { return Presented == Id; }, runtime::WireWait);
             if (Current() && Verified == Id)
             {
+                if (Connected) Result.VerifiedAddress = Target.Ip;
                 if (AccountLan)
                 {
                     const auto Proof = runtime::ComputeAccountLanProof(*AccountLanSecret_, DeviceIdentity.Fingerprint, Id);
@@ -335,17 +338,20 @@ namespace lr::windows
         co_return Result;
     }
 
-    auto DesktopService::QueryDeviceHardware(Digest Id, std::optional<Address> Nearby)
+    auto DesktopService::QueryDeviceHardware(Digest Id, std::optional<Address> Nearby, bool DirectOnly)
         -> std::future<DeviceHardwareResult>
     {
         auto* Owner = Implementation.get();
         std::promise<DeviceHardwareResult> Promise;
         auto Completion = Promise.get_future();
-        asio::co_spawn(Owner->Io, Owner->ReadDeviceData(Owner->Hardware_, Id, Nearby),
+        asio::co_spawn(Owner->Io, Owner->ReadDeviceData(Owner->Hardware_, Id, Nearby, {},
+            WallpaperSize::Native, DirectOnly),
             [Owner, Promise = std::move(Promise)](std::exception_ptr Error, State::DeviceReply Result) mutable
             {
-                Promise.set_value(Error ? HardwareError("硬件查询失败，请稍后重试。") :
-                    !Result.Error.empty() ? HardwareError(std::move(Result.Error)) : HardwareReply(Result.Data));
+                auto Reply = Error ? HardwareError("硬件查询失败，请稍后重试。") :
+                    !Result.Error.empty() ? HardwareError(std::move(Result.Error)) : HardwareReply(Result.Data);
+                if (Reply.Error.empty()) Reply.VerifiedAddress = Result.VerifiedAddress;
+                Promise.set_value(std::move(Reply));
                 if (!Owner->Closing && Owner->Options.StateChanged)
                 {
                     Owner->Options.StateChanged();

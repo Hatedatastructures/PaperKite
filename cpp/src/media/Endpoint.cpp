@@ -202,6 +202,20 @@ namespace lr::media
                 MarkFirst(Self.CaptureTick);
                 Self.CaptureFrames.Publish(Self.PendingCaptureSize);
 #ifdef _WIN32
+                if (!Self.NativeCapture)
+                {
+                    const auto Fps = Self.Damage.Throttle.load(std::memory_order_relaxed);
+                    if (Fps && Fps < 60)
+                    {
+                        const auto Now = Clock::now();
+                        if (Now < Self.Damage.NextCapture) return GST_PAD_PROBE_DROP;
+                        Self.Damage.NextCapture = Now + std::chrono::microseconds(1000000 / Fps);
+                    }
+                    else
+                    {
+                        Self.Damage.NextCapture = {};
+                    }
+                }
                 if (Self.Options.TestPattern && Self.Options.TestPixels &&
                     !Self.PaintTestFrame(GST_PAD_PROBE_INFO_BUFFER(Info))) return GST_PAD_PROBE_DROP;
                 if (Self.Damage.Enabled && Self.FilterCapture(GST_PAD_PROBE_INFO_BUFFER(Info)))
@@ -325,6 +339,7 @@ namespace lr::media
         const auto Capture = detail::BinElement(Video, "capture");
 #ifdef _WIN32
         Damage.EncodedSize = (Options.Video.MaxWidth << 16) | Options.Video.MaxHeight;
+        Damage.TargetFps = Options.Video.Fps;
         const auto EncoderPad = detail::StaticPad(Encoder.get(), "src");
         gst_pad_add_probe(EncoderPad.get(), GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
             +[](GstPad*, GstPadProbeInfo* Info, gpointer Data) -> GstPadProbeReturn
@@ -722,6 +737,7 @@ namespace lr::media
         MediaState.Options.Video.MaxWidth = Next.MaxWidth;
         MediaState.Options.Video.MaxHeight = Next.MaxHeight;
         MediaState.Options.Video.Fps = Next.Fps;
+        MediaState.Damage.TargetFps = Next.Fps;
         MediaState.Options.Video.Kbps = Format.Kbps;
         MediaState.DesiredKbps.store(Format.Kbps, std::memory_order_release);
         MediaState.SetBitrate(Format.Kbps);
@@ -786,6 +802,8 @@ namespace lr::media
         {
             return;
         }
+        if (State->Damage.Throttle.exchange(Fps) == Fps) return;
+        State->Damage.Reset = true;
         if (State->NativeCapture)
         {
             State->NativeCapture->SetThrottleFps(Fps);
@@ -856,6 +874,10 @@ namespace lr::media
         Result.RegionFrames = S.Damage.Patches;
         Result.UnchangedFrames = S.Damage.Skipped;
         Result.RegionRepairs = S.Damage.Repairs;
+        Result.TileFrames = S.Damage.TileFrames;
+        Result.ReusedTiles = S.Damage.CacheHits;
+        Result.MovedRegions = S.Damage.Moves;
+        Result.RefinedTiles = S.Damage.Refined;
         Result.ComparedFrames = S.Damage.Compared;
         Result.RtpBytes += Result.RegionBytes;
         Result.Frames += Result.RegionFrames;

@@ -437,7 +437,13 @@ auto WorkspaceBridge::State::BuildSessionDetails() const
         else if (Info.Recording) Detail << L"录制期间暂停";
         else if (!Info.Video.DynamicSaver) Detail << L"等待对端应用";
         else if (!Info.Video.RegionsEnabled) Detail << L"静止画面去重 · 当前格式使用常规视频";
-        else Detail << L"动态省流 · 已收到 " << Info.Video.RegionFrames << L" 次局部更新";
+        else
+        {
+            Detail << L"动态省流 · 已收到 " << Info.Video.RegionFrames << L" 次局部更新";
+            if (Info.Video.TileFrames || Info.Video.MovedRegions)
+                Detail << L"\r\n画面复用   无损图块 " << Info.Video.TileFrames << L" · 缓存命中 "
+                       << Info.Video.ReusedTiles << L" · 区域移动 " << Info.Video.MovedRegions;
+        }
     }
     Detail << L"\r\n实际采集   ";
     if (Info.Capture.Width && Info.Capture.Height)

@@ -228,7 +228,8 @@ namespace lr::windows
                 if (Ctx.Endpoint)
                 {
                     Ctx.Endpoint->SetStreamPerformance(FullFps, FullBitrate);
-                    Ctx.Endpoint->SetDamageMode(Saver, Saver && (Control.Body[0] & 8u));
+                    Ctx.Endpoint->SetDamageMode(Saver, Saver && (Control.Body[0] & 8u),
+                        (Control.Body[0] & 16u) != 0);
                 }
                 for (auto& [Id, Stream] : Ctx.Streams)
                 {

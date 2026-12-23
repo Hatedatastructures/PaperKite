@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(PaperKite VERSION 0.6.62 LANGUAGES CXX)
+project(PaperKite VERSION 0.6.63 LANGUAGES CXX)
 
 include(CTest)
 option(LR_WINDOWS "Build the Windows transport and application support" ${WIN32})

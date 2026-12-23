@@ -1,6 +1,6 @@
 # PaperKite（纸鸢）Linux 主控快速开始
 
-在 Ubuntu 24.04 x86_64 上用 `sudo apt install ./PaperKite-Viewer-0.6.62-linux-amd64.deb` 安装，版本号以下载的安装包为准。打开应用菜单里的 PaperKite，或以当前桌面用户运行 `lanremote`。升级时沿用 `lanremote-viewer` 软件包名，保留已有命令、设备身份和配对记录。
+在 Ubuntu 24.04 x86_64 上用 `sudo apt install ./PaperKite-Viewer-0.6.63-linux-amd64.deb` 安装，版本号以下载的安装包为准。打开应用菜单里的 PaperKite，或以当前桌面用户运行 `lanremote`。升级时沿用 `lanremote-viewer` 软件包名，保留已有命令、设备身份和配对记录。
 
 直接使用 Flutter bundle 时，把 `lib/`、`data/` 和 `PaperKite` 放在同一目录，运行 `./PaperKite`。当前为局域网主控预览，账号、协助和 Linux 被控端待接入。
 

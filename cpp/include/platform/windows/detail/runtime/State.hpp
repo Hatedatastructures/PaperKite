@@ -211,10 +211,11 @@ namespace lr::windows
         {
             Message Data{};
             std::string Error;
+            std::optional<IPv4> VerifiedAddress;
         };
         /** @brief 核对授权及指纹后请求设备信息。只有明确拒绝扩展格式的旧版可以重试小图。 */
         auto ReadDeviceData(DeviceQuery& Query, Digest Id, std::optional<Address> Nearby,
-            std::optional<Digest> Cached = {}, WallpaperSize Size = WallpaperSize::Native)
+            std::optional<Digest> Cached = {}, WallpaperSize Size = WallpaperSize::Native, bool DirectOnly = false)
             -> asio::awaitable<DeviceReply>;
 
         // --- ServiceSession.cpp ---

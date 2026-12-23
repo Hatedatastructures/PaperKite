@@ -8,6 +8,7 @@
 #include <platform/windows/ReceiverPipe.hpp>
 #include <platform/windows/System.hpp>
 #include "WorkspaceText.hpp"
+#include "WindowsRdp.hpp"
 
 #include <flutter/event_stream_handler_functions.h>
 #include <flutter/standard_method_codec.h>
@@ -576,8 +577,19 @@ auto WorkspaceBridge::State::HandleDeviceRead(const flutter::MethodCall<workspac
         DeviceWallpaper_.emplace(*Id, Service_->QueryDeviceWallpaper(*Id, Hint, Cached), std::move(Result));
         return;
     }
+    std::optional<lr::IPv4> Confirmed;
+    if (Call.method_name() == "windowsRdp")
+    {
+        const auto Text = workspace::Text(*Args, "address");
+        Confirmed = lr::IPv4::Parse(Text);
+        if (!Confirmed || Confirmed->Str() != Text || !workspace::Provided(*Args, "confirmed") ||
+            !workspace::Toggle(*Args, "confirmed"))
+            throw std::runtime_error("请先在设备详情中确认远程桌面的地址。");
+        CheckRdpTarget(*Id, *Confirmed);
+    }
     CancelDeviceHardware();
-    DeviceHardware_.emplace(*Id, Service_->QueryDeviceHardware(*Id, Hint), std::move(Result));
+    DeviceHardware_.emplace(*Id, Service_->QueryDeviceHardware(*Id, Hint, Confirmed.has_value()),
+        std::move(Result), Confirmed);
 }
 
 auto WorkspaceBridge::State::CancelDeviceWallpaper() -> void
@@ -650,11 +662,25 @@ auto WorkspaceBridge::State::FinishDeviceHardware(const win::DesktopState& Curre
             Request.Result->Error("deviceHardware", Reply.Error);
             return;
         }
+        if (Request.ConfirmedRdp)
+        {
+            // 发现报文只是候选。必须用同一地址的已配对 TLS 对端作证，禁止拿中继查询结果放行。
+            if (Reply.VerifiedAddress != Request.ConfirmedRdp)
+                throw std::runtime_error("未能直连核实这台电脑的地址。请确认双方在同一局域网或组网中。");
+            CheckRdpTarget(Request.Id, *Request.ConfirmedRdp);
+            workspace::WindowsRdp::Launch(*Request.ConfirmedRdp);
+            Request.Result->Success();
+            return;
+        }
         Request.Result->Success(workspace::Value(std::move(Reply.Json)));
     }
     catch (const std::future_error&)
     {
         Request.Result->Error("deviceHardware", "硬件查询已中断，请重试。");
+    }
+    catch (const std::runtime_error& Error)
+    {
+        Request.Result->Error("windowsRdp", Error.what());
     }
 }
 

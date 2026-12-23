@@ -32,11 +32,19 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     bool dirty = id.x < w && id.y < h && any(rgb != Before.Load(int3(id.xy, 0)).rgb);
     if (dirty) InterlockedAdd(Count, 1, slot);
     GroupMemoryBarrierWithGroupSync();
-    if (!lane && Count) InterlockedAdd(Changes[0], Count, Offset);
+    if (!lane && Count)
+    {
+        InterlockedAdd(Changes[0], Count, Offset);
+        // Four counters carry the bounding 16x16 groups even when the sparse list is full.
+        InterlockedMax(Changes[1], w - id.x);
+        InterlockedMax(Changes[2], h - id.y);
+        InterlockedMax(Changes[3], id.x + 16);
+        InterlockedMax(Changes[4], id.y + 16);
+    }
     GroupMemoryBarrierWithGroupSync();
     if (dirty && Offset + slot < 2048)
     {
-        uint i = 1 + 2 * (Offset + slot);
+        uint i = 5 + 2 * (Offset + slot);
         uint3 c = (uint3)round(saturate(rgb) * 255);
         Changes[i] = id.y * w + id.x;
         Changes[i + 1] = 0xff000000 | (c.r << 16) | (c.g << 8) | c.b;
@@ -64,6 +72,7 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         ComPtr<ID3D11DeviceContext> Commands;
         ComPtr<ID3D11ComputeShader> Shader;
         ComPtr<ID3D11Texture2D> Frames[2];
+        ComPtr<ID3D11Texture2D> TileReadback;
         ComPtr<ID3D11ShaderResourceView> Views[2];
         ComPtr<ID3D11Buffer> Changes, Staging;
         ComPtr<ID3D11UnorderedAccessView> Output;
@@ -89,7 +98,7 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                     FAILED(Device->CreateShaderResourceView(Frames[I].Get(), nullptr, &Views[I]))) return false;
             }
             D3D11_BUFFER_DESC Buffer{};
-            Buffer.ByteWidth = (1 + ScreenDelta::MaxPixels * 2) * sizeof(UINT);
+            Buffer.ByteWidth = (5 + ScreenDelta::MaxPixels * 2) * sizeof(UINT);
             Buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
             D3D11_UNORDERED_ACCESS_VIEW_DESC View{};
             View.Format = DXGI_FORMAT_R32_UINT;
@@ -103,10 +112,58 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             return SUCCEEDED(Device->CreateBuffer(&Buffer, nullptr, &Staging));
         }
 
+        auto ReadTile(ID3D11DeviceContext* Context, ScreenTile& Tile) -> bool
+        {
+            const auto& B = Tile.Box;
+            if (!Tile.Fits(Format.Width, Format.Height) || Format.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+                return false;
+            D3D11_TEXTURE2D_DESC Desc{};
+            if (TileReadback) TileReadback->GetDesc(&Desc);
+            if (!TileReadback || Desc.Width < B.W || Desc.Height < B.H)
+            {
+                Desc = Format;
+                Desc.Width = B.W;
+                Desc.Height = B.H;
+                Desc.BindFlags = 0;
+                Desc.Usage = D3D11_USAGE_STAGING;
+                Desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                TileReadback.Reset();
+                if (FAILED(Device->CreateTexture2D(&Desc, nullptr, &TileReadback))) return false;
+            }
+            Tile.Colors.resize(B.W * B.H);
+            const D3D11_BOX Source{B.X, B.Y, 0, B.X + B.W, B.Y + B.H, 1};
+            Context->CopySubresourceRegion(TileReadback.Get(), 0, 0, 0, 0, Frames[Current].Get(), 0, &Source);
+            D3D11_MAPPED_SUBRESOURCE Map{};
+            if (FAILED(Context->Map(TileReadback.Get(), 0, D3D11_MAP_READ, 0, &Map))) return false;
+            for (unsigned Y = 0; Y < B.H; ++Y)
+            {
+                const auto* Row = static_cast<const std::uint8_t*>(Map.pData) + Map.RowPitch * Y;
+                std::memcpy(Tile.Colors.data() + B.W * Y, Row, B.W * 4);
+            }
+            Context->Unmap(TileReadback.Get(), 0);
+            for (auto& Color : Tile.Colors)
+            {
+                if (Format.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+                    Color = (Color & 0xff00u) | ((Color >> 16) & 255u) | ((Color & 255u) << 16);
+                Color |= 0xff000000u;
+            }
+            return true;
+        }
+
         auto Compare(ID3D11DeviceContext* Context, ID3D11Texture2D* Source, UINT Subresource,
-            std::vector<ChangedPixel>& Result) -> bool
+            std::vector<ChangedPixel>& Result, ScreenMove Move, ScreenTile* Tile) -> bool
         {
             Current ^= 1;
+            if (Valid && Move.Fits(Format.Width, Format.Height))
+            {
+                // 借用即将覆盖的纹理处理重叠移动。再与真实采集逐像素比较，不能只相信元数据。
+                const auto& R = Move.From;
+                const D3D11_BOX Box{R.X, R.Y, 0, R.X + R.W, R.Y + R.H, 1};
+                const D3D11_BOX Temp{0, 0, 0, R.W, R.H, 1};
+                const auto Previous = Frames[Current ^ 1].Get();
+                Context->CopySubresourceRegion(Frames[Current].Get(), 0, 0, 0, 0, Previous, 0, &Box);
+                Context->CopySubresourceRegion(Previous, 0, Move.X, Move.Y, 0, Frames[Current].Get(), 0, &Temp);
+            }
             Context->CopySubresourceRegion(Frames[Current].Get(), 0, 0, 0, 0, Source, Subresource, nullptr);
             if (!std::exchange(Valid, true)) return false;
             const UINT Zero[4]{};
@@ -125,13 +182,26 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             if (FAILED(Context->Map(Staging.Get(), 0, D3D11_MAP_READ, 0, &Map))) return false;
             auto* Words = static_cast<const UINT*>(Map.pData);
             const auto N = Words[0];
+            const auto X = Format.Width - Words[1], Y = Format.Height - Words[2];
+            const ScreenBox Box{X, Y, std::min(Format.Width, Words[3]) - X,
+                std::min(Format.Height, Words[4]) - Y};
+            Result.clear();
             if (N <= ScreenDelta::MaxPixels)
             {
                 Result.resize(N);
-                if (N) std::memcpy(Result.data(), Words + 1, N * sizeof(ChangedPixel));
+                if (N) std::memcpy(Result.data(), Words + 5, N * sizeof(ChangedPixel));
             }
             Context->Unmap(Staging.Get(), 0);
-            return N <= ScreenDelta::MaxPixels;
+            if (!N) return true;
+            if (Tile && (Move.From.W || N > ScreenDelta::MaxRects))
+            {
+                // 普通光标仍走小矩形，只有原格式无法合并的细节才需要额外的显存回读。
+                ScreenDelta Probe{0, 0, Format.Width, Format.Height};
+                if (!Move.From.W && !Result.empty() && Probe.Build(Result)) return true;
+                Tile->Box = Box;
+                return ReadTile(Context, *Tile);
+            }
+            return !Result.empty();
         }
     };
 
@@ -144,7 +214,7 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     }
 
     auto PixelTracker::Compare(GstBuffer* Buffer, unsigned Width, unsigned Height,
-        std::vector<ChangedPixel>& Changes) -> bool
+        std::vector<ChangedPixel>& Changes, ScreenMove Move, ScreenTile* Tile) -> bool
     {
         Changes.reserve(ScreenDelta::MaxPixels);
         auto* Memory = gst_buffer_peek_memory(Buffer, 0);
@@ -184,6 +254,6 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             Gpu_ = std::move(Candidate);
         }
         return Gpu_->Compare(gst_d3d11_device_get_device_context_handle(Native->device), Texture,
-            gst_d3d11_memory_get_subresource_index(Native), Changes);
+            gst_d3d11_memory_get_subresource_index(Native), Changes, Move, Tile);
     }
 } // namespace lr::media::detail

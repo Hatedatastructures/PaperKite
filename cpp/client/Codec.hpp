@@ -182,9 +182,17 @@ namespace workspace
         const lr::media::VideoStill& Still, const std::filesystem::path& Path)
         -> bool;
 
-    /** @brief 弹出系统打开或保存文件对话框并返回用户选中的本地路径。 */
+    /** @brief 弹出系统打开或保存文件对话框并返回用户选中的本地路径。
+     * @param Owner 对话框所属窗口。
+     * @param Suggested 保存对话框的初始文件名；为空时显示打开对话框。
+     * @param Dialog 保存对话框对象，调用方也可用它结束已打开的对话框。
+     * @param Closing 为 true 时立即取消。
+     * @param NewFileOnly 为 true 时只允许保存为新文件，已有目标提示后重新选择。
+     * @return 选中的本地路径；取消或关闭时为空。
+     */
     [[nodiscard]] auto SelectFile(HWND Owner, const std::optional<std::wstring>& Suggested,
-        Microsoft::WRL::ComPtr<IFileDialog>& Dialog, const bool& Closing)
+        Microsoft::WRL::ComPtr<IFileDialog>& Dialog, const bool& Closing,
+        bool NewFileOnly = false)
         -> std::optional<std::filesystem::path>;
 
 } // namespace workspace

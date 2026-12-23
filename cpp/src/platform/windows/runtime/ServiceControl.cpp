@@ -119,6 +119,7 @@ namespace lr::windows
                     Current->Info.Recording = Current->Media->IsRecording();
                     if (Started && Current->Info.DamageSupported && Current->QualityPolicy.DataSaver)
                         Current->QueuePerformance();
+                    if (Started && Current->QualityWake) Current->QualityWake->cancel();
                     Owner->Update();
                 }
                 Promise->set_value(Started);
@@ -142,6 +143,7 @@ namespace lr::windows
                     Current->Info.Recording = false;
                     if (Current->Info.DamageSupported && Current->QualityPolicy.DataSaver)
                         Current->QueuePerformance();
+                    if (Current->QualityWake) Current->QualityWake->cancel();
                     Owner->Update();
                 }
             });

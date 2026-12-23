@@ -17,6 +17,9 @@ namespace lr::windows
         constexpr std::size_t ChunkBytes = 32 * 1024;
         constexpr auto CommandWait = std::chrono::seconds{5};
         constexpr auto RecipientWait = std::chrono::seconds{75};
+        // 最后一块交给用户程序后还有落盘和原子移入目标，最终确认不能沿用普通命令时限；
+        // 等待仍看 Relay->Poll 与 Closed，撤租、取消或断连都立即结束。
+        constexpr auto FileReceiptWait = std::chrono::seconds{60};
         constexpr auto FileKeepalive = std::chrono::seconds{20};
         // 独立文件会话没有桌面控制通道通知反向来件。复用现有 FilePoll，不延迟到保活周期。
         constexpr auto FilePollInterval = std::chrono::seconds{1};
@@ -330,7 +333,7 @@ namespace lr::windows
                 co_await Wire->WritePacket(std::span(Packet).first(HeaderSize + Count), CommandWait);
                 Advance(Count);
             }
-            const auto Receipt = co_await Wire->Read(CommandWait);
+            const auto Receipt = co_await Wire->Read(FileReceiptWait + CommandWait);
             if (Receipt.Kind != Kind::FileDone || !Receipt.Body.empty())
                 throw ProtocolError("missing file receipt");
             Phase(FilePhase::Complete);
@@ -393,11 +396,15 @@ namespace lr::windows
                 if (Result != ReceiverFiles::Result::Accepted) throw ProtocolError("local transfer interrupted");
                 Advance(Count);
             }
-            const auto Deadline = Clock::now() + CommandWait;
-            while (Relay->Poll(Id) == Result::Accepted && !Closed && Clock::now() < Deadline)
+            const auto Deadline = Clock::now() + FileReceiptWait;
+            using asio::experimental::awaitable_operators::operator||;
+            while (Relay->Poll(Id) == Result::Accepted && !Closed && Wire->Open() && Clock::now() < Deadline)
             {
                 Wait.expires_after(std::chrono::milliseconds(5));
-                co_await Wait.async_wait(asio::use_awaitable);
+                const auto Event = co_await (Wait.async_wait(asio::as_tuple(asio::use_awaitable)) ||
+                    Wire->Socket().async_wait(Tcp::socket::wait_read, asio::as_tuple(asio::use_awaitable)));
+                if (Event.index() == 1)
+                    throw ProtocolError("file completion interrupted");
             }
             if (Relay->Poll(Id) != Result::Committed) throw ProtocolError("missing local receipt");
             co_await Wire->Write(Kind::FileDone, {}, CommandWait);

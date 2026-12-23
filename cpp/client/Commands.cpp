@@ -6,6 +6,7 @@
 #include <platform/windows/detail/runtime/LanRoute.hpp>
 #include "PairEntry.hpp"
 #include "WorkspaceText.hpp"
+#include "WindowsRdp.hpp"
 
 #include <shellapi.h>
 
@@ -67,7 +68,8 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
             Result->Success();
             return;
         }
-        if (Call.method_name() == "deviceHardware" || Call.method_name() == "cancelDeviceHardware" ||
+        if (Call.method_name() == "windowsRdp" || Call.method_name() == "deviceHardware" ||
+            Call.method_name() == "cancelDeviceHardware" ||
             Call.method_name() == "deviceWallpaper" || Call.method_name() == "cancelDeviceWallpaper")
         {
             HandleDeviceRead(Call, Result);
@@ -634,8 +636,7 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
         ReloadPreferences();
         return true;
     }
-    if (NetworkUnavailable_ && (Action == "connect" || Action == "openFiles" ||
-            Action == "makeCode" || Action == "pair" ||
+    if (NetworkUnavailable_ && (Action == "connect" || Action == "openFiles" || Action == "makeCode" || Action == "pair" ||
             Action == "assistanceStart" || Action == "assistanceConnect" ||
             ((Action == "trustedLanDirect" || Action == "accept") && workspace::Toggle(Args, "enabled"))))
     {
@@ -821,6 +822,27 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
         return false;
     }
     return true;
+}
+
+auto WorkspaceBridge::State::CheckRdpTarget(const lr::Digest& Id, lr::IPv4 Address) const -> void
+{
+    const auto Current = Service_->Snapshot();
+    if (!DeviceReadAllowed(Id, Current) || !Address.IsLocalRange() || !win::runtime::AllowsLan(Internet_.RouteMode))
+        throw std::runtime_error("请检查配对授权和直连设置。");
+    if (Viewer_ || Current.Session.Phase != lr::Phase::Disconnected || Current.Adding ||
+        Current.Confirmation || (Managed_ && (Managed_->State.Session.Hosting || Managed_->State.Confirmation)))
+        throw std::runtime_error("请先结束当前远控并关闭远控窗口。");
+    const auto Nearby = NearbyDevices();
+    const auto Candidate = FindNearby(Nearby, Id);
+    if (Candidate == Nearby.end() || Candidate->Fingerprint != Id || Candidate->Address.Port != lr::ControlPort ||
+        Candidate->Address.Ip != Address || !workspace::WindowsRdp::IsWindowsSystem(Candidate->System))
+        throw std::runtime_error("设备地址已变化，请重新确认。");
+    const bool Routed = Candidate->Tailnet
+        ? Internet_.TailnetEnabled && Tailnet_.Status.State == "connected" && Tailnet_.Network &&
+            win::RouteMatches(*Tailnet_.Network, Address)
+        : std::ranges::any_of(Networks_, [&](const win::Interface& Network)
+            { return win::RouteMatches(Network, Address); });
+    if (!Routed) throw std::runtime_error("当前网络路由不允许连接这台电脑的远程桌面。");
 }
 
 auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const workspace::Map& Args)

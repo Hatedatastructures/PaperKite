@@ -128,6 +128,7 @@ namespace lr::media
         double ActiveFps = 0.0;
         std::uint64_t UnchangedFrames = 0, RegionFrames = 0, RegionBytes = 0;
         std::uint64_t RegionRepairs = 0, ComparedFrames = 0;
+        std::uint64_t TileFrames = 0, ReusedTiles = 0, MovedRegions = 0, RefinedTiles = 0;
         bool DynamicSaver = false;
         bool RegionsEnabled = false;
         /** @brief Opus 编码音频与实际提交或收到的数据通道输入。区域包已计入 RtpBytes。 */
@@ -178,7 +179,8 @@ namespace lr::media
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         void SetThrottleFps(unsigned Fps);
         void SetStreamPerformance(bool FullFps, bool FullBitrate);
-        void SetDamageMode(bool Enabled, bool Regions);
+        /** @brief 仅在双方协商后启用扩展图块，旧端默认保持原有纯色矩形。 */
+        void SetDamageMode(bool Enabled, bool Regions, bool Tiles = false);
         [[nodiscard]] bool CanPresentRegions() const;
         void Expose();
         [[nodiscard]] std::shared_ptr<const VideoStill> CopyVideoStill(bool FullResolution = false) const;

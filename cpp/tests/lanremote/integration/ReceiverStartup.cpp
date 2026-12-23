@@ -10,6 +10,8 @@
 #include <platform/windows/Network.hpp>
 #include <platform/windows/ReceiverPipe.hpp>
 
+#include <windows.h>
+
 #include <array>
 #include <chrono>
 #include <deque>
@@ -17,6 +19,7 @@
 #include <future>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -321,6 +324,31 @@ namespace
             Retry();
         }
     }
+
+    /// 回放服务启动创建三个命名事件时的 Win32 错误码契约：先清零 LastError，
+    /// 使残留的 ERROR_ALREADY_EXISTS 不误拒新事件，但真实重名仍须拒绝。
+    auto CheckStartupEventContract() -> void
+    {
+        using EventHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+        const auto Prefix = L"Local\\PaperKite.StartupEvent." +
+            std::to_wstring(GetCurrentProcessId()) + L".";
+        const auto Create = [&](unsigned Index)
+        {
+            const auto Name = Prefix + std::to_wstring(Index);
+            SetLastError(ERROR_SUCCESS);
+            EventHandle Event(CreateEventW(nullptr, TRUE, FALSE, Name.c_str()), CloseHandle);
+            return std::pair{std::move(Event), GetLastError() == ERROR_ALREADY_EXISTS};
+        };
+        SetLastError(ERROR_ALREADY_EXISTS);
+        auto First = Create(1);
+        Require(First.first && !First.second, "stale last error rejected a fresh startup event");
+        auto Duplicate = Create(1);
+        Require(Duplicate.first && Duplicate.second, "an existing startup event was not rejected");
+        First.first.reset();
+        Duplicate.first.reset();
+        auto Reused = Create(1);
+        Require(Reused.first && !Reused.second, "released startup event stayed blocked");
+    }
 } // namespace
 
 auto main()
@@ -333,6 +361,7 @@ try
     CheckPreferences(Data);
     CheckAccountSync();
     CheckColdStart(Data);
+    CheckStartupEventContract();
     std::cout << "Receiver status, delegated startup, preference isolation and retries passed\n";
     return 0;
 }

@@ -76,8 +76,8 @@ collector.example.com {
 ## 验证
 
 ```powershell
-python scripts/Support/TestDiagnostics.py --log-file dist/windows/PaperKite-0.6.62/evidence/collector.log
+python scripts/Support/TestDiagnostics.py --log-file dist/windows/PaperKite-0.6.63/evidence/collector.log
 ```
 
 测试覆盖成功、边界值、全部契约错误、方法/内容类型/长度错误、限额轮换和不记录敏感
-输入等隐私约束。最近一次输出见 `dist/windows/PaperKite-0.6.62/evidence/collector.log`。
+输入等隐私约束。最近一次输出见 `dist/windows/PaperKite-0.6.63/evidence/collector.log`。

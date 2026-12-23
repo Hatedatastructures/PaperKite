@@ -9,6 +9,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -127,7 +128,7 @@ struct HardwareFixture
 auto RequireHardwareFailure(const DeviceHardwareResult& Result)
     -> void
 {
-    if (!Result.Json.empty() || Result.Error.empty())
+    if (!Result.Json.empty() || Result.Error.empty() || Result.VerifiedAddress)
     {
         throw std::runtime_error("unavailable hardware was returned as valid data");
     }
@@ -139,12 +140,16 @@ auto VerifyHardware(DesktopService& Host, DesktopService& Viewer, HardwareFixtur
 {
     const auto Id = Host.Fingerprint();
     const auto Before = Viewer.Snapshot();
+    const auto Target = std::ranges::find(Before.Peers, Id, &Peer::Fingerprint);
+    if (Target == Before.Peers.end()) throw std::runtime_error("missing paired hardware fixture");
+    RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Id, {}, true)));
     RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Viewer.Fingerprint())));
     RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Digest{})));
     InternetSettings RelayOnly;
     RelayOnly.RouteMode = RouteMode::Relay;
     Viewer.ConfigureInternet(RelayOnly);
     RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Id)));
+    RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Id, Target->Address, true)));
     if (Fixture.Reads != 0)
     {
         throw std::runtime_error("hardware request escaped its route or trust policy");
@@ -156,9 +161,10 @@ auto VerifyHardware(DesktopService& Host, DesktopService& Viewer, HardwareFixtur
         RequireHardwareFailure(HardwareResult(Viewer.QueryDeviceHardware(Id)));
     }
     Fixture.Selected = 0;
-    const auto Details = HardwareResult(Viewer.QueryDeviceHardware(Id));
+    const auto Details = HardwareResult(Viewer.QueryDeviceHardware(Id, Target->Address, true));
     const auto After = Viewer.Snapshot();
     if (Details.Json != HardwareFixture::Samples.front() || !Details.Error.empty() ||
+        Details.VerifiedAddress != Loopback.Address ||
         Fixture.Reads != HardwareFixture::Samples.size() || After.Status != Before.Status ||
         After.Session.Phase != Phase::Disconnected || Host.Snapshot().Confirmation)
     {

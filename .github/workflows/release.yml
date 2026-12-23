@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.6.62, leave empty for dry-run artifact build)'
+        description: 'Release tag to publish (e.g. v0.6.63, leave empty for dry-run artifact build)'
         required: false
         default: ''
 

@@ -8,6 +8,7 @@ import '../../core/workspace.dart';
 import '../../core/workspace_controller.dart';
 import '../../widgets/winui3/winui3_controls.dart';
 import 'connection_records.dart';
+import 'windows_rdp.dart';
 
 /// 打开详情才查询。关闭、撤销信任或收到新授权请求时，不再接收该次结果。
 class DeviceDetailsDialog extends StatefulWidget {
@@ -32,6 +33,8 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
   bool _Connections = false;
   Object? _AccountAtOpen;
   String? _Issue;
+  String? _WindowsRdpIssue;
+  bool _WindowsRdpStarting = false;
   String get _Id => widget.Device.Id;
   RemoteDevice? get _Device =>
       widget.Model.View?.Devices.where((Item) => Item.Id == _Id).firstOrNull;
@@ -83,7 +86,7 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
   void _CloseRequest() {
     if (_Closed) return;
     _Closed = true;
-    if (_Reading) unawaited(_Cancel());
+    if (_Reading || _WindowsRdpStarting) unawaited(_Cancel());
   }
 
   @override
@@ -95,7 +98,11 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
   }
 
   Future<void> _Read() async {
-    if (_Closed || _Reading || _Device?.SupportsHardware != true) return;
+    if (_Closed ||
+        _Reading ||
+        _WindowsRdpStarting ||
+        _Device?.SupportsHardware != true)
+      return;
     if (widget.Model.View?.NetworkUnavailable == true) {
       setState(() => _Issue = '请先在设置中确认网络偏好。');
       return;
@@ -133,6 +140,39 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
           _Reading = false;
           _Issue = Problem;
         });
+      }
+    }
+  }
+
+  Future<void> _OpenWindowsRdp() async {
+    if (_WindowsRdpStarting || _Reading) return;
+    final Device = _Device;
+    final Host = Device == null ? null : WindowsRdpHost(Device);
+    if (Device == null || Host == null) return;
+    final Confirmed = await ConfirmWindowsRdp(context, Device, Host);
+    if (!mounted || _Closed || Confirmed != true) return;
+    final Latest = _Device;
+    if (Latest == null || WindowsRdpHost(Latest) != Host) {
+      setState(() => _WindowsRdpIssue = '设备地址已变化，请重新确认。');
+      return;
+    }
+    setState(() {
+      _WindowsRdpStarting = true;
+      _WindowsRdpIssue = null;
+    });
+    try {
+      await widget.Model.Bridge.Command('windowsRdp', {
+        'id': Device.Id,
+        'address': Host,
+        'confirmed': true,
+      });
+    } on Exception catch (Error) {
+      if (mounted && !_Closed) {
+        setState(() => _WindowsRdpIssue = CommandMessage(Error));
+      }
+    } finally {
+      if (mounted && !_Closed) {
+        setState(() => _WindowsRdpStarting = false);
       }
     }
   }
@@ -273,6 +313,32 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
                           style: TextStyle(fontSize: 12, color: T.InkSecondary),
                         ),
                     ],
+                    if (WindowsRdpAvailable(widget.Model.View, Device)) ...[
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: WinUiButton(
+                          key: const ValueKey('windows-rdp-entry'),
+                          Label: _WindowsRdpStarting
+                              ? '正在核实设备地址…'
+                              : WindowsRdpLabel,
+                          Compact: true,
+                          Hyperlink: true,
+                          OnPressed: _WindowsRdpStarting || _Reading
+                              ? null
+                              : _OpenWindowsRdp,
+                        ),
+                      ),
+                      if (_WindowsRdpIssue != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            _WindowsRdpIssue!,
+                            key: const ValueKey('windows-rdp-issue'),
+                            style: TextStyle(color: T.Danger, fontSize: 12),
+                          ),
+                        ),
+                    ],
                   ],
                 ],
               ),
@@ -295,9 +361,15 @@ class _DeviceDetailsDialogState extends State<DeviceDetailsDialog> {
                   : _Issue == null
                   ? '刷新'
                   : '重试',
-              OnPressed: _Reading ? null : _Read,
+              OnPressed: _Reading || _WindowsRdpStarting ? null : _Read,
             ),
-          WinUiButton(Label: '关闭', OnPressed: () => Navigator.pop(Context)),
+          WinUiButton(
+            Label: '关闭',
+            OnPressed: () {
+              _CloseRequest();
+              Navigator.pop(Context);
+            },
+          ),
         ],
       ),
     );

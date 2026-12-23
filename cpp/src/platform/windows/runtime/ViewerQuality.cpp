@@ -1,3 +1,4 @@
+#include "Runtime/AdaptiveBudget.hpp"
 #include "Runtime/State.hpp"
 
 #include <platform/windows/Display.hpp>
@@ -51,6 +52,7 @@ namespace lr::windows
             Current->Info.ConfiguredVideo = Loop.Quality;
         }
         Loop.Adaptation.reset();
+        Loop.Budget.reset();
         return true;
     }
 
@@ -84,6 +86,11 @@ namespace lr::windows
         Initial.Fps = Selected.Fps;
         Initial.Kbps = std::min(Loop.Quality.Kbps, Selected.Kbps);
         Loop.Adaptation.emplace(Initial, Current->QualityPolicy);
+        Loop.Budget.reset();
+        if (runtime::AutoBudgetEligible(Current->QualityPolicy))
+        {
+            Loop.Budget.emplace(Initial.Kbps, Clock::now());
+        }
     }
 
     auto DesktopService::State::ExchangeViewerVideoFormat(runtime::ViewerAttemptContext& Attempt,
@@ -269,6 +276,7 @@ namespace lr::windows
     {
         auto& Current = Loop.ActiveSession;
         auto Fitted = runtime::ViewerQuality(Proposed, Policy, Loop.Window);
+        Fitted.Kbps = runtime::CapAutomaticStartKbps(Fitted.Kbps, Policy, Current->Info.LocalQualityPath);
         if ((!runtime::UsesSourceProfile(Policy) && !Policy.FollowRefresh) ||
             (Proposed.VirtualDisplay && !Policy.FollowRefresh))
         {
@@ -378,6 +386,7 @@ namespace lr::windows
                     Current->Info.QualityFallback.clear();
                     Current->Info.AutomaticAdjustment.clear();
                     Loop.Adaptation.reset();
+                    Loop.Budget.reset();
                     BeginViewerAdaptation(Loop, Attempt.Selected);
                     FinishViewerVideoChange(Loop, true);
                     Loop.Rollback.reset();
@@ -401,6 +410,7 @@ namespace lr::windows
                 Current->Info.QualityFallback.clear();
                 Current->Info.AutomaticAdjustment.clear();
                 Loop.Adaptation.reset();
+                Loop.Budget.reset();
                 RestartVideo = true;
             }
         }
@@ -479,6 +489,7 @@ namespace lr::windows
                 Loop.SelectedDisplay = NextDisplay;
                 Loop.Quality = NextQuality;
                 Loop.Adaptation.reset();
+                Loop.Budget.reset();
                 Current->Info.VideoTransition = "正在切换显示器…";
                 RestartVideo = true;
                 Update();
@@ -534,7 +545,41 @@ namespace lr::windows
                     runtime::LiveFormatResult::Applied)
                 {
                     Loop.Adaptation.reset();
+                    Loop.Budget.reset();
                     Current->Info.AutomaticAdjustment = "已保留当前画面，继续调整码率。";
+                }
+                else if (Loop.Budget)
+                {
+                    Loop.Budget->Rebase(Attempt.Selected.Kbps, Now);
+                }
+            }
+            else if (Loop.Budget)
+            {
+                const runtime::BudgetSample BudgetObservation{
+                    Current->Info.AvailableKbps,
+                    Stats.ActiveFps,
+                    Attempt.Selected.Fps,
+                    Sample.SenderActive,
+                    Sample.NetworkPressure || Sample.Dropped >= 3,
+                };
+                if (const auto BudgetStep = Loop.Budget->Sample(BudgetObservation, Now))
+                {
+                    // 单独改码率时沿用对端实际接受的尺寸、帧率，避免再次请求更高的刷新率。
+                    auto Next = Loop.Quality;
+                    Next.MaxWidth = Attempt.Selected.MaxWidth;
+                    Next.MaxHeight = Attempt.Selected.MaxHeight;
+                    Next.Fps = Attempt.Selected.Fps;
+                    Next.Kbps = BudgetStep->Kbps;
+                    Current->Info.AutomaticAdjustment = BudgetStep->Restored
+                        ? "画面活动恢复，已提高自动码率预算"
+                        : "画面活动较低，已降低自动码率预算";
+                    if ((co_await ApplyViewerLiveFormat(
+                            Loop, Attempt, Next, Current->QualityPolicy.AdaptBitrate)) !=
+                        runtime::LiveFormatResult::Applied)
+                    {
+                        Loop.Budget.reset();
+                        Current->Info.AutomaticAdjustment = "已保留当前画面，继续调整码率。";
+                    }
                 }
             }
         }
@@ -566,6 +611,7 @@ namespace lr::windows
                                             : runtime::VideoSwitchFailure(Attempt.VideoFailure));
             Current->Info.VideoTransition = "正在恢复上次可用画面…";
             Loop.Adaptation.reset();
+            Loop.Budget.reset();
             Loop.Rebuilding.reset();
             Loop.Rollback.reset();
             Attempt.Retry = true;

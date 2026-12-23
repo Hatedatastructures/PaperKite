@@ -142,7 +142,9 @@ namespace lr::media
         if (TrueColor)
         {
             const auto* Fmt = (Hevc && Video.Color == VideoColor::Hdr10) ? "Y444_16LE" : "Y444";
-            Description = UsesSystemFallback
+            const bool NvdecUpload = !Sending && Hevc && std::string_view(HardwareFactory).starts_with("nv") &&
+                Video.Color == VideoColor::Sdr && detail::HasFactory("d3d11upload") && detail::HasFactory("d3d11convert");
+            Description = UsesSystemFallback || NvdecUpload
                 ? std::string("video/x-raw,format=") + Fmt
                 : std::string("video/x-raw(memory:D3D11Memory),format=") + Fmt;
         }
@@ -375,7 +377,17 @@ namespace lr::media
                 Plan.Chain += " max-display-delay=0";
             }
             Plan.Chain += " ! ";
-            if (TrueColor && IsNvHwDec)
+            // 4:4:4 图像保留每个像素的色度。只有新对端使用原生图块合成，HDR 保持原路径。
+            const bool TrueColorGpu = TrueColor && Hevc && !Hdr && IsNvHwDec && Config.VideoWindow &&
+                Config.RegionPresentation && HasFactory("d3d11upload") && HasFactory("d3d11convert");
+            if (TrueColorGpu)
+            {
+                // 不要求 NVDEC 能直接输出 D3D11 纹理，上传后由 GPU 转成 BGRA。
+                Plan.Chain += "video/x-raw,format=Y444 ! d3d11upload ! "
+                              "video/x-raw(memory:D3D11Memory),format=Y444 ! d3d11convert ! "
+                              "video/x-raw(memory:D3D11Memory),format=BGRA ! ";
+            }
+            else if (TrueColor && IsNvHwDec)
             {
                 // NVDEC 硬件解码 Y444/Y444_16LE 直送 d3d11videosink。
                 Plan.Chain += std::string("video/x-raw(ANY),format=") +
@@ -387,7 +399,10 @@ namespace lr::media
             }
             const bool Upload = Config.RegionPresentation && std::string_view(Plan.Factory) == "openh264dec" &&
                 HasFactory("d3d11upload") && HasFactory("videoconvert");
-            if (Config.VideoWindow && (IsD3d11HwDec || Upload) && !TrueColor && !Hdr)
+            // 真彩只有走原生合成器时才能叠加区域增量，其余情况沿用常规视频路径。
+            const bool NativePresent = Config.VideoWindow && !Hdr &&
+                ((!TrueColor && (IsD3d11HwDec || Upload)) || TrueColorGpu);
+            if (NativePresent)
             {
                 // 原生零队列 DXGI FLIP_DISCARD 硬件呈现器：省去解码器到呈现器之间的冗余 queue 线程跳变与缓冲槽，
                 // 解码出帧同线程 0ms 直调 VideoProcessorBlt + Present(0)，将鼠标操作到上屏延迟压到物理极限。

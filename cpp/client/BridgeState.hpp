@@ -152,6 +152,7 @@ struct WorkspaceBridge::State
         lr::Digest Id;
         std::future<T> Completion;
         std::unique_ptr<flutter::MethodResult<workspace::Value>> Result;
+        std::optional<lr::IPv4> ConfirmedRdp;
     };
 
     // --- 生命周期、发现与发布 (Bridge.cpp) ---
@@ -191,14 +192,16 @@ struct WorkspaceBridge::State
         bool Wallpaper = false) const
         -> bool;
     /**
-     * @brief 请求或取消一台已配对电脑的硬件详情或壁纸。
-     * @param Call 主线程方法调用，参数只使用远端指纹。
+     * @brief 请求或取消硬件、壁纸、系统远程桌面的地址复核。
+     * @param Call 主线程方法调用，系统远程桌面还须提供用户明确确认的地址。
      * @param Result 成功排队后由当前工作区接管，完成或取消时在主线程交付一次。
      * @throws std::runtime_error 参数、工作区身份或网络状态不允许查询。
      */
     auto HandleDeviceRead(const flutter::MethodCall<workspace::Value>& Call,
         std::unique_ptr<flutter::MethodResult<workspace::Value>>& Result)
         -> void;
+    /** @brief 在提交和完成地址核验时都要求空闲、可信、同一地址且允许直连。 */
+    auto CheckRdpTarget(const lr::Digest& Id, lr::IPv4 Address) const -> void;
     /**
      * @brief 在主线程以非阻塞方式提取结果，失去授权时丢弃迟到的响应。
      * @param Current 当前服务的只读状态快照。

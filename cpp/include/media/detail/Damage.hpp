@@ -18,7 +18,8 @@ namespace lr::media::detail
     public:
         PixelTracker();
         ~PixelTracker();
-        auto Compare(GstBuffer* Buffer, unsigned Width, unsigned Height, std::vector<ChangedPixel>& Changes)
+        auto Compare(GstBuffer* Buffer, unsigned Width, unsigned Height, std::vector<ChangedPixel>& Changes,
+            ScreenMove Move, ScreenTile* Tile)
             -> bool;
         auto Reset() -> void;
 
@@ -29,7 +30,11 @@ namespace lr::media::detail
 
     struct DamageState
     {
-        std::atomic<bool> Enabled{false}, Regions{false}, Reset{true}, Recover{false};
+        std::atomic<bool> Enabled{false}, Regions{false}, Tiles{false}, Reset{true}, Recover{false};
+        // 备用采集源没有原生节流器，仍在编码前按观看窗口状态限帧。
+        std::atomic<unsigned> Throttle{0};
+        std::atomic<unsigned> TargetFps{60};
+        Clock::time_point NextCapture{};
         std::atomic<std::uint32_t> EncodedSize{0};
         std::atomic<GstClockTime> FirstInput{GST_CLOCK_TIME_NONE};
         GstClockTime EncoderOffset = GST_CLOCK_TIME_NONE;
@@ -37,6 +42,11 @@ namespace lr::media::detail
         PixelTracker Tracker;
         FrameActivity Activity;
         std::vector<ChangedPixel> Pixels;
+        // 仅采集线程拥有的待细化区域。接收缓存和发送缓存各归本端的基帧锁保护。
+        ScreenTile Refinement;
+        ScreenTile Cached;
+        std::uint32_t CacheSequence = 0;
+        std::atomic<std::uint64_t> TileFrames{0}, CacheHits{0}, Moves{0}, Refined{0};
         Clock::time_point BypassUntil{}, LastVideo{}, FirstPatch{};
         GstClockTime LastSubmitted = GST_CLOCK_TIME_NONE;
         std::uint64_t LastCapture = GST_BUFFER_OFFSET_NONE;

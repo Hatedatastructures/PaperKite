@@ -1,3 +1,4 @@
+#include "Runtime/AdaptiveBudget.hpp"
 #include "Runtime/Helpers.hpp"
 
 #include <media/Endpoint.hpp>
@@ -216,6 +217,11 @@ namespace lr::windows::runtime
                 // 千兆/2.5G/Wi-Fi 6 则继续畅享 200~500 Mbps）。
                 const auto SafeAutoCap = static_cast<unsigned>(std::uint64_t{LocalLinkKbps} * 4 / 5);
                 Result.Kbps = std::min(Result.Kbps, SafeAutoCap);
+            }
+            else
+            {
+                // 公网自动档不随像素量和刷新率无限放大：统一受公网预算上限约束，局域网分支保持不变。
+                Result.Kbps = CapAutomaticStartKbps(Result.Kbps, Policy, Local);
             }
             return Result;
         };

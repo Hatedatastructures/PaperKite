@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/Protocol.hpp>
+#include <media/detail/ScreenTile.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -9,7 +10,7 @@
 
 namespace lr::media::detail
 {
-    // Only absolute SDR pixels cross this channel. The video decoder's reference pictures are never edited.
+    // 补丁仅作用于独立 SDR 合成画布，不修改视频解码器的参考图像。
     struct ChangedPixel
     {
         std::uint32_t Index, Bgra;
@@ -34,6 +35,8 @@ namespace lr::media::detail
         std::uint32_t Sequence = 0;
         unsigned Width = 0, Height = 0;
         std::vector<ScreenRect> Rects;
+        ScreenMove Move;
+        ScreenTile Tile;
 
         [[nodiscard]] auto Build(std::span<ChangedPixel> Pixels) -> bool
         {
@@ -74,6 +77,30 @@ namespace lr::media::detail
             {
                 Put(Width, 2);
                 Put(Height, 2);
+                if (Move.From.W || Tile.Box.W)
+                {
+                    if (!Rects.empty() || !Width || !Height || Width > 16384 || Height > 16384) return {};
+                    Output[2] = 2;
+                    Output.push_back(static_cast<std::uint8_t>((Move.From.W ? 1 : 0) |
+                        (Tile.Box.W ? (Tile.Reference ? 4 : 2) : 0)));
+                    if (Move.From.W)
+                    {
+                        if (!Move.Fits(Width, Height)) return {};
+                        for (auto V : {Move.From.X, Move.From.Y, Move.From.W, Move.From.H, Move.X, Move.Y}) Put(V, 2);
+                    }
+                    if (Tile.Box.W)
+                    {
+                        if (!Tile.Fits(Width, Height)) return {};
+                        for (auto V : {Tile.Box.X, Tile.Box.Y, Tile.Box.W, Tile.Box.H}) Put(V, 2);
+                        if (Tile.Reference)
+                        {
+                            if (Tile.Reference >= Sequence) return {};
+                            Put(Tile.Reference, 4);
+                        }
+                        else if (!Tile.Encode(Output)) return {};
+                    }
+                    return Output;
+                }
                 for (const auto& R : Rects)
                 {
                     Put(R.Left, 2);
@@ -88,8 +115,11 @@ namespace lr::media::detail
 
         [[nodiscard]] auto Read(std::span<const std::uint8_t> BytesIn) -> std::uint8_t
         {
-            if (BytesIn.size() < 16 || BytesIn.size() > Limit || BytesIn[0] != 'P' ||
-                BytesIn[1] != 'K' || BytesIn[2] != 1) return 0;
+            *this = {};
+            if (BytesIn.size() < 16 || BytesIn[0] != 'P' || BytesIn[1] != 'K') return 0;
+            const bool Extended = BytesIn[2] == 2;
+            if ((!Extended && BytesIn[2] != 1) || BytesIn.size() > (Extended ? ScreenTile::MaxBytes : Limit))
+                return 0;
             std::size_t At = 4;
             const auto Get = [&](unsigned Count)
             {
@@ -101,11 +131,35 @@ namespace lr::media::detail
             Base |= Get(4);
             Sequence = Get(4);
             if (!Base || !Sequence) return 0;
-            if (BytesIn.size() == 16 && (BytesIn[3] == Accepted || BytesIn[3] == Repair)) return BytesIn[3];
-            if (BytesIn[3] != Update || BytesIn.size() <= Header || (BytesIn.size() - Header) % RectBytes) return 0;
+            if (!Extended && BytesIn.size() == 16 && (BytesIn[3] == Accepted || BytesIn[3] == Repair))
+                return BytesIn[3];
+            if (BytesIn[3] != Update || BytesIn.size() <= Header) return 0;
             Width = Get(2);
             Height = Get(2);
             if (!Width || !Height || Width > 16384 || Height > 16384) return 0;
+            if (Extended)
+            {
+                const auto Flags = Get(1);
+                if (!Flags || Flags > 5) return 0;
+                if (Flags & 1)
+                {
+                    if (BytesIn.size() - At < 12) return 0;
+                    Move = {{Get(2), Get(2), Get(2), Get(2)}, Get(2), Get(2)};
+                    if (!Move.Fits(Width, Height)) return 0;
+                }
+                if (Flags & 6)
+                {
+                    if (BytesIn.size() - At < 8) return 0;
+                    Tile.Box = {Get(2), Get(2), Get(2), Get(2)};
+                    if (!Tile.Fits(Width, Height)) return 0;
+                    if (Flags & 2) return Tile.Decode(BytesIn.subspan(At)) ? Update : 0;
+                    if (BytesIn.size() - At != 4) return 0;
+                    Tile.Reference = Get(4);
+                    if (!Tile.Reference || Tile.Reference >= Sequence) return 0;
+                }
+                return At == BytesIn.size() ? Update : 0;
+            }
+            if ((BytesIn.size() - Header) % RectBytes) return 0;
             unsigned Remaining = MaxPixels;
             while (At < BytesIn.size())
             {

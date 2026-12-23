@@ -158,6 +158,9 @@ namespace lr::media
         CaptureState(const CaptureState&) = delete;
         std::atomic<bool> DynamicSaver{false};
         std::uint64_t CaptureSequence = 0;
+        std::mutex MoveMutex;
+        std::uint64_t MoveSequence = 0;
+        detail::ScreenMove LastMove;
         CaptureState& operator=(const CaptureState&) = delete;
 
         /** @brief 非阻塞申请一个池内缓冲。借用期间调用方持有 Mutex。 */

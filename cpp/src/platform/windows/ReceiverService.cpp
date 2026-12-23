@@ -373,16 +373,21 @@ namespace
                 return false;
             const std::unique_ptr<void, decltype(&LocalFree)> Security(Raw, LocalFree);
             SECURITY_ATTRIBUTES SecurityAttributes{sizeof(SecurityAttributes), Raw, FALSE};
+            // CreateEventW 成功时不保证清零 LastError；此前 CreateDirectoryW(Temp) 等调用
+            // 可能残留 ERROR_ALREADY_EXISTS，须在每次创建前清零，但仍拒绝同名事件。
+            SetLastError(ERROR_SUCCESS);
             Handle Event(CreateEventW(&SecurityAttributes, TRUE, FALSE, EventName.c_str()), CloseHandle);
             if (!Event || GetLastError() == ERROR_ALREADY_EXISTS)
                 return false;
             const auto ChangedName = EventName + Win::ReceiverNetworkSuffix;
+            SetLastError(ERROR_SUCCESS);
             Handle Changed(CreateEventW(&SecurityAttributes, FALSE, FALSE, ChangedName.c_str()), CloseHandle);
             if (!Changed || GetLastError() == ERROR_ALREADY_EXISTS)
             {
                 return false;
             }
             const auto SasName = EventName + Win::ReceiverSasSuffix;
+            SetLastError(ERROR_SUCCESS);
             Handle SasEvent(CreateEventW(&SecurityAttributes, FALSE, FALSE, SasName.c_str()), CloseHandle);
             if (!SasEvent || GetLastError() == ERROR_ALREADY_EXISTS)
             {

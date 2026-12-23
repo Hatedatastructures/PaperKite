@@ -52,7 +52,7 @@ Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspa
 ~~~powershell
 .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk 'C:\SDKs\flutter' -RunChecks -ReleasePackage
 .\scripts\Build\Build-LanRemote.ps1 -Configuration Release -RunTests
-.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\PaperKite-0.6.62-win11-x64.zip'
+.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\PaperKite-0.6.63-win11-x64.zip'
 ~~~
 
 `-RunChecks` 运行 Flutter 静态检查和测试。`-ReleasePackage` 输出正式命名的客户端 ZIP、SHA-256 和包内清单。`-DeveloperShell` 使用已加载 MSVC/SDK 的 x64 NMake 环境，应用暂存于 `out/FlutterBundle`。
@@ -65,7 +65,7 @@ Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspa
 
 普通用户的解包界面验收在独立的 `TEST-*` 配置中预置关闭接收，避免便携版首次启动时自动监听。仅验收中继登记和数字配对时，使用 `-Mode Pair -PairingOnly -LoopbackServerArchive <Windows 中继 ZIP>`。此模式通过两个隔离的解包客户端完成配对并核对设备行。需要验收画面时运行完整 `-Mode Pair`。
 
-`data_saver_loopback` 和 `data_saver_hevc` 在同一视频连接上分别对照 H.264 720p30 和 H.265 1080p60 的静态、光标闪烁、逐帧局部刷新和连续运动。检查帧率、画质和网络预算未变，以及从未显示的合成会话画布的实际像素。缺少 HEVC 硬件时后者返回 77。`dxgi_surface` 对 NV12、BGRA 输入检查重绘及恢复视频后的画布。`runtime_pairing` 验证原尺寸壁纸分段、同图检查、同路径换图、4K、竖屏、超宽屏和旧端分级回退。
+`data_saver_loopback`、`data_saver_hevc`、`data_saver_444` 在 WebRTC 和 DirectLan 下对照 H.264 720p30 与 H.265 1080p60 的静态、光标闪烁、逐帧局部刷新及连续运动。核对合成会话画布的像素、缓存命中、静止后精修、图块拒绝与恢复。没有相应 HEVC 硬件时返回 77。`lr_data_saver_tests.exe --background` 单独验证后台节流、录屏和恢复。`dxgi_surface` 对 NV12 和 BGRA 输入检查重叠复制、重绘与常规视频替换。`runtime_pairing` 验证直连地址身份、原尺寸壁纸分段、同图检查、同路径换图、4K、竖屏、超宽屏和旧端分级回退。
 
 `VerifyWorkspacePackage.py` 在本机中继下测量主控端 SOCKS5 代理双向字节，包含 TLS、TURN、媒体、信令与确认流量，不含底层 IP 和 TCP 报头。可加 `--wan`，在主控的每条代理隧道每个方向模拟 2 Mbps 速率上限和 25 毫秒传播时延。该参数只改变测试代理，产品内省流开关不会设置相应上限。
 
@@ -74,10 +74,10 @@ Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspa
 Windows 客户端交付一个 x64 MSI，包含 `PaperKite.exe`、`PaperKiteReceiverService.exe` 与 `PaperKiteReceiverAgent.exe`。Flutter ZIP 用于便携运行、构建暂存和普通用户回环验收。提供 WiX 5 CLI 以及同版本的 Firewall 和 Util 扩展。Util 可与 Firewall 放在同一目录、从 WiX 扩展缓存读取，或用 `-UtilExtension` 指定。打包会核对 ZIP 内清单并登记服务恢复与同子网防火墙规则。
 
 ~~~powershell
-.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\PaperKite-0.6.62-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
+.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\PaperKite-0.6.63-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
 ~~~
 
-当前 Flutter 版本 `0.6.62+7` 对应 MSI 版本 `0.6.62`。升级沿用原 UpgradeCode。打包需要 x64 MSVC 开发者环境，脚本会将静态链接运行库的原生助手嵌入 MSI 的 Binary 表。交互安装在 InstallValidate 前核对安装路径、用户 SID、会话和窗口，使用原版退出命令，等待旧进程结束。InstallFinalize 后以 `--after-install` 启动工作区并核对新进程的可见主窗口。静默安装不启动界面。卸载由 Windows Installer 停止服务并移除应用规则。接收设备的信任和配置留在程序目录下的 ReceiverData。真实安装、升级和卸载应在获授权的独立 Windows 机器验收。
+当前 Flutter 版本 `0.6.63+7` 对应 MSI 版本 `0.6.63`。升级沿用原 UpgradeCode。打包需要 x64 MSVC 开发者环境，脚本会将静态链接运行库的原生助手嵌入 MSI 的 Binary 表。交互安装在 InstallValidate 前核对安装路径、用户 SID、会话和窗口，使用原版退出命令，等待旧进程结束。InstallFinalize 后以 `--after-install` 启动工作区并核对新进程的可见主窗口。静默安装不启动界面。卸载由 Windows Installer 停止服务并移除应用规则。接收设备的信任和配置留在程序目录下的 ReceiverData。真实安装、升级和卸载应在获授权的独立 Windows 机器验收。
 
 ## Linux 主控预览构建
 
@@ -149,7 +149,7 @@ TLS 信令和 WebRTC DTLS 共用应用目录中的 OpenSSL 3.5.9。GStreamer 运
 在交互式 Windows 桌面运行。`Test-FlutterProduct.ps1` 核验包内文件，并可用独立用户数据目录和本机中继启动两个客户端。原生媒体探针随 CMake 测试构建。
 
 ~~~powershell
-$Zip = '.\dist\windows\PaperKite-0.6.62-win11-x64.zip'
+$Zip = '.\dist\windows\PaperKite-0.6.63-win11-x64.zip'
 $Probe = '.\out\windows-x64-nmake\lr_remote_tests.exe'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip
 ~~~
@@ -206,7 +206,7 @@ Windows 原生服务需要 x64 MSVC、OpenSSL 3、Boost 和 Go 1.26。准备好 
 在交互式 Windows 11 桌面使用客户端和中继 ZIP。双客户端测试使用隔离设备身份和用户目录，通过本机中继配对。添加 `-PairingOnly` 可聚焦添加码和配对，完整 `Pair` 模式继续检查串流。网络探针另测服务停止及 UDP 不通，路径换成实际解包的位置。
 
 ~~~powershell
-$ServerZip = '.\dist\server\PaperKite-Server-0.6.62-win-x64.zip'
+$ServerZip = '.\dist\server\PaperKite-Server-0.6.63-win-x64.zip'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip -Mode Pair -LoopbackServerArchive $ServerZip
 .\scripts\Verify\Test-HubRemote.ps1 -ApplicationDirectory .\PaperKite -ServerDirectory .\PaperKite-Server-Windows -DesktopProbe $Probe -EvidenceDirectory .\out\hub-run
 ~~~

@@ -13,6 +13,50 @@
 
 namespace lr::windows
 {
+    namespace
+    {
+        // 视频窗口可能是会话的子窗口，也可能是独立副屏。失焦不意味着不可见。
+        auto IsMinimized(void* Renderer) noexcept -> bool
+        {
+            const auto Window = static_cast<HWND>(Renderer);
+            return Window && IsIconic(GetAncestor(Window, GA_ROOT));
+        }
+
+        auto QueueWindowRates(runtime::ViewerLoopState& Loop, runtime::ViewerAttemptContext& Attempt) -> void
+        {
+            auto& Session = *Loop.ActiveSession;
+            for (const auto& [Id, Fps] : Session.PendingDisplayRates)
+            {
+                Session.DisplayRates[Id == Session.Info.Display ? 0u : Id] = Fps;
+            }
+            Session.PendingDisplayRates.clear();
+            const auto Apply = [&](unsigned Id, void* Window)
+            {
+                const bool Record = !Id && Session.Info.Recording;
+                const auto Wanted = Session.DisplayRates.contains(Id) ? Session.DisplayRates.at(Id) : 0u;
+                const auto Fps = Record ? 0u : IsMinimized(Window) ? 1u : Wanted;
+                auto& Previous = Attempt.AppliedRates[Id];
+                if (Previous != Fps)
+                {
+                    Session.PendingDisplayRates.emplace_back(Id, Fps);
+                    Previous = Fps;
+                }
+            };
+            Apply(0, Loop.Window);
+            for (const auto& [Id, Stream] : Attempt.Streams)
+            {
+                if (Stream.Endpoint)
+                {
+                    Apply(Id, Stream.RenderWindow);
+                }
+            }
+            std::erase_if(Attempt.AppliedRates, [&](const auto& Item)
+            {
+                return Item.first && !Attempt.Streams.contains(Item.first);
+            });
+        }
+    }
+
     auto DesktopService::State::HandleViewerScreenOptionsAndSize(runtime::ViewerLoopState& Loop,
         runtime::ViewerAttemptContext& Attempt, bool Recovering, bool& RestartVideo)
         -> asio::awaitable<void>
@@ -439,7 +483,7 @@ namespace lr::windows
         const bool SampleReady = Now - Attempt.Stamp >= runtime::MinimumStatsInterval;
         if (SampleReady)
         {
-            Current->Info.SendingMedia = Attempt.SenderActive(Remote);
+            Current->Info.SendingMedia = !Attempt.MainStreamThrottled && Attempt.SenderActive(Remote);
             if (Attempt.MediaStalled(!Current->InputRecoverySince && Attempt.SenderActive(Remote), Stats, Now))
             {
                 Attempt.Endpoint->Send({InputKind::Release});
@@ -528,6 +572,10 @@ namespace lr::windows
                 }
             }
             const bool Recovering = Current->InputRecoverySince.has_value();
+            if (!Recovering && Attempt.TileUpdates)
+            {
+                QueueWindowRates(Loop, Attempt);
+            }
             // 最高优先级快速通道：并行桌面标签前后台切换帧率与语音上行，绝不被后续低频轮询或副屏协商阻塞
             if (!Recovering && !Current->PendingDisplayRates.empty())
             {
@@ -572,7 +620,11 @@ namespace lr::windows
                         static_cast<std::uint8_t>(TargetFps & 0xFFu)};
                     co_await Wire->Write(
                         Kind::DisplayStreamRate, std::move(Body), runtime::WireWait);
-                    (void)co_await Wire->Read(runtime::WireWait);
+                    const auto Reply = co_await Wire->Read(runtime::WireWait);
+                    if (Reply.Kind != Kind::Pong)
+                    {
+                        throw ProtocolError("invalid display rate acknowledgement");
+                    }
                 }
             }
             if (!Recovering && Current->VoiceMic)
@@ -593,9 +645,11 @@ namespace lr::windows
                 if (Current->Info.DamageSupported)
                 {
                     const bool Saver = Current->QualityPolicy.DataSaver && !Current->Info.Recording;
-                    const bool Regions = Saver && Attempt.Endpoint->CanPresentRegions();
-                    Attempt.Endpoint->SetDamageMode(Saver, Regions);
+                    const bool Regions = Saver && Attempt.Endpoint->CanPresentRegions() &&
+                        (Attempt.TileUpdates || Attempt.Selected.Chroma == VideoChroma::Yuv420);
+                    Attempt.Endpoint->SetDamageMode(Saver, Regions, Attempt.TileUpdates);
                     Flags |= Saver ? (Regions ? 12u : 4u) : 0u;
+                    if (Regions && Attempt.TileUpdates) Flags |= 16u;
                 }
                 co_await Wire->Write(Kind::StreamPerfControl, Bytes{Flags}, runtime::WireWait);
                 const auto Ack = co_await Wire->Read(runtime::WireWait);

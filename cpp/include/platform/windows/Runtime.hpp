@@ -303,6 +303,8 @@ namespace lr::windows
         std::string Json;
         /** @brief 失败或取消时可向用户展示的原因，不包含设备数据。 */
         std::string Error;
+        /** @brief 仅成功直连且证书匹配时填充。中继回复不证明发现地址属于该设备。 */
+        std::optional<IPv4> VerifiedAddress;
     };
 
     class DesktopService
@@ -332,11 +334,12 @@ namespace lr::windows
         /**
          * @brief 在服务 I/O 线程查询一台已配对电脑，后一次查询会取消前一次。
          * @param Id 信任表中的远端证书指纹。
-         * @param Nearby 同指纹发现记录提供的局域网地址提示，不改变信任或路由策略。
+          * @param Nearby 同指纹发现记录提供的局域网地址提示，不改变信任或路由策略。
+         * @param DirectOnly 核实系统远程桌面地址时要求直连指定候选，禁止回退到中继。
          * @return 立即返回独占结果，查询结束时先兑现结果再通知 StateChanged。销毁结果不阻塞。
          * @details 局域网连接失败时至多回退一次到允许的中继。总时限 9 秒，服务析构会关闭查询通道。
          */
-        [[nodiscard]] auto QueryDeviceHardware(Digest Id, std::optional<Address> Nearby = {})
+        [[nodiscard]] auto QueryDeviceHardware(Digest Id, std::optional<Address> Nearby = {}, bool DirectOnly = false)
             -> std::future<DeviceHardwareResult>;
         /** @brief 在 I/O 线程取消当前硬件查询，未完成的结果以取消原因返回。 */
         auto CancelDeviceHardware()

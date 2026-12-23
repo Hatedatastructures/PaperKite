@@ -11,6 +11,30 @@ namespace lr::media
     {
         using detail::ScreenDelta;
 
+        auto CommitTile(detail::DamageState& Damage, ScreenDelta& Update) -> void
+        {
+            if (Update.Move.From.W) ++Damage.Moves;
+            if (!Update.Tile.Box.W) return;
+            ++Damage.TileFrames;
+            if (Update.Tile.Reference)
+            {
+                ++Damage.CacheHits;
+                return;
+            }
+            Damage.Cached = std::move(Update.Tile);
+            Damage.CacheSequence = Update.Sequence;
+        }
+
+        auto ResolveTile(const detail::DamageState& Damage, ScreenDelta& Update) -> bool
+        {
+            auto& Tile = Update.Tile;
+            if (!Tile.Reference) return true;
+            if (Tile.Reference != Damage.CacheSequence || Tile.Box.W != Damage.Cached.Box.W ||
+                Tile.Box.H != Damage.Cached.Box.H) return false;
+            Tile.Colors = Damage.Cached.Colors;
+            return true;
+        }
+
         // RTP depayloading may change start codes, insert parameter sets or remove AUD. Match the
         // coded slices themselves. This is a picture identifier inside DTLS, not authentication.
         auto PictureId(std::span<const std::uint8_t> Data, bool Hevc) noexcept -> std::uint64_t
@@ -86,22 +110,25 @@ namespace lr::media
     {
         const auto& S = *State;
         return !S.Options.Sending && (S.NativePresenter || !S.Options.VideoWindow) &&
-            S.Options.Video.Codec != VideoCodec::Av1 && S.Options.Video.Color == VideoColor::Sdr &&
-            S.Options.Video.Chroma == VideoChroma::Yuv420;
+            S.Options.Video.Codec != VideoCodec::Av1 && S.Options.Video.Color == VideoColor::Sdr;
     }
 
-    void Endpoint::SetDamageMode(bool Enabled, bool Regions)
+    void Endpoint::SetDamageMode(bool Enabled, bool Regions, bool Tiles)
     {
         auto& S = *State;
         auto& D = S.Damage;
         const bool Patches = Enabled && Regions && !S.Options.CaptureHdr &&
             S.Options.Video.Codec != VideoCodec::Av1 && S.Options.Video.Color == VideoColor::Sdr &&
-            S.Options.Video.Chroma == VideoChroma::Yuv420;
+            (Tiles || S.Options.Video.Chroma == VideoChroma::Yuv420);
         const bool Before = D.Enabled.exchange(Enabled);
-        if (D.Regions.exchange(Patches) == Patches && Enabled == Before) return;
+        const bool Extended = Tiles && Patches;
+        const auto OldTiles = D.Tiles.exchange(Extended);
+        if (D.Regions.exchange(Patches) == Patches && Enabled == Before && OldTiles == Extended) return;
         {
             std::scoped_lock Guard(D.Mutex);
             D.Base = D.Sequence = D.Acknowledged = 0;
+            D.CacheSequence = 0;
+            D.Cached = {};
             D.PauseRegionsUntil = {};
             D.Decoding = {};
         }
@@ -134,6 +161,7 @@ namespace lr::media
             Damage.Base = Id;
             Damage.BaseTime = GST_BUFFER_PTS(Buffer) - Damage.EncoderOffset;
             Damage.Sequence = Damage.Acknowledged = 0;
+            Damage.CacheSequence = 0;
             Damage.VideoBytes = gst_buffer_get_size(Buffer);
         }
         else
@@ -147,6 +175,7 @@ namespace lr::media
         if (!Damage.Regions || !Buffer) return;
         std::scoped_lock Guard(Damage.Mutex);
         Damage.Base = Damage.Sequence = 0;
+        Damage.CacheSequence = 0;
         Damage.BaseTime = GST_BUFFER_PTS(Buffer);
         for (auto& [Pts, Id] : Damage.Decoding)
         {
@@ -173,19 +202,30 @@ namespace lr::media
             {
                 D.Tracker.Reset();
                 D.Moving = 0;
+                D.Refinement = {};
                 D.BypassUntil = {};
                 return Pass();
             }
             // CaptureState 只给真正的新画面分配序号。保活复推的同一张纹理不用再跑 GPU 比较。
-            if (NativeCapture && Capture != GST_BUFFER_OFFSET_NONE && Capture == Previous && Now - D.LastVideo < 2s)
+            if (NativeCapture && Capture != GST_BUFFER_OFFSET_NONE && Capture == Previous &&
+                Now - D.LastVideo < 2s && D.Refinement.Colors.empty())
             {
                 ++D.Skipped;
                 return true;
             }
             if (Now < D.BypassUntil) return Pass();
             const unsigned W = PendingCaptureSize >> 16, H = PendingCaptureSize & 65535u;
-            if (!D.Tracker.Compare(Buffer, W, H, D.Pixels))
+            const bool Extended = D.Tiles && D.Regions && PendingCaptureSize == D.EncodedSize;
+            ScreenDelta Update{0, 0, W, H};
+            if (Extended && NativeCapture && Capture != GST_BUFFER_OFFSET_NONE &&
+                Previous != GST_BUFFER_OFFSET_NONE && Capture == Previous + 1)
             {
+                Update.Move = NativeCapture->MoveHint(Capture);
+                if (!Update.Move.Fits(W, H)) Update.Move = {};
+            }
+            if (!D.Tracker.Compare(Buffer, W, H, D.Pixels, Update.Move, Extended ? &Update.Tile : nullptr))
+            {
+                D.Refinement = {};
                 // 连续大运动时暂停逐帧回读，期间不丢任何视频帧。恢复检测先用新画面重建参考。
                 if (++D.Moving >= 4)
                 {
@@ -197,18 +237,24 @@ namespace lr::media
             }
             ++D.Compared;
             D.Moving = 0;
-            if (Now - D.LastVideo >= 2s || D.Reset || !D.Enabled) return Pass();
-            if (D.Pixels.empty())
+            const bool Still = D.Pixels.empty() && !Update.Tile.Box.W && !Update.Move.From.W;
+            const bool Refine = Extended && Still && !D.Refinement.Colors.empty() && Now - D.LastVideo >= 180ms;
+            if (!Still || !Extended) D.Refinement = {};
+            if (Now - D.LastVideo >= 2s || D.Reset || !D.Enabled)
+            {
+                D.Refinement = {};
+                return Pass();
+            }
+            if (Still && !Refine)
             {
                 ++D.Skipped;
                 return true;
             }
             if (!D.Regions || PendingCaptureSize != D.EncodedSize || !GST_CLOCK_TIME_IS_VALID(D.LastSubmitted))
                 return Pass();
-            ScreenDelta Update;
-            Update.Width = W;
-            Update.Height = H;
-            if (!Update.Build(D.Pixels)) return Pass();
+            if (Refine) Update.Tile = std::exchange(D.Refinement, {});
+            if (!Update.Tile.Box.W && !Update.Move.From.W && !Update.Build(D.Pixels)) return Pass();
+            std::size_t Budget = 0;
             {
                 std::scoped_lock Guard(D.Mutex);
                 if (!D.Base || D.LastSubmitted != D.BaseTime || Now < D.PauseRegionsUntil)
@@ -219,14 +265,45 @@ namespace lr::media
                     D.PauseRegionsUntil = Now + 2s;
                     return Pass();
                 }
-                const auto Cost = ScreenDelta::Header + Update.Rects.size() * ScreenDelta::RectBytes;
-                if (Cost > std::clamp<std::size_t>(D.VideoBytes, 64, ScreenDelta::Limit)) return Pass();
+                // 缓存仅在同一个已解码基帧内有效。不引用尚未得到对端确认的像素。
+                if (Update.Tile.Box.W && D.CacheSequence && D.CacheSequence <= D.Acknowledged &&
+                    Update.Tile.Box.W == D.Cached.Box.W && Update.Tile.Box.H == D.Cached.Box.H &&
+                    Update.Tile.Colors == D.Cached.Colors)
+                {
+                    Update.Tile.Reference = D.CacheSequence;
+                }
+                Budget = std::clamp<std::size_t>(D.VideoBytes, 64, detail::ScreenTile::MaxBytes);
                 Update.Base = D.Base;
-                Update.Sequence = ++D.Sequence;
+                Update.Sequence = D.Sequence + 1;
+            }
+            const auto Packet = Update.Pack(ScreenDelta::Update);
+            if (Packet.empty()) return Pass();
+            if (Update.Tile.Box.W)
+            {
+                // 对文字允许用一帧的平均预算。预算不足先交给视频，再在画面稳定时补发精确色值。
+                const auto PerFrame = TargetKbps.load() * 125u / std::max(1u, D.TargetFps.load());
+                Budget = Refine ? detail::ScreenTile::MaxBytes : std::clamp(PerFrame, 64u, 2048u);
+            }
+            if (Packet.size() > Budget)
+            {
+                if (Update.Tile.Box.W && !Update.Tile.Reference) D.Refinement = std::move(Update.Tile);
+                return Pass();
+            }
+            {
+                std::scoped_lock Guard(D.Mutex);
+                if (D.Reset || D.Base != Update.Base || D.BaseTime != D.LastSubmitted ||
+                    D.Sequence + 1 != Update.Sequence || (Packet[2] == 2 && !D.Tiles)) return Pass();
                 if (Update.Sequence == 1) D.FirstPatch = Now;
+                D.Sequence = Update.Sequence;
             }
             if (Stopping || !D.Regions || (Options.CaptureAllowed && !Options.CaptureAllowed()) ||
-                !SendRegion(Update.Pack(ScreenDelta::Update))) return Pass();
+                !SendRegion(Packet)) return Pass();
+            if (Packet[2] == 2)
+            {
+                std::scoped_lock Guard(D.Mutex);
+                if (D.Base == Update.Base && D.Sequence == Update.Sequence) CommitTile(D, Update);
+                if (Refine) ++D.Refined;
+            }
             ++D.Patches;
             (void)D.Activity.Record(FrameTime(), false);
             return true;
@@ -234,6 +311,7 @@ namespace lr::media
         catch (...)
         {
             D.Tracker.Reset();
+            D.Refinement = {};
             D.BypassUntil = Now + 1s;
             return Pass();
         }
@@ -244,9 +322,9 @@ namespace lr::media
         if (Stopping || !Data) return false;
         gsize Size = 0;
         const auto* Raw = static_cast<const std::uint8_t*>(g_bytes_get_data(Data, &Size));
-        if (Size < 16 || Size > ScreenDelta::Limit || Raw[0] != 'P' || Raw[1] != 'K' || Raw[2] != 1) return false;
+        if (Size < 16 || Raw[0] != 'P' || Raw[1] != 'K' || (Raw[2] != 1 && Raw[2] != 2)) return false;
         auto& D = Damage;
-        if (!D.Regions) return true;
+        if (!D.Regions || Size > detail::ScreenTile::MaxBytes || (Raw[2] == 2 && !D.Tiles)) return true;
         try
         {
             ScreenDelta Update;
@@ -273,17 +351,18 @@ namespace lr::media
                 if (Kind != ScreenDelta::Update) return true;
                 const auto Image = Frames.Read();
                 Accepted = !RecordingActive && D.Base == Update.Base && Update.Sequence == D.Sequence + 1 &&
-                    Image.Width == Update.Width && Image.Height == Update.Height &&
+                    Image.Width == Update.Width && Image.Height == Update.Height && ResolveTile(D, Update) &&
                     (NativePresenter ? NativePresenter->ApplyRegion(Update, D.BaseTime) : !Options.VideoWindow);
                 if (Accepted)
                 {
+                    CommitTile(D, Update);
                     ++D.Sequence;
                     ++D.Patches;
                     (void)D.Activity.Record(FrameTime(), false);
                 }
                 else ++D.Repairs;
             }
-            if (!Accepted || Update.Sequence == 1 || Update.Sequence % 8 == 0)
+            if (!Accepted || Raw[2] == 2 || Update.Sequence == 1 || Update.Sequence % 8 == 0)
                 (void)SendRegion(Update.Pack(Accepted ? ScreenDelta::Accepted : ScreenDelta::Repair));
         }
         catch (...)

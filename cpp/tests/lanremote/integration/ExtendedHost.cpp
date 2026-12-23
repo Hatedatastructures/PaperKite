@@ -2,6 +2,7 @@
 #include "GameLibrary.hpp"
 #include "GamepadHost.hpp"
 #include "PreviewSnapshot.hpp"
+#include "Runtime/AdaptiveBudget.hpp"
 #include "Runtime/DeviceList.hpp"
 #include "Runtime/Helpers.hpp"
 #include <platform/phonecontrol/PhoneControl.hpp>
@@ -277,6 +278,163 @@ namespace
         }
     }
 
+    auto CheckAutomaticBudget()
+        -> void
+    {
+        using namespace std::chrono_literals;
+        Check(runtime::AutoBudgetEligible(AutomaticQuality) &&
+                runtime::AutoBudgetEligible(CompatibilityQuality),
+            "automatic presets did not use the automatic budget");
+        Check(AutomaticQuality.AdaptFps && !AutomaticQuality.AdaptSize &&
+                AutomaticQuality.AdaptBitrate && AutomaticQuality.Mode == QualityMode::Performance,
+            "default automatic preset must create the adaptation layer");
+        auto Manual = AutomaticQuality;
+        Manual.AdaptBitrate = false;
+        Check(!runtime::AutoBudgetEligible(Manual) && !runtime::AutoBudgetEligible(QualityPolicy{}),
+            "manual bitrate or the default custom policy entered the automatic budget");
+        Check(runtime::CapAutomaticStartKbps(115200, AutomaticQuality, false) == 24000 &&
+                runtime::CapAutomaticStartKbps(115200, AutomaticQuality, true) == 115200 &&
+                runtime::CapAutomaticStartKbps(20000, AutomaticQuality, false) == 20000 &&
+                runtime::CapAutomaticStartKbps(115200, Manual, false) == 115200 &&
+                runtime::CapAutomaticStartKbps(115200, QualityPolicy{}, false) == 115200,
+            "automatic public start budget boundary");
+
+        {
+            auto Wide = AutomaticVideo;
+            Wide.Fps = 144;
+            const SourceCapabilities Source{3840, 2160, 144, false, true};
+            const bool Hevc = media::SupportsHevcVideo(false, 3840, 2160, false);
+            const auto Wan = runtime::ResolveSourceQuality(Wide, AutomaticQuality, Source, false, 144, 0);
+            const auto Lan =
+                runtime::ResolveSourceQuality(Wide, AutomaticQuality, Source, true, 144, 1000000);
+            Check(Wan.Kbps <= runtime::PublicAutoTargetKbps && Wan.Kbps < 115200,
+                "public automatic start exceeded its budget");
+            if (Hevc)
+            {
+                Check(Wan.Kbps == runtime::PublicAutoTargetKbps && Wan.Fps == 144 &&
+                        Lan.Kbps == 192000 && Lan.Fps == 144,
+                    "HEVC automatic public budget or local high refresh profile");
+            }
+            else
+            {
+                Check(Wan.Fps == 60 && Lan.Fps == 60 && Lan.Kbps <= 80000,
+                    "software H.264 fallback lost its automatic stream");
+            }
+            auto Limited = Wide;
+            Limited.NetworkKbps = 20000;
+            const auto LimitedResult =
+                runtime::ResolveSourceQuality(Limited, AutomaticQuality, Source, false, 144, 0);
+            Check(LimitedResult.Kbps <= 16000, "public budget exceeded the user network limit");
+            auto Fixed = AutomaticQuality;
+            Fixed.AdaptBitrate = false;
+            Check(runtime::ResolveSourceQuality(Wide, Fixed, Source, false, 144, 0).Kbps == 12000,
+                "manual bitrate was changed by the public auto budget");
+            std::cout << "automatic budget: public target cap=" << runtime::PublicAutoTargetKbps
+                      << " kbps WAN actual=" << Wan.Kbps << " LAN actual=" << Lan.Kbps
+                      << " WAN fps=" << Wan.Fps << " LAN fps=" << Lan.Fps
+                      << " user20M actual=" << LimitedResult.Kbps << " kbps\n";
+        }
+
+        const auto Start = Clock::time_point{} + std::chrono::seconds(1000);
+        auto Quiet = runtime::BudgetSample{};
+        Quiet.TargetFps = 60;
+        Quiet.SenderActive = true;
+        Quiet.AvailableKbps = 100000;
+        runtime::AdaptiveBudget Budget(24000, Start);
+        Check(Budget.LevelCount() == 4 && Budget.TargetKbps() == 24000 && Budget.Level() == 0,
+            "automatic budget levels");
+        for (int Tick = 0; Tick < 8; ++Tick)
+        {
+            Check(!Budget.Sample(Quiet, Start + std::chrono::seconds(Tick)), "warmup changed budget");
+        }
+        Clock::time_point Cursor = Start + std::chrono::seconds(7);
+        const auto Until = [&](const runtime::BudgetSample& Sample, int Limit)
+            -> std::optional<runtime::BudgetChange>
+        {
+            for (int Tick = 0; Tick < Limit; ++Tick)
+            {
+                Cursor += std::chrono::seconds(1);
+                if (auto Change = Budget.Sample(Sample, Cursor))
+                {
+                    return Change;
+                }
+            }
+            return std::nullopt;
+        };
+        const auto First = Until(Quiet, 20);
+        Check(First && First->Kbps == 18000 && !First->Restored, "first low-activity step");
+        const auto Second = Until(Quiet, 20);
+        Check(Second && Second->Kbps == 12000 && !Second->Restored, "second low-activity step");
+        const auto Third = Until(Quiet, 20);
+        Check(Third && Third->Kbps == 6000 && !Third->Restored, "third low-activity step");
+        Check(!Until(Quiet, 30), "budget stepped below its floor");
+
+        auto Busy = Quiet;
+        Busy.ActiveFps = 60.0;
+        Busy.AvailableKbps = 8000;
+        Check(!Until(Busy, 20), "restore ignored the available-bandwidth boundary");
+        Busy.AvailableKbps = 0;
+        const auto Restored = Until(Busy, 20);
+        Check(Restored && Restored->Kbps == 12000 && Restored->Restored,
+            "unknown available feedback blocked restore");
+        const auto RestoredAgain = Until(Busy, 20);
+        Check(RestoredAgain && RestoredAgain->Kbps == 18000 && RestoredAgain->Restored,
+            "gradual restore step");
+        const auto Full = Until(Busy, 20);
+        Check(Full && Full->Kbps == 24000 && Full->Restored && Budget.Level() == 0,
+            "automatic budget restored its ceiling");
+        Check(!Until(Busy, 6), "budget rose above its ceiling");
+
+        // 从后台恢复后，之前的低活动样本不应跨过采样空窗触发降档。
+        Check(!Until(Quiet, 4), "short low activity lowered bitrate");
+        Cursor += std::chrono::seconds(30);
+        Check(!Until(Quiet, 3), "pause counted as uninterrupted activity");
+        Check(Until(Quiet, 4).has_value(), "quiet activity did not resume after the pause");
+        Busy.AvailableKbps = 29999;
+        Check(!Until(Busy, 4), "restore exceeded the 80 percent ceiling");
+        Busy.AvailableKbps = 30000;
+        const auto Capped = Until(Busy, 4);
+        Check(Capped && Capped->Kbps == 24000, "a capped connection could not restore its initial target");
+
+        Budget.Rebase(18000, Cursor);
+        Check(Budget.TargetKbps() == 18000 && Budget.Level() == 0 && Budget.LevelCount() == 4,
+            "adaptive downgrade did not rebase the budget");
+        const auto Rebased = Until(Quiet, 20);
+        Check(Rebased && Rebased->Kbps == 13500, "rebased budget kept the old ceiling");
+
+        runtime::AdaptiveBudget Band(24000, Start);
+        auto Middle = Quiet;
+        Middle.ActiveFps = 18.0;
+        for (int Tick = 0; Tick < 60; ++Tick)
+        {
+            Check(!Band.Sample(Middle, Start + std::chrono::seconds(Tick)), "hysteresis band moved");
+        }
+        runtime::AdaptiveBudget Silent(24000, Start);
+        auto Inactive = Quiet;
+        Inactive.SenderActive = false;
+        for (int Tick = 0; Tick < 60; ++Tick)
+        {
+            Check(!Silent.Sample(Inactive, Start + std::chrono::seconds(Tick)), "static dedup moved budget");
+        }
+        runtime::AdaptiveBudget Pressured(24000, Start);
+        for (int Tick = 0; Tick < 13; ++Tick)
+        {
+            Check(!Pressured.Sample(Quiet, Start + std::chrono::seconds(Tick)), "quiet pressure prefix");
+        }
+        auto Pressed = Quiet;
+        Pressed.Pressure = true;
+        Check(!Pressured.Sample(Pressed, Start + std::chrono::seconds(13)),
+            "pressure did not clear quiet timer");
+        for (int Tick = 14; Tick < 19; ++Tick)
+        {
+            Check(!Pressured.Sample(Quiet, Start + std::chrono::seconds(Tick)),
+                "pressure did not reset quiet timer");
+        }
+        const auto PressuredStep = Pressured.Sample(Quiet, Start + std::chrono::seconds(19));
+        Check(PressuredStep && PressuredStep->Kbps == 18000, "quiet decay after pressure");
+        Check(runtime::AdaptiveBudget(500, Start).LevelCount() == 1, "floor-only budget must be inert");
+    }
+
     auto CheckMediaProgress()
         -> void
     {
@@ -357,6 +515,7 @@ try
     std::cout << "1024 native workspace visibility combinations and address collisions passed\n";
     CheckFormatConfirmation();
     CheckMediaProgress();
+    CheckAutomaticBudget();
     // 0.6.28/29 画质分类允许中继和主控共用地址，普通对端路由仍排除自身。
     for (unsigned I = 1; I < 255; ++I)
     {
@@ -416,7 +575,8 @@ try
         Fixed.AdaptBitrate = false;
         Check(runtime::ResolveSourceQuality(Video, Fixed, Display, true, 144, 1000000).Kbps == 12000,
             "explicit 12 Mbps target confused with auto");
-        std::cout << "4K144 HEVC LAN auto=192000 WAN auto=115200 manual=100000 budget=80000 H264=50000 kbps\n";
+        std::cout << "4K144 HEVC strategy base estimate (Before public cap): LAN=192000 WAN=115200"
+                     " manual=100000 budget=80000 H264=50000 kbps\n";
     }
 
     // G03: GamepadHost 4-slot state & disconnect release-all

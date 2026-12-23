@@ -59,6 +59,7 @@ namespace lr::media::detail
         Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> OutputView_;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> FallbackInputTex_;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> Canvas_;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> MoveScratch_;
         bool HasRegions_ = false;
         UINT CanvasWidth_ = 0, CanvasHeight_ = 0;
 

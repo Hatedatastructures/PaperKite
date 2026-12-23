@@ -4,6 +4,7 @@
  * 覆盖 ReceiverFiles::Handle 的 offer/accept/read/done 顺序、32 KiB 块与 16 块队列上界、
  * 取消和禁用，以及 ReceiverFiles::Receive 通过受控 lambda 调用 Handle 时的多块落盘、
  * 拒绝与完整校验；另用合成 TLS 回环的 DesktopService 驱动 Viewer.ConnectFiles 与 OfferFile。
+ * 受管回环还覆盖最后一块排空后超过旧 5 秒命令时限才回 DONE 的最终确认等待。
  */
 #include <platform/windows/ReceiverFiles.hpp>
 #include <platform/windows/Runtime.hpp>
@@ -516,6 +517,47 @@ namespace
                 "host progress did not reach the total");
             Check(!std::filesystem::exists(PartialPath(Root, Incoming.Id)),
                 "managed receive left a partial file");
+
+            // 最后一块排空后，用户程序落盘并回 DONE 可能超过旧的 5 秒命令时限；两端都要按最终确认时限等待。
+            {
+                const auto SlowDestination = Root / L"managed-slow-done.bin";
+                auto LastDataAt = Clock::time_point{};
+                auto DoneDelay = Clock::duration::zero();
+                bool SawDone = false;
+                const auto SlowExchange = [&](std::string_view Text) -> std::optional<std::string>
+                {
+                    if (std::string_view(Text).starts_with("DONE "))
+                    {
+                        SawDone = true;
+                        std::this_thread::sleep_for(6s);
+                        DoneDelay = Clock::now() - LastDataAt;
+                    }
+                    const auto Reply = Relay->Handle(Text);
+                    if (Reply.size() > 1 && Reply[0] == 'D')
+                        LastDataAt = Clock::now();
+                    return Reply;
+                };
+                Viewer.OfferFile(Upload, Generation);
+                Until([&]
+                {
+                    const auto File = Host.Snapshot().Session.File;
+                    return File.Phase == FilePhase::Incoming &&
+                        Relay->Poll(File.Id) == ReceiverFiles::Result::Waiting;
+                }, "slow managed file offer did not reach the relay");
+                const auto Slow = Host.Snapshot().Session.File;
+                Check(ReceiverFiles::Receive(Slow, SlowDestination, SlowExchange),
+                    "slow managed receive failed");
+                Check(SawDone && DoneDelay > 5s, "slow DONE was not delayed past the old command wait");
+                Until([&]
+                {
+                    return Host.Snapshot().Session.File.Phase == FilePhase::Complete &&
+                        Viewer.Snapshot().Session.File.Phase == FilePhase::Complete;
+                }, "slow managed file completion did not reach both endpoints");
+                Check(ReadAll(SlowDestination) == Payload,
+                    "slow managed received content differs from the source");
+                Check(!std::filesystem::exists(PartialPath(Root, Slow.Id)),
+                    "slow managed receive left a partial file");
+            }
 
             const auto EmptySource = Root / L"managed-empty.bin";
             WriteAll(EmptySource, "");

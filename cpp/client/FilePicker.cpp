@@ -129,9 +129,10 @@ auto WorkspaceBridge::State::OpenPendingFilePicker() -> void
         UpdateInputPause();
         ShowWorkspace();
         TraceStartup("file.picker.show.begin");
+        // 受管收件由 ReceiverFiles 原子落盘；保存框不得提供覆盖确认，已有目标要提示后重新选择。
         const auto Path = workspace::SelectFile(Window_,
             Request->Receiving ? std::optional(win::Wide(Info.File.Name)) : std::nullopt, FilePicker_,
-            Picker_.Closing);
+            Picker_.Closing, ViaAgent);
         if (ViaAgent)
         {
             if (!Managed_ || !Managed_->CanManage || Managed_->State.Session.Generation != Info.Generation ||

@@ -33,22 +33,38 @@ namespace
     public:
         TestSurface() : Thread_([this](std::stop_token Stop)
         {
-            const auto Window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"Synthetic",
-                WS_POPUP, 0, 0, 711, 420, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            const auto Hidden = [](DWORD Extra) {
+                return CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"Synthetic",
+                    WS_POPUP | Extra, 0, 0, 711, 420, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            };
+            Normal_ = Hidden(0);
+            Minimized_ = Hidden(WS_MINIMIZE);
+            const auto Window = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"Renderer", WS_CHILD,
+                0, 0, 711, 420, Normal_, nullptr, GetModuleHandleW(nullptr), nullptr);
             Ready_.set_value(Window);
-            if (!Window) return;
-            while (!Stop.stop_requested())
+            while (Window && !Stop.stop_requested())
             {
                 MSG Event{};
                 while (PeekMessageW(&Event, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&Event);
                 MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
             }
-            DestroyWindow(Window);
+            if (Window) DestroyWindow(Window);
+            if (Minimized_) DestroyWindow(Minimized_);
+            if (Normal_) DestroyWindow(Normal_);
         }) {}
         auto Window() -> HWND { return Ready_.get_future().get(); }
 
+        // 让渲染子窗在两个不可见的顶层窗口间切换，测试系统实际返回的最小化状态。
+        auto Background(HWND Renderer, bool Enabled) -> bool
+        {
+            if (!Normal_ || !Minimized_ || !SetParent(Renderer, Enabled ? Minimized_ : Normal_)) return false;
+            return (IsIconic(GetAncestor(Renderer, GA_ROOT)) != FALSE) == Enabled &&
+                !IsWindowVisible(Normal_) && !IsWindowVisible(Minimized_) && !IsWindowVisible(Renderer);
+        }
+
     private:
         std::promise<HWND> Ready_;
+        HWND Normal_ = nullptr, Minimized_ = nullptr;
         std::jthread Thread_;
     };
 
@@ -118,7 +134,41 @@ namespace
         std::cout << "240 exact-pixel multi-region round trips and malformed updates passed\n";
     }
 
-    auto VerifyVideo(const Fs::path& Root, bool Direct, bool Hevc) -> void
+    auto VerifyTileFormat() -> void
+    {
+        using lr::media::detail::ScreenDelta;
+        using lr::media::detail::ScreenTile;
+        ScreenDelta Delta{22, 9, 1920, 1080};
+        Delta.Move = {{0, 16, 1920, 1064}, 0, 0};
+        Delta.Tile.Box = {127, 950, 128, 128};
+        Delta.Tile.Colors.resize(ScreenTile::MaxPixels);
+        for (unsigned I = 0; I < Delta.Tile.Colors.size(); ++I)
+            Delta.Tile.Colors[I] = 0xff000000u | (I / 32 % 64) * 0x030201u;
+        auto Bytes = Delta.Pack(ScreenDelta::Update);
+        ScreenDelta Decoded;
+        Check(!Bytes.empty() && Bytes[2] == 2 && Bytes.size() <= 4096 &&
+            Decoded.Read(Bytes) == ScreenDelta::Update && Decoded.Tile.Colors == Delta.Tile.Colors &&
+            Decoded.Move.From.H == 1064 && Decoded.Move.Y == 0, "v2 tile or move changed");
+        for (std::size_t Size = 0; Size < Bytes.size(); ++Size)
+            Check(!Decoded.Read(std::span(Bytes).first(Size)), "accepted a truncated tile");
+        Bytes.push_back(128);
+        Check(!Decoded.Read(Bytes), "accepted extra colors");
+        Bytes[20] = 7;
+        Check(!Decoded.Read(Bytes), "accepted incompatible tile flags");
+        Delta.Tile.Reference = 5;
+        Bytes = Delta.Pack(ScreenDelta::Update);
+        Check(Decoded.Read(Bytes) && Decoded.Tile.Reference == 5 && Decoded.Tile.Colors.empty(), "bad cache reference");
+        Bytes.back() = 9;
+        Check(!Decoded.Read(Bytes), "accepted a forward reference");
+        Delta.Tile = {};
+        Check(Decoded.Read(Delta.Pack(ScreenDelta::Update)) == ScreenDelta::Update &&
+            Decoded.Move.From.W == 1920 && !Decoded.Tile.Box.W, "move-only update lost");
+        Delta.Move.Y = 17;
+        Check(Delta.Pack(ScreenDelta::Update).empty(), "out-of-bounds move accepted");
+        std::cout << "PASS dense tile pixel equality, move-only, cache reference and bounded decoding\n";
+    }
+
+    auto VerifyVideo(const Fs::path& Root, bool Direct, bool Hevc, bool TrueColor, bool BackgroundOnly) -> void
     {
         TestSurface Surface;
         const auto Window = Surface.Window();
@@ -150,6 +200,20 @@ namespace
             if (Mode == 2)
                 for (unsigned Y = 0; Y < H; ++Y)
                     std::fill_n(Pixels.begin() + Y * W, W, 0xff000000u | ((static_cast<unsigned>(Frame * 5 + Y) & 255u) * 65793u));
+            if (Mode >= 5)
+            {
+                for (unsigned I = 0; I < std::min(Mode - 4, 3u); ++I)
+                    for (unsigned Y = 0; Y < 32; ++Y)
+                        for (unsigned X = 0; X < 96; ++X)
+                            Pixels[(Y + 64) * W + 64 + I * 128 + X] =
+                                (X / 12 + Y) % 2 ? 0xffa04030u : 0xff11a5deu;
+            }
+            if (Mode == 8)
+            {
+                for (unsigned Y = 0; Y < 48; ++Y)
+                    for (unsigned X = 0; X < 64; ++X)
+                        Pixels[(Y + 128) * W + 64 + X] = (X + Y) % 2 ? 0xff00bc99u : 0xfffc0213u;
+            }
         };
         Options.TestInterface = Loopback;
         Options.TestDirectVideo = Direct;
@@ -164,8 +228,10 @@ namespace
         Options.MachinePeers = {{Sender.Fingerprint, "Sender", Target, true}};
         Options.TestDirectVideo = false;
         Win::DesktopService Viewer(Root / "viewer", "Viewer", Options);
+        unsigned WaitIndex = 0;
         const auto Wait = [&](auto Ready)
         {
+            ++WaitIndex;
             const auto Until = lr::Clock::now() + std::chrono::seconds(10);
             while (lr::Clock::now() < Until)
             {
@@ -173,21 +239,32 @@ namespace
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             const auto State = Viewer.Snapshot();
-            throw std::runtime_error("failed to negotiate data saver " + State.Status + " | " +
+            std::cerr << "condition " << WaitIndex << " timed out, recording=" << State.Session.Recording
+                      << " phase=" << static_cast<unsigned>(State.Session.Phase) << " frames=" << State.Session.Video.Frames
+                      << " sent=" << Host.Snapshot().Session.Video.Frames << " generation=" << State.Session.Generation
+                      << " minimized=" << IsIconic(GetAncestor(Window, GA_ROOT)) << std::endl;
+            throw std::runtime_error("data saver validation timed out " + State.Status + " | " +
                 State.Session.QualityFallback + " | " + Host.Snapshot().Status);
         };
         Host.Listen(Loopback);
         Wait([&](const auto&) { return Host.Snapshot().LanListening; });
         lr::QualityPolicy Policy;
-        const auto Quality = Hevc ? lr::VideoConfig{1920, 1080, 60, 12000, 35, false, lr::VideoCodec::Hevc}
-                                  : lr::Compatible;
+        auto Quality = Hevc ? lr::VideoConfig{1920, 1080, 60, 12000, 35, false, lr::VideoCodec::Hevc}
+                            : lr::Compatible;
+        if (TrueColor) Quality.Chroma = lr::VideoChroma::Yuv444;
         Viewer.Connect(Sender.Fingerprint, Target, Quality, Window, lr::Clock::now(), Policy);
         Wait([&](const auto& State) { return State.Phase == lr::Phase::Streaming && State.Video.Frames >= 10; });
         const auto Baseline = Viewer.Snapshot().Session;
+        Check(Baseline.Requested.Chroma == Quality.Chroma, "requested chroma was silently downgraded");
+        Check(!TrueColor || Baseline.Video.Caps.find("Y444") != std::string::npos,
+            "decoder did not negotiate true-color output");
+        std::cout << "chroma=" << (TrueColor ? "444" : "420") << " backend=" << Baseline.Video.Backend
+                  << " caps=" << Baseline.Video.Caps.substr(0, 160) << std::endl;
         const auto Generation = Baseline.Generation;
         std::array<std::uint64_t, 4> Normal{};
         for (const auto Pass : {0, 1, 2})
         {
+            if (BackgroundOnly) break;
             Policy.DataSaver = Pass == 1;
             if (Pass) Viewer.ChangeQuality(Quality, Generation, Policy);
             Wait([&](const auto& State)
@@ -255,11 +332,65 @@ namespace
                     }
                     Check(Confirmed, "pixel mismatch in composited session texture");
                     std::cout << "Confirmed exact cursor at (150,180) on decoded, never shown session canvas\n";
+                    bool Hit = false;
+                    for (unsigned Try = 0; Try < 3 && !Hit; ++Try)
+                    {
+                        Scene = 0;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                        const auto BeforeTiles = Viewer.Snapshot().Session.Video;
+                        for (const auto TileScene : {5, 6, 7})
+                        {
+                            Scene = TileScene;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(210));
+                        }
+                        const auto Tiled = Viewer.Snapshot().Session.Video;
+                        if (Tiled.ReusedTiles == BeforeTiles.ReusedTiles) continue;
+                        const auto Canvas = Viewer.CaptureScreenshot();
+                        if (!Canvas || Canvas->Width != Quality.MaxWidth) continue;
+                        const auto Pos = (64 * Canvas->Width + 320) * 4;
+                        Hit = Canvas->Pixels[Pos] == 0xde && Canvas->Pixels[Pos + 1] == 0xa5 &&
+                            Canvas->Pixels[Pos + 2] == 0x11;
+                        std::cout << "tiles=" << Tiled.TileFrames - BeforeTiles.TileFrames << " cacheHits="
+                                  << Tiled.ReusedTiles - BeforeTiles.ReusedTiles << " exact=" << Hit << std::endl;
+                    }
+                    Check(Hit, "dense tile did not reuse exact pixels");
+                    const auto Refined = Host.Snapshot().Session.Video.RefinedTiles;
+                    Scene = 8;
+                    Wait([&](const auto&) { return Host.Snapshot().Session.Video.RefinedTiles > Refined; });
+                    const auto RefinedCanvas = Viewer.CaptureScreenshot();
+                    const auto At = (128 * Quality.MaxWidth + 64) * 4;
+                    Check(RefinedCanvas && RefinedCanvas->Pixels[At] == 0x13 && RefinedCanvas->Pixels[At + 1] == 2 &&
+                        RefinedCanvas->Pixels[At + 2] == 0xfc, "refinement did not correct lossy colors");
+                    std::cout << "PASS progressive lossless restoration after video" << std::endl;
                 }
             }
         }
+        if (!Direct && !Hevc)
+        {
+            Scene = 2;
+            Check(Surface.Background(Window, true), "could not minimize hidden test window");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+            const auto First = Viewer.Snapshot().Session.Video.Frames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+            const auto Count = Viewer.Snapshot().Session.Video.Frames - First;
+            Check(Count >= 1 && Count <= 4, "background video did not slow down");
+            Check(Viewer.StartRecording(Root / "recording.mp4", Generation), "recording failed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            const auto At = Viewer.Snapshot().Session.Video.Frames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+            Check(Viewer.Snapshot().Session.Video.Frames > At + 20, "recording remained throttled");
+            std::cout << "minimized=" << Count << " recordedFrom=" << At << " through="
+                      << Viewer.Snapshot().Session.Video.Frames << std::endl;
+            Viewer.StopRecording();
+            Check(Surface.Background(Window, false), "could not restore hidden test window");
+            Wait([&](const auto& State) { return !State.Recording && State.Video.Frames > At + 65; });
+            Check(Fs::file_size(Root / "recording.mp4") > 1024, "recorded video was empty");
+            Check(Viewer.Snapshot().Session.Generation == Generation && !IsWindowVisible(Window), "window state changed");
+            std::cout << "PASS minimized frames in 2.3s=" << Count << ", recording and restore passed" << std::endl;
+        }
         Viewer.Disconnect();
         Wait([](const auto& State) { return State.Phase == lr::Phase::Disconnected; });
+        if (BackgroundOnly) return;
         Wait([&](const auto&) { return Host.Snapshot().Session.Phase == lr::Phase::Disconnected; });
         Scene = 1;
         Policy.DataSaver = true;
@@ -304,12 +435,15 @@ try
     } Scope{Root};
     VerifyPreference(Root);
     VerifyPixels();
+    VerifyTileFormat();
     lr::media::Initialize({});
-    const bool Hevc = Argc == 2 && std::string_view(Argv[1]) == "--hevc";
-    if (Hevc && (!lr::media::SupportsHevcVideo(true, 1920, 1080, false) ||
-                    !lr::media::SupportsHevcVideo(false, 1920, 1080, false))) return 77;
-    VerifyVideo(Root / "rtc", false, Hevc);
-    VerifyVideo(Root / "direct", true, Hevc);
+    const bool TrueColor = Argc == 2 && std::string_view(Argv[1]) == "--444";
+    const bool Hevc = TrueColor || (Argc == 2 && std::string_view(Argv[1]) == "--hevc");
+    if (Hevc && (!lr::media::SupportsHevcVideo(true, 1920, 1080, TrueColor) ||
+                    !lr::media::SupportsHevcVideo(false, 1920, 1080, TrueColor))) return 77;
+    const bool BackgroundOnly = Argc == 2 && std::string_view(Argv[1]) == "--background";
+    VerifyVideo(Root / "rtc", false, Hevc, TrueColor, BackgroundOnly);
+    if (!BackgroundOnly) VerifyVideo(Root / "direct", true, Hevc, TrueColor, false);
     return 0;
 }
 catch (const std::exception& Error)

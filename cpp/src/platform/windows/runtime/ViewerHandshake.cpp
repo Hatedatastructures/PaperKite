@@ -166,6 +166,8 @@ namespace lr::windows
         Attempt.Authenticated = true;
         Current->Info.TailnetPeer = LocalRoute && LocalRoute->Tailscale && !Attempt.ViaHub
             ? Loop.TargetAddress.Ip : IPv4{};
+        // 组网连接复用 LAN 传输协议，但不共享本地以太网的码率预算。
+        if (Current->Info.TailnetPeer.Value) Current->Info.LocalQualityPath = false;
         Current->Info.SetupMs.Authenticated = Attempt.ElapsedMs();
         if (Loop.FollowSource && !Loop.SourceChecked && Wire->ExtendedSession() && !Attempt.Reuse)
         {
@@ -199,6 +201,16 @@ namespace lr::windows
                     }
                 }
             }
+        }
+        // 换路后可能复用已查询的画面尺寸。不要把原局域网的上限和历史恢复档带进公网。
+        const auto Capped = runtime::CapAutomaticStartKbps(Loop.Quality.Kbps, Current->QualityPolicy,
+            Current->Info.LocalQualityPath);
+        if (Capped != Loop.Quality.Kbps)
+        {
+            Loop.Quality.Kbps = Capped;
+            Current->Info.Requested = Loop.Quality;
+            Loop.Adaptation.reset();
+            Loop.Budget.reset();
         }
         const bool Av1 = Loop.Quality.Codec == VideoCodec::Av1;
         Attempt.Selected = VideoForWire(Loop.Quality);
@@ -360,7 +372,8 @@ namespace lr::windows
             Loop.Window, 0, false, {}, {}, Attempt.Ice, AcceptedInfo.EncoderLimitKbps,
             Attempt.Extended, HdrSink, false, 80.f, AcceptedInfo.Audio, Current->Info.AudioMuted};
         ViewSetup.OnFrameActivity = Attempt.MakeFrameActivityWake();
-        ViewSetup.RegionPresentation = Sdp.find(runtime::DamageAttribute) != std::string::npos;
+        ViewSetup.RegionPresentation = Sdp.find(runtime::DamageAttribute) != std::string::npos &&
+            (Attempt.Selected.Chroma == VideoChroma::Yuv420 || Sdp.find(runtime::TileAttribute) != std::string::npos);
         ViewSetup.PreparedDevice = std::move(PreparedDevice);
         if (UseDirectVideo)
         {
@@ -382,6 +395,7 @@ namespace lr::windows
             return true;
         };
         Current->Info.DamageSupported = RemoveAttribute(runtime::DamageAttribute);
+        Attempt.TileUpdates = RemoveAttribute(runtime::TileAttribute) && Current->Info.DamageSupported;
         Attempt.ScreenModesSupported =
             Wire->NativeSession() && RemoveAttribute(runtime::ScreenModesAttribute);
         Attempt.ScreenScalesSupported =

@@ -250,6 +250,7 @@ namespace lr::windows
                                     static_cast<HWND>(Window), MONITOR_DEFAULTTONEAREST)))
                     .Hdr);
         Video = VideoForWire(Video);
+        Video.Kbps = runtime::CapAutomaticStartKbps(Video.Kbps, Main.QualityPolicy, Main.Info.LocalQualityPath);
         if (Main.QualityPolicy.AdaptBitrate && !Video.NetworkKbps) Video.NetworkKbps = MaxNetworkKbps;
         Video.JitterMs = runtime::MediaJitter(
             Video.JitterMs, Ice.Route, Main.Info.LocalQualityPath, Main.QualityPolicy, Video.Chroma);
@@ -456,6 +457,7 @@ namespace lr::windows
                     Loop.TargetAddress.Ip, Attempt.Ice, Attempt.MakeFrameActivityWake());
                 auto* RawEndpoint = Stream.Endpoint.get();
                 Attempt.Streams.emplace(Id, std::move(Stream));
+                Attempt.AppliedRates.erase(Id);
                 Current->DisplayEndpoints[Id] = RawEndpoint;
             }
             catch (const ProtocolError&)

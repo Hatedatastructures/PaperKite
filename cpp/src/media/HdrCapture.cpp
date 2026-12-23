@@ -567,6 +567,12 @@ namespace lr::media
         }
     }
 
+    auto WgcCapture::MoveHint(std::uint64_t Sequence) const -> detail::ScreenMove
+    {
+        std::scoped_lock Lock(State->MoveMutex);
+        return Sequence == State->MoveSequence ? State->LastMove : detail::ScreenMove{};
+    }
+
     void WgcCapture::SetDynamicSaver(bool Enabled)
     {
         State->DynamicSaver = Enabled;

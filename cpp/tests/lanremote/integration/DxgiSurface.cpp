@@ -2,6 +2,7 @@
  * @brief 在从未显示的窗口内呈现合成纹理，覆盖重复重置、换源和客户区缩放。
  */
 #include <media/detail/D3d11Memory.hpp>
+#include <media/detail/Damage.hpp>
 #include <media/detail/DirectBuffer.hpp>
 #include <media/detail/DxgiSurface.hpp>
 #include <media/detail/ScreenDelta.hpp>
@@ -10,6 +11,7 @@
 
 #include <gst/app/gstappsink.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -71,6 +73,57 @@ namespace
                     throw std::runtime_error("D3D11 wrote stale or misaligned rows");
             }
         }
+    }
+
+    /** @brief 把一块纹理上移，再填充新露出的行，检查 GPU 给出的残差能逐像素重建原图。 */
+    auto CheckMoveResidual(GstD3D11Device* Device) -> void
+    {
+        constexpr unsigned W = 317, H = 193, Scroll = 16;
+        D3D11_TEXTURE2D_DESC Desc{};
+        Desc.Width = W;
+        Desc.Height = H;
+        Desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        Desc.SampleDesc.Count = Desc.ArraySize = Desc.MipLevels = 1;
+        Desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        BufferPtr Frame(gst_buffer_new());
+        auto* Memory = gst_d3d11_allocator_alloc(nullptr, Device, &Desc);
+        if (!Memory) throw std::runtime_error("missing scroll texture");
+        gst_buffer_append_memory(Frame.get(), Memory);
+        auto* Context = gst_d3d11_device_get_device_context_handle(Device);
+        std::vector<std::uint32_t> Pixels(W * H);
+        PixelTracker Tracker;
+        std::vector<ChangedPixel> Sparse;
+        ScreenDelta Update{23, 1, W, H};
+        const auto Paint = [&]
+        {
+            if (!WriteTexture(Memory, [&](ID3D11Texture2D* Tex, UINT Index) noexcept
+                { Context->UpdateSubresource(Tex, Index, nullptr, Pixels.data(), W * 4, 0); }))
+                throw std::runtime_error("scroll texture write failed");
+        };
+        for (unsigned Y = 0; Y < H; ++Y)
+            std::fill_n(Pixels.begin() + Y * W, W, 0xff000000u | (Y * 0x010101u));
+        Paint();
+        if (Tracker.Compare(Frame.get(), W, H, Sparse, {}, &Update.Tile))
+            throw std::runtime_error("first texture did not establish a video base");
+        auto Rebuilt = Pixels;
+        std::copy(Pixels.begin() + W * Scroll, Pixels.end(), Rebuilt.begin());
+        Pixels = Rebuilt;
+        std::fill(Pixels.end() - W * Scroll, Pixels.end(), 0xff3ab8e1u);
+        Paint();
+        Update.Move = {{0, Scroll, W, H - Scroll}, 0, 0};
+        if (!Tracker.Compare(Frame.get(), W, H, Sparse, Update.Move, &Update.Tile))
+            throw std::runtime_error("valid scroll metadata rejected");
+        const auto Packet = Update.Pack(ScreenDelta::Update);
+        ScreenDelta Read;
+        if (Read.Read(Packet) != ScreenDelta::Update || !Read.Move.Fits(W, H) || !Read.Tile.Fits(W, H))
+            throw std::runtime_error("move and residual were not serialized");
+        const auto& B = Read.Tile.Box;
+        for (unsigned Y = 0; Y < B.H; ++Y)
+            std::copy_n(Read.Tile.Colors.begin() + Y * B.W, B.W, Rebuilt.begin() + (B.Y + Y) * W + B.X);
+        if (Rebuilt != Pixels) throw std::runtime_error("scroll residual did not restore the image");
+        if (Tracker.Compare(Frame.get(), W, H, Sparse, Update.Move, &Update.Tile))
+            throw std::runtime_error("stale hint reused pixels without validating the frame");
+        std::cout << "PASS 317x193 GPU scroll with exact residual, bytes=" << Packet.size() << "\n";
     }
 
     /** @brief 两个同类型元素分别充当呈现端和上游。用真实总线消息检查本地呈现错误的归属。 */
@@ -258,6 +311,7 @@ try
     }
     CheckTextureWrites(Probe.get());
     std::cout << "64 D3D11 writes and full pixel readbacks passed\n";
+    CheckMoveResidual(Probe.get());
     std::mt19937 Random(0x4c524758);
     for (const auto Mode : {SurfaceMode::Desktop, SurfaceMode::Phone})
     {
@@ -331,11 +385,35 @@ try
                                 throw std::runtime_error("region changed an unrelated pixel");
                         }
                     }
+                    ScreenDelta Shift{1, 3, W, H};
+                    Shift.Move = {{8, 8, W - 12, H - 30}, 12, 15};
+                    Shift.Tile.Box = {0, 0, 80, 32};
+                    Shift.Tile.Colors.assign(80 * 32, 0xff00a5deu);
+                    if (!Surface.Present(Sample.get(), &Shift)) throw std::runtime_error("overlap copy failed");
+                    const auto Shifted = Surface.CopyCanvas();
+                    if (!Shifted) throw std::runtime_error("no shifted image");
+                    for (unsigned Y = 0; Y < H; ++Y)
+                    {
+                        for (unsigned X = 0; X < W; ++X)
+                        {
+                            const auto* Pixel = Shifted->Pixels.data() + (Y * W + X) * 4;
+                            if (X < 80 && Y < 32)
+                            {
+                                if (Pixel[0] != 0xde || Pixel[1] != 0xa5 || Pixel[2])
+                                    throw std::runtime_error("lossless tile missed moved pixels");
+                                continue;
+                            }
+                            const bool Copied = X >= 12 && Y >= 15 && Y < H - 15;
+                            const auto Original = Copied ? (Y - 7) * W + X - 4 : Y * W + X;
+                            if (std::memcmp(Pixel, After->Pixels.data() + Original * 4, 4))
+                                throw std::runtime_error("overlap copy changed a neighboring pixel");
+                        }
+                    }
                     if (!Surface.Present(Sample.get()) || Surface.CopyCanvas())
                         throw std::runtime_error("video failed to replace old overlay");
                 }
             }
-            std::cout << (Mode == SurfaceMode::Phone ? "Phone " : "Desktop with lossless regions and readback ")
+            std::cout << (Mode == SurfaceMode::Phone ? "Phone " : "Desktop with tiles, overlapping moves and readback ")
                       << Format << " 32/32\n";
         }
     }

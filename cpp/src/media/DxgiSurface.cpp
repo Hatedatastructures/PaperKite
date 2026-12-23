@@ -38,6 +38,7 @@ namespace lr::media::detail
 
     auto DxgiSurface::Reset() noexcept -> void
     {
+        MoveScratch_.Reset();
         Canvas_.Reset();
         HasRegions_ = false;
         FallbackInputTex_.Reset();
@@ -214,6 +215,7 @@ namespace lr::media::detail
 
         if (!Enumerator_ || !Processor_ || SrcW_ != TexW || SrcH_ != TexH)
         {
+            MoveScratch_.Reset();
             Canvas_.Reset();
             HasRegions_ = false;
             OutputView_.Reset();
@@ -352,9 +354,9 @@ namespace lr::media::detail
         InColor.RGB_Range = 0;
         InColor.YCbCr_Matrix = Info.colorimetry.matrix == GST_VIDEO_COLOR_MATRIX_BT601 ? 0u : 1u;
         InColor.YCbCr_xvYCC = 0;
-        const bool PhoneRgb = Mode_ == SurfaceMode::Phone &&
-            (SrcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || SrcDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
-        InColor.Nominal_Range = PhoneRgb || Info.colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255 ? 2u : 1u;
+        const bool Rgb = SrcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+            SrcDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+        InColor.Nominal_Range = Rgb || Info.colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255 ? 2u : 1u;
         VideoContext_->VideoProcessorSetStreamColorSpace(Processor_.Get(), 0, &InColor);
 
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE OutColor{};
@@ -414,15 +416,47 @@ namespace lr::media::detail
             {
                 CanvasWidth_ = Delta->Width;
                 CanvasHeight_ = Delta->Height;
+                if (CanvasWidth_ > SrcDesc.Width || CanvasHeight_ > SrcDesc.Height) return false;
+                const auto& Move = Delta->Move;
+                const auto& Tile = Delta->Tile;
+                const auto& Box = Tile.Box;
+                if (Box.W && (!Tile.Fits(CanvasWidth_, CanvasHeight_) ||
+                    Tile.Colors.size() != Box.W * Box.H)) return false;
+                if (Move.From.W)
+                {
+                    if (!Move.Fits(CanvasWidth_, CanvasHeight_)) return false;
+                    const auto& R = Move.From;
+                    D3D11_TEXTURE2D_DESC Temp{};
+                    if (MoveScratch_) MoveScratch_->GetDesc(&Temp);
+                    if (!MoveScratch_ || Temp.Width < R.W || Temp.Height < R.H)
+                    {
+                        Canvas_->GetDesc(&Temp);
+                        Temp.Width = R.W;
+                        Temp.Height = R.H;
+                        Temp.BindFlags = 0;
+                        MoveScratch_.Reset();
+                        if (FAILED(Device_->CreateTexture2D(&Temp, nullptr, &MoveScratch_))) return false;
+                    }
+                    // 源与目标可能重叠，按更新前的内容复制。
+                    const D3D11_BOX From{R.X, R.Y, 0, R.X + R.W, R.Y + R.H, 1};
+                    const D3D11_BOX Local{0, 0, 0, R.W, R.H, 1};
+                    Context_->CopySubresourceRegion(MoveScratch_.Get(), 0, 0, 0, 0, Canvas_.Get(), 0, &From);
+                    Context_->CopySubresourceRegion(Canvas_.Get(), 0, Move.X, Move.Y, 0, MoveScratch_.Get(), 0, &Local);
+                }
+                if (Box.W)
+                {
+                    const D3D11_BOX Target{Box.X, Box.Y, 0, Box.X + Box.W, Box.Y + Box.H, 1};
+                    Context_->UpdateSubresource(Canvas_.Get(), 0, &Target, Tile.Colors.data(), Box.W * 4, 0);
+                }
                 std::array<std::uint32_t, ScreenDelta::MaxPixels> Fill;
                 for (const auto& R : Delta->Rects)
                 {
                     if (!R.Width || !R.Height || R.Left >= CanvasWidth_ || R.Top >= CanvasHeight_ ||
                         R.Width > CanvasWidth_ - R.Left || R.Height > CanvasHeight_ - R.Top ||
                         R.Width * R.Height > Fill.size()) return false;
-                    const D3D11_BOX Box{R.Left, R.Top, 0, R.Left + R.Width, R.Top + R.Height, 1};
+                    const D3D11_BOX RectBox{R.Left, R.Top, 0, R.Left + R.Width, R.Top + R.Height, 1};
                     std::fill_n(Fill.begin(), R.Width * R.Height, R.Bgra);
-                    Context_->UpdateSubresource(Canvas_.Get(), 0, &Box, Fill.data(), R.Width * 4, 0);
+                    Context_->UpdateSubresource(Canvas_.Get(), 0, &RectBox, Fill.data(), R.Width * 4, 0);
                 }
                 HasRegions_ = true;
             }

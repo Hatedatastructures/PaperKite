@@ -188,6 +188,7 @@ namespace lr::windows
         {
             ++Loop.RouteIndex;
             Loop.Adaptation.reset();
+            Loop.Budget.reset();
         }
         Current->Machine.Restart();
         Current->Info.Phase = Phase::Reconnecting;
@@ -424,6 +425,7 @@ namespace lr::windows
                     Loop.RestoreReason = "先前选择的显示器已不可用，已切回默认显示器。";
                     Current->Info.VideoTransition = "正在切回默认显示器…";
                     Loop.Adaptation.reset();
+                    Loop.Budget.reset();
                     Attempt.Retry = true;
                 }
                 else if (Attempt.Authenticated && Unsupported &&

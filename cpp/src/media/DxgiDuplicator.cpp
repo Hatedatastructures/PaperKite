@@ -629,7 +629,7 @@ namespace lr::media
             std::uint64_t DirtyArea = 0;
             const std::uint64_t FrameArea = std::uint64_t{static_cast<unsigned>(Dimensions.Width)} *
                 static_cast<unsigned>(Dimensions.Height);
-            if (!DxgiSameAdapter && CanvasInitialized && FrameInfo.TotalMetadataBufferSize > 0)
+            if ((!DxgiSameAdapter || DynamicSaver.load()) && CanvasInitialized && FrameInfo.TotalMetadataBufferSize > 0)
             {
                 if (MetaBuf.size() < FrameInfo.TotalMetadataBufferSize)
                 {
@@ -728,6 +728,30 @@ namespace lr::media
                 GatePeriod = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
                 Next = detail::AfterCapture(Next, GateNow, GatePeriod);
                 ToPush = FinishCapture(std::move(Output), Now);
+                if (MoveCount && DynamicSaver.load())
+                {
+                    // 只建议复用最大的一块。其余移动和新露出的像素也必须通过完整纹理比较。
+                    detail::ScreenMove Best;
+                    for (UINT I = 0; I < MoveCount; ++I)
+                    {
+                        const auto& M = Moves[I];
+                        const auto& R = M.DestinationRect;
+                        if (R.left < 0 || R.top < 0 || R.right <= R.left || R.bottom <= R.top ||
+                            M.SourcePoint.x < 0 || M.SourcePoint.y < 0) continue;
+                        const detail::ScreenMove Candidate{{static_cast<unsigned>(M.SourcePoint.x),
+                            static_cast<unsigned>(M.SourcePoint.y), static_cast<unsigned>(R.right - R.left),
+                            static_cast<unsigned>(R.bottom - R.top)}, static_cast<unsigned>(R.left),
+                            static_cast<unsigned>(R.top)};
+                        if (Candidate.Fits(Dimensions.Width, Dimensions.Height) &&
+                            Candidate.From.W * Candidate.From.H > Best.From.W * Best.From.H)
+                        {
+                            Best = Candidate;
+                        }
+                    }
+                    std::scoped_lock MoveGuard(MoveMutex);
+                    LastMove = Best;
+                    MoveSequence = CaptureSequence;
+                }
             }
             if (ToPush)
             {

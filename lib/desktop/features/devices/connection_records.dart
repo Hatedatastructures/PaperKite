@@ -159,16 +159,23 @@ class _ConnectionRecordsState extends State<ConnectionRecords> {
           Text('本机发起的会话按实际链路统计。异地组网计入其他网络。应用收发量不含外层协议与运营商开销。', style: Muted),
         ] else ...[
           Text('按时间记录中断、卡顿、丢包及高延迟。静止画面不算卡顿。每次连接保留最近 8 条事件。', style: Muted),
-          if (widget.Model.View?.ReportAllowed == true &&
-              Data.Reports.isNotEmpty)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: WinUiButton(
-                Label: '预览并上传错误摘要',
-                Hyperlink: true,
-                OnPressed: () => showDialog<void>(
-                  context: Context,
-                  builder: (_) => _Report(widget.Model, Data),
+          if (Data.Reports.isNotEmpty)
+            ListenableBuilder(
+              listenable: widget.Model,
+              builder: (_, Child) =>
+                  widget.Model.View?.ReportAllowed == true &&
+                      widget.Model.View?.Hosting != true
+                  ? Child!
+                  : const SizedBox.shrink(),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: WinUiButton(
+                  Label: '预览并上传错误摘要',
+                  Hyperlink: true,
+                  OnPressed: () => showDialog<void>(
+                    context: Context,
+                    builder: (_) => _Report(widget.Model, Data),
+                  ),
                 ),
               ),
             ),
@@ -349,52 +356,69 @@ class _ReportState extends State<_Report> {
       await widget.Data.Upload(_Target.text, Allowed: _Allowed);
       if (mounted) setState(() => _Message = '错误摘要已提交。');
     } catch (_) {
-      if (mounted) setState(() => _Message = '提交未获确认。请检查接收服务和证书。');
+      if (mounted) {
+        setState(
+          () =>
+              _Message = _Allowed() ? '提交未获确认。请检查接收服务和证书。' : '请先结束被控会话并允许错误上报。',
+        );
+      }
     } finally {
       if (mounted) setState(() => _Busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext Context) => AlertDialog(
-    title: const Text('上传错误摘要'),
-    content: SizedBox(
-      width: 500,
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '仅提交最近 ${widget.Data.Reports.length} 次异常连接的数值摘要。接收方可以看到请求来源 IP。确认后仅发送一次。',
+  Widget build(BuildContext Context) => ListenableBuilder(
+    listenable: widget.Model,
+    builder: (Context, _) {
+      final Allowed = _Allowed();
+      final T = FluentTokens.FromContext(Context);
+      return AlertDialog(
+        title: const Text('上传错误摘要'),
+        content: SizedBox(
+          width: 500,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '仅提交最近 ${widget.Data.Reports.length} 次异常连接的数值摘要。接收方可以看到请求来源 IP。确认后仅发送一次。',
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _Target,
+                  enabled: !_Busy && Allowed,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: '自建接收地址',
+                    hintText: 'https://example.org/v1/diagnostics',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SelectableText(
+                  widget.Data.Payload,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                if (!Allowed)
+                  Text(
+                    '请先结束被控会话并允许错误上报。',
+                    style: TextStyle(fontSize: 12.5, color: T.Danger),
+                  ),
+                if (_Message != null) Text(_Message!),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _Target,
-              enabled: !_Busy,
-              autocorrect: false,
-              decoration: const InputDecoration(
-                labelText: '自建接收地址',
-                hintText: 'https://example.org/v1/diagnostics',
-              ),
-            ),
-            const SizedBox(height: 12),
-            SelectableText(
-              widget.Data.Payload,
-              style: const TextStyle(fontSize: 12),
-            ),
-            if (_Message != null) Text(_Message!),
-          ],
+          ),
         ),
-      ),
-    ),
-    actions: [
-      WinUiButton(Label: '关闭', OnPressed: () => Navigator.pop(Context)),
-      WinUiButton(
-        Label: _Busy ? '提交中…' : '确认上传',
-        Accent: true,
-        OnPressed: _Busy ? null : _Send,
-      ),
-    ],
+        actions: [
+          WinUiButton(Label: '关闭', OnPressed: () => Navigator.pop(Context)),
+          WinUiButton(
+            Label: _Busy ? '提交中…' : '确认上传',
+            Accent: true,
+            OnPressed: _Busy || !Allowed ? null : _Send,
+          ),
+        ],
+      );
+    },
   );
 }

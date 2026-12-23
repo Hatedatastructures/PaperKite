@@ -634,7 +634,7 @@ namespace workspace
     }
 
     auto SelectFile(HWND Owner, const std::optional<std::wstring>& Suggested,
-        Microsoft::WRL::ComPtr<IFileDialog>& Dialog, const bool& Closing)
+        Microsoft::WRL::ComPtr<IFileDialog>& Dialog, const bool& Closing, const bool NewFileOnly)
         -> std::optional<std::filesystem::path>
     {
         using Microsoft::WRL::ComPtr;
@@ -649,29 +649,54 @@ namespace workspace
             CLSCTX_INPROC_SERVER, IID_PPV_ARGS(Dialog.GetAddressOf())));
         FILEOPENDIALOGOPTIONS Options{};
         Check(Dialog->GetOptions(&Options));
-        Check(Dialog->SetOptions(Options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR |
-            (Suggested ? FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST : FOS_FILEMUSTEXIST)));
+        Options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR |
+            (Suggested ? FOS_PATHMUSTEXIST : FOS_FILEMUSTEXIST);
+        if (NewFileOnly)
+        {
+            // IFileSaveDialog 的默认选项可能已经包含覆盖询问。
+            Options &= ~FOS_OVERWRITEPROMPT;
+        }
+        else if (Suggested)
+        {
+            Options |= FOS_OVERWRITEPROMPT;
+        }
+        Check(Dialog->SetOptions(Options));
         if (Suggested)
         {
             Check(Dialog->SetFileName(Suggested->c_str()));
         }
-        if (Closing)
+        for (;;)
         {
-            return {};
+            if (Closing)
+            {
+                return {};
+            }
+            const auto Result = Dialog->Show(Owner);
+            TraceStartup("file.picker.show.return");
+            if (Result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            {
+                return {};
+            }
+            Check(Result);
+            ComPtr<IShellItem> Item;
+            Check(Dialog->GetResult(Item.GetAddressOf()));
+            PWSTR Path = nullptr;
+            Check(Item->GetDisplayName(SIGDN_FILESYSPATH, &Path));
+            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> Owned(Path, CoTaskMemFree);
+            std::filesystem::path Selected(Owned.get());
+            if (NewFileOnly)
+            {
+                std::error_code Error;
+                if (std::filesystem::exists(Selected, Error) || Error)
+                {
+                    MessageBoxW(Owner,
+                        Error ? L"无法访问这个位置，请选择其他文件夹。" : L"同名文件已存在，请换一个文件名再保存。",
+                        L"PaperKite", MB_OK | MB_ICONWARNING);
+                    continue;
+                }
+            }
+            return Selected;
         }
-        const auto Result = Dialog->Show(Owner);
-        TraceStartup("file.picker.show.return");
-        if (Result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        {
-            return {};
-        }
-        Check(Result);
-        ComPtr<IShellItem> Item;
-        Check(Dialog->GetResult(Item.GetAddressOf()));
-        PWSTR Path = nullptr;
-        Check(Item->GetDisplayName(SIGDN_FILESYSPATH, &Path));
-        std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> Owned(Path, CoTaskMemFree);
-        return std::filesystem::path(Owned.get());
     }
 
 } // namespace workspace

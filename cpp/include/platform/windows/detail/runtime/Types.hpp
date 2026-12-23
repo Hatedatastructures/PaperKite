@@ -14,6 +14,7 @@
 #include <network/signaling/Control.hpp>
 #include <network/signaling/Hub.hpp>
 #include <network/signaling/TurnTls.hpp>
+#include "AdaptiveBudget.hpp"
 #include "FileTransfer.hpp"
 #include "PortMapping.hpp"
 #include "RichClipboard.hpp"
@@ -64,6 +65,8 @@ namespace lr::windows::runtime
     // The offer is authenticated by the control channel. Old clients ignore these SDP attributes.
     inline constexpr std::string_view LiveVideoAttribute = "a=x-lanremote-video-format:1\r\n";
     inline constexpr std::string_view DamageAttribute = "a=x-paperkite-damage:1\r\n";
+    // V1 stays available to older viewers. A new viewer must explicitly opt in via StreamPerfControl.
+    inline constexpr std::string_view TileAttribute = "a=x-paperkite-tiles:1\r\n";
     inline constexpr std::string_view VideoProbeAttribute = "a=x-lanremote-video-probe:1\r\n";
     inline constexpr std::string_view DisplayRestartAttribute = "a=x-lanremote-display-restart:1\r\n";
     inline constexpr std::string_view DirectVideoOfferPrefix = "a=x-lanremote-direct-video:";
@@ -183,6 +186,8 @@ namespace lr::windows::runtime
         unsigned InputTarget = 0;
         bool RefreshDisplayStreams = false;
         std::vector<std::pair<unsigned, unsigned>> PendingDisplayRates;
+        // 标签页要求的速率跨视频重协商保留，最小化只临时覆盖这个值。
+        std::map<unsigned, unsigned> DisplayRates;
         std::optional<std::uint8_t> NextStreamPerf;
         auto QueuePerformance() -> void
         {
@@ -427,6 +432,7 @@ namespace lr::windows::runtime
         std::optional<ViewerPreviousVideo> Rollback;
         std::string RestoreReason;
         std::optional<AdaptiveQuality> Adaptation;
+        std::optional<AdaptiveBudget> Budget;
         bool Audio = false;
         bool Clipboard = false;
         bool Files = false;
@@ -486,6 +492,8 @@ namespace lr::windows::runtime
         std::size_t TotalCount = 2;
         std::optional<Clock::time_point> MissingRtpSince;
         bool MainStreamThrottled = false;
+        bool TileUpdates = false;
+        std::map<unsigned, unsigned> AppliedRates;
         bool LoadScreenModes = false;
         bool LoadScreenScales = false;
         Clock::time_point Stamp{};

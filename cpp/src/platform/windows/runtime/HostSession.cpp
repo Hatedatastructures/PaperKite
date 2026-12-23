@@ -335,6 +335,7 @@ namespace lr::windows
                 }
                 const bool LiveVideo = Extended && Endpoint->CanChangeVideoFormat();
                 // Keep existing SDP suffixes last. Older receivers ignore the unrecognized SDP attribute.
+                Offer += runtime::TileAttribute;
                 Offer += runtime::DamageAttribute;
                 const bool ScreenModesSupported = Wire->NativeSession() && Workspace &&
                     Request.ListDisplays && !Options.TestPattern;
