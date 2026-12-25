@@ -203,6 +203,9 @@ namespace lr::windows
         const auto Lifetime = Self->shared_from_this();
         switch (Message)
         {
+        case WM_SETFOCUS:
+            DisableSurfaceIme(Hwnd);
+            return 0;
         case WM_INPUTLANGCHANGE:
             DisableSurfaceIme(Hwnd);
             return 0;
@@ -230,23 +233,30 @@ namespace lr::windows
             }
             break;
         case WM_POINTERCAPTURECHANGED:
-            if (Self->Touch.Contains(GET_POINTERID_WPARAM(WParam)))
+        {
+            const auto Pid = GET_POINTERID_WPARAM(WParam);
+            if (Self->Touch.Contains(Pid) || Self->HasActiveNativeTouch())
             {
-                Self->Release();
+                Self->ReleaseTouchOnly(Pid);
                 return 0;
             }
             break;
+        }
         case WM_POINTERLEAVE:
-            if (!IS_POINTER_INRANGE_WPARAM(WParam) && Self->Touch.Contains(GET_POINTERID_WPARAM(WParam)))
+        {
+            const auto Pid = GET_POINTERID_WPARAM(WParam);
+            if (!IS_POINTER_INRANGE_WPARAM(WParam) &&
+                (Self->Touch.Contains(Pid) || Self->HasActiveNativeTouch()))
             {
-                Self->Release();
+                Self->ReleaseTouchOnly(Pid);
                 return 0;
             }
             break;
+        }
         case WM_SETCURSOR:
             if (LOWORD(LParam) == HTCLIENT && !Self->PanelOpen && !Self->ExternalPanelOpen)
             {
-                if (Self->LastInputTouch || Self->GameMouseLocked)
+                if (Self->LastInputTouch)
                 {
                     SetCursor(nullptr);
                 }
@@ -255,13 +265,6 @@ namespace lr::windows
                     SetCursor(Self->ResolveRemoteCursor());
                 }
                 return TRUE;
-            }
-            break;
-        case WM_INPUT:
-            if (Self->GameMouseLocked)
-            {
-                Self->HandleRawMouseInput(LParam);
-                return 0;
             }
             break;
         case WM_CAPTURECHANGED:
@@ -790,6 +793,12 @@ namespace lr::windows
         case WM_ERASEBKGND:
             Self->PaintWindowBackground(Hwnd, reinterpret_cast<HDC>(WParam));
             return TRUE;
+        case WM_CLIPBOARDUPDATE:
+            if (Self->Ready && Self->ClipboardSync && Self->Callbacks.ClipboardChanged)
+            {
+                Self->Callbacks.ClipboardChanged();
+            }
+            return 0;
         case WM_ACTIVATE:
             if (LOWORD(WParam) == WA_INACTIVE)
             {
@@ -808,6 +817,10 @@ namespace lr::windows
             else
             {
                 Self->FocusVideoOrRetry();
+                if (Self->Ready && Self->ClipboardSync && Self->Callbacks.ClipboardChanged)
+                {
+                    Self->Callbacks.ClipboardChanged();
+                }
             }
             return 0;
         case WM_SETFOCUS:
@@ -823,6 +836,10 @@ namespace lr::windows
             Self->RequestClose();
             return 0;
         case WM_NCDESTROY:
+            if (std::exchange(Self->ClipboardListenerRegistered, false))
+            {
+                RemoveClipboardFormatListener(Hwnd);
+            }
             Self->RemoveKeyboardHook();
             Self->WindowHandle.store(nullptr, std::memory_order_release);
             Self->SurfaceHandle.store(nullptr, std::memory_order_release);

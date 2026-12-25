@@ -1,6 +1,7 @@
 #include "DevPreviewHost.hpp"
 #include "GameLibrary.hpp"
 #include "GamepadHost.hpp"
+#include <platform/windows/HostAudioControl.hpp>
 #include "PreviewSnapshot.hpp"
 #include "Runtime/AdaptiveBudget.hpp"
 #include "Runtime/DeviceList.hpp"
@@ -292,7 +293,7 @@ namespace
         Manual.AdaptBitrate = false;
         Check(!runtime::AutoBudgetEligible(Manual) && !runtime::AutoBudgetEligible(QualityPolicy{}),
             "manual bitrate or the default custom policy entered the automatic budget");
-        Check(runtime::CapAutomaticStartKbps(115200, AutomaticQuality, false) == 24000 &&
+        Check(runtime::CapAutomaticStartKbps(115200, AutomaticQuality, false) == 40000 &&
                 runtime::CapAutomaticStartKbps(115200, AutomaticQuality, true) == 115200 &&
                 runtime::CapAutomaticStartKbps(20000, AutomaticQuality, false) == 20000 &&
                 runtime::CapAutomaticStartKbps(115200, Manual, false) == 115200 &&
@@ -329,6 +330,10 @@ namespace
             Fixed.AdaptBitrate = false;
             Check(runtime::ResolveSourceQuality(Wide, Fixed, Source, false, 144, 0).Kbps == 12000,
                 "manual bitrate was changed by the public auto budget");
+            // 核对非 NVIDIA 主机 HEVC 失败时关闭 AllowHevc 能平滑降级至硬件 H.264 而非死循环。
+            const auto NoHevc = runtime::ResolveSourceQuality(
+                Wide, AutomaticQuality, Source, true, 144, 1000000, false);
+            Check(NoHevc.Codec == VideoCodec::H264, "HEVC fallback must descend to H.264");
             std::cout << "automatic budget: public target cap=" << runtime::PublicAutoTargetKbps
                       << " kbps WAN actual=" << Wan.Kbps << " LAN actual=" << Lan.Kbps
                       << " WAN fps=" << Wan.Fps << " LAN fps=" << Lan.Fps
@@ -340,14 +345,15 @@ namespace
         Quiet.TargetFps = 60;
         Quiet.SenderActive = true;
         Quiet.AvailableKbps = 100000;
-        runtime::AdaptiveBudget Budget(24000, Start);
-        Check(Budget.LevelCount() == 4 && Budget.TargetKbps() == 24000 && Budget.Level() == 0,
+        runtime::AdaptiveBudget Budget(40000, Start);
+        Check(Budget.LevelCount() == 3 && Budget.TargetKbps() == 40000 && Budget.FullKbps() == 40000 &&
+                Budget.Level() == 0,
             "automatic budget levels");
-        for (int Tick = 0; Tick < 8; ++Tick)
+        for (int Tick = 0; Tick < 10; ++Tick)
         {
             Check(!Budget.Sample(Quiet, Start + std::chrono::seconds(Tick)), "warmup changed budget");
         }
-        Clock::time_point Cursor = Start + std::chrono::seconds(7);
+        Clock::time_point Cursor = Start + std::chrono::seconds(9);
         const auto Until = [&](const runtime::BudgetSample& Sample, int Limit)
             -> std::optional<runtime::BudgetChange>
         {
@@ -362,77 +368,75 @@ namespace
             return std::nullopt;
         };
         const auto First = Until(Quiet, 20);
-        Check(First && First->Kbps == 18000 && !First->Restored, "first low-activity step");
+        Check(First && First->Kbps == 32000 && !First->Restored, "first low-activity step");
         const auto Second = Until(Quiet, 20);
-        Check(Second && Second->Kbps == 12000 && !Second->Restored, "second low-activity step");
-        const auto Third = Until(Quiet, 20);
-        Check(Third && Third->Kbps == 6000 && !Third->Restored, "third low-activity step");
-        Check(!Until(Quiet, 30), "budget stepped below its floor");
+        Check(Second && Second->Kbps == 26000 && !Second->Restored, "second low-activity step");
+        Check(!Until(Quiet, 30), "budget stepped below its 65 percent clarity floor");
 
         auto Busy = Quiet;
-        Busy.ActiveFps = 60.0;
-        Busy.AvailableKbps = 8000;
-        Check(!Until(Busy, 20), "restore ignored the available-bandwidth boundary");
+        Busy.ActiveFps = 15.0; // 25% activity >= 18% BusyRatio
+        Busy.AvailableKbps = 20000;
+        Check(!Until(Busy, 10), "restore ignored the available-bandwidth boundary");
         Busy.AvailableKbps = 0;
-        const auto Restored = Until(Busy, 20);
-        Check(Restored && Restored->Kbps == 12000 && Restored->Restored,
-            "unknown available feedback blocked restore");
-        const auto RestoredAgain = Until(Busy, 20);
-        Check(RestoredAgain && RestoredAgain->Kbps == 18000 && RestoredAgain->Restored,
-            "gradual restore step");
-        const auto Full = Until(Busy, 20);
-        Check(Full && Full->Kbps == 24000 && Full->Restored && Budget.Level() == 0,
-            "automatic budget restored its ceiling");
+        const auto Restored = Until(Busy, 5);
+        Check(Restored && Restored->Kbps == 40000 && Restored->Restored && Budget.Level() == 0,
+            "busy activity did not restore full ceiling promptly");
         Check(!Until(Busy, 6), "budget rose above its ceiling");
 
         // 从后台恢复后，之前的低活动样本不应跨过采样空窗触发降档。
-        Check(!Until(Quiet, 4), "short low activity lowered bitrate");
+        Check(!Until(Quiet, 9), "short low activity lowered bitrate");
         Cursor += std::chrono::seconds(30);
-        Check(!Until(Quiet, 3), "pause counted as uninterrupted activity");
-        Check(Until(Quiet, 4).has_value(), "quiet activity did not resume after the pause");
-        Busy.AvailableKbps = 29999;
+        Check(!Until(Quiet, 9), "pause counted as uninterrupted activity");
+        Check(Until(Quiet, 5).has_value(), "quiet activity did not resume after the pause");
+        Busy.AvailableKbps = 49999;
         Check(!Until(Busy, 4), "restore exceeded the 80 percent ceiling");
-        Busy.AvailableKbps = 30000;
+        Busy.AvailableKbps = 50000;
         const auto Capped = Until(Busy, 4);
-        Check(Capped && Capped->Kbps == 24000, "a capped connection could not restore its initial target");
+        Check(Capped && Capped->Kbps == 40000, "a capped connection could not restore its initial target");
 
-        Budget.Rebase(18000, Cursor);
-        Check(Budget.TargetKbps() == 18000 && Budget.Level() == 0 && Budget.LevelCount() == 4,
+        Budget.Rebase(20000, Cursor);
+        Check(Budget.TargetKbps() == 20000 && Budget.FullKbps() == 20000 && Budget.Level() == 0 &&
+                Budget.LevelCount() == 3,
             "adaptive downgrade did not rebase the budget");
         const auto Rebased = Until(Quiet, 20);
-        Check(Rebased && Rebased->Kbps == 13500, "rebased budget kept the old ceiling");
+        Check(Rebased && Rebased->Kbps == 16000, "rebased budget kept the old ceiling");
 
-        runtime::AdaptiveBudget Band(24000, Start);
+        runtime::AdaptiveBudget Band(40000, Start);
         auto Middle = Quiet;
-        Middle.ActiveFps = 18.0;
+        Middle.ActiveFps = 7.2; // 12% inside narrow [8%, 18%) hysteresis band
         for (int Tick = 0; Tick < 60; ++Tick)
         {
             Check(!Band.Sample(Middle, Start + std::chrono::seconds(Tick)), "hysteresis band moved");
         }
-        runtime::AdaptiveBudget Silent(24000, Start);
+        runtime::AdaptiveBudget Silent(40000, Start);
         auto Inactive = Quiet;
         Inactive.SenderActive = false;
         for (int Tick = 0; Tick < 60; ++Tick)
         {
             Check(!Silent.Sample(Inactive, Start + std::chrono::seconds(Tick)), "static dedup moved budget");
         }
-        runtime::AdaptiveBudget Pressured(24000, Start);
-        for (int Tick = 0; Tick < 13; ++Tick)
+        runtime::AdaptiveBudget Pressured(40000, Start);
+        for (int Tick = 0; Tick < 18; ++Tick)
         {
             Check(!Pressured.Sample(Quiet, Start + std::chrono::seconds(Tick)), "quiet pressure prefix");
         }
         auto Pressed = Quiet;
         Pressed.Pressure = true;
-        Check(!Pressured.Sample(Pressed, Start + std::chrono::seconds(13)),
+        Check(!Pressured.Sample(Pressed, Start + std::chrono::seconds(18)),
             "pressure did not clear quiet timer");
-        for (int Tick = 14; Tick < 19; ++Tick)
+        for (int Tick = 19; Tick < 29; ++Tick)
         {
             Check(!Pressured.Sample(Quiet, Start + std::chrono::seconds(Tick)),
                 "pressure did not reset quiet timer");
         }
-        const auto PressuredStep = Pressured.Sample(Quiet, Start + std::chrono::seconds(19));
-        Check(PressuredStep && PressuredStep->Kbps == 18000, "quiet decay after pressure");
+        const auto PressuredStep = Pressured.Sample(Quiet, Start + std::chrono::seconds(29));
+        Check(PressuredStep && PressuredStep->Kbps == 32000, "quiet decay after pressure");
         Check(runtime::AdaptiveBudget(500, Start).LevelCount() == 1, "floor-only budget must be inert");
+        // L1.6: 排队超过 50ms 立即触发降档（无需等待 QuietDelay 10 秒）
+        runtime::AdaptiveBudget QueueBudget(40000, Start);
+        const auto QueueSpike = QueueBudget.Sample({40000, 60.0, 60, true, false, 65.0}, Start + 12s);
+        Check(QueueSpike.has_value() && !QueueSpike->Restored && QueueSpike->Kbps < 40000,
+            "queue delay >50ms must immediately step down bitrate");
     }
 
     auto CheckMediaProgress()
@@ -591,6 +595,30 @@ try
     const auto ClearedState = Pads.Slot(1);
     Check(!ClearedState.Connected && ClearedState.Buttons == 0 && ClearedState.LeftStickX == 0,
         "gamepad release-all clears stuck inputs");
+
+    // V2.2: deadzone zeroing & rumble callback teardown safety
+    Pads.SetDeadzone(2400u);
+    Pads.Apply({InputKind::Gamepad, static_cast<std::uint16_t>((0u << 8) | 1u), 1000u});
+    Check(Pads.Slot(0).LeftStickX == 0, "deadzone must zero small stick drift");
+    Pads.Apply({InputKind::Gamepad, static_cast<std::uint16_t>((0u << 8) | 1u), 32767u});
+    Check(Pads.Slot(0).LeftStickX == 32767, "deadzone must keep full deflection");
+    Pads.SetDeadzone(0u);
+    Pads.SetRumbleCallback([](const GamepadRumble&) {});
+    Pads.SetRumbleCallback({});
+    Pads.ReleaseAll();
+
+    // V1.5: Host audio mute isolation status naming & AudioDeviceWatcher RAII safety
+    Check(EvaluateHostMuteIsolation(false) == HostMuteIsolationStatus::Disabled,
+        "disabled mute isolation must report Disabled");
+    Check(std::string_view(HostMuteIsolationName(HostMuteIsolationStatus::Disabled)) == "disabled" &&
+            std::string_view(HostMuteIsolationName(HostMuteIsolationStatus::ActiveVirtualEndpoint)) ==
+                "active_virtual_endpoint" &&
+            std::string_view(HostMuteIsolationName(HostMuteIsolationStatus::RequiresVirtualAudioEndpoint)) ==
+                "requires_virtual_audio_endpoint",
+        "HostMuteIsolationName mismatch");
+    {
+        AudioDeviceWatcher Watcher([] {});
+    }
 
     // T08: DevPreviewHost loopback restriction, TTL expiry & instant revoke
     DevPreviewHost PreviewHost;

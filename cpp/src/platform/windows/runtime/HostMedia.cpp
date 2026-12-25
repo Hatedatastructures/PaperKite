@@ -68,7 +68,7 @@ namespace lr::windows
             {
                 co_return *Text;
             }
-            co_await runtime::Pause(std::chrono::milliseconds(2));
+            co_await runtime::Pause(std::chrono::milliseconds(1));
         }
         throw std::runtime_error("WebRTC ICE gathering timed out");
     }
@@ -88,12 +88,12 @@ namespace lr::windows
                 {
                     co_return;
                 }
-                // 仅对双端已建好有序通道却收不到首帧的独立视频端口缩短等待。
+                // 仅对双端已建好有序通道却收不到首帧的独立视频端口缩短等待（250ms，留足 10x 余量同时压缩切路恢复至 ≤1s）。
                 if (WatchDirectVideo)
                 {
                     if (!VideoDeadline)
                     {
-                        VideoDeadline = Clock::now() + std::chrono::milliseconds(1800);
+                        VideoDeadline = Clock::now() + std::chrono::milliseconds(250);
                     }
                     else if (Clock::now() >= *VideoDeadline)
                     {
@@ -105,7 +105,7 @@ namespace lr::windows
             {
                 VideoDeadline.reset();
             }
-            co_await runtime::Pause(std::chrono::milliseconds(2));
+            co_await runtime::Pause(std::chrono::milliseconds(1));
         }
         throw std::runtime_error("timed out waiting for video or input channel");
     }

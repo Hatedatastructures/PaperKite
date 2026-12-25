@@ -55,12 +55,17 @@ namespace lr::windows::runtime
         {
             return;
         }
+        const bool IsDirectPointer = Event.Kind == InputKind::Touch || Event.Kind == InputKind::Pen ||
+            Event.Kind == InputKind::PenPressure;
         if (Target_ != DisplayId)
         {
-            Injector_.ReleaseAll();
-            if (Observer_)
+            if (!IsDirectPointer)
             {
-                Observer_({InputKind::Release});
+                Injector_.ReleaseAll();
+                if (Observer_)
+                {
+                    Observer_({InputKind::Release});
+                }
             }
             Target_ = DisplayId;
             MoveBlocked_ = false;
@@ -254,6 +259,11 @@ namespace lr::windows
                 Route = FastRoute.Send(*FastInputActiveSender, Event, Display);
                 if (Route.Sent)
                 {
+                    if (Event.Kind == InputKind::Move)
+                    {
+                        std::erase_if(PendingInput, [Display](const QueuedInput& Item)
+                            { return Item.Display == Display && Item.Event.Kind == InputKind::Move; });
+                    }
                     return;
                 }
             }
@@ -368,6 +378,10 @@ namespace lr::windows
             }
             if (Result == media::InputSendResult::Sent)
             {
+                if (Options.TestPattern && Options.TestMotionDispatch && Event.Kind == InputKind::Move)
+                {
+                    Options.TestMotionDispatch(Event.A);
+                }
                 Result = Active->Media->Send(Event);
             }
             if (Result == media::InputSendResult::Sent)

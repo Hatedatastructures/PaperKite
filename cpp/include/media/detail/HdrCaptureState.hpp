@@ -158,9 +158,9 @@ namespace lr::media
         CaptureState(const CaptureState&) = delete;
         std::atomic<bool> DynamicSaver{false};
         std::uint64_t CaptureSequence = 0;
-        std::mutex MoveMutex;
-        std::uint64_t MoveSequence = 0;
-        detail::ScreenMove LastMove;
+        std::mutex DamageMutex;
+        std::uint64_t DamageSequence = 0;
+        detail::CaptureDamage LastDamage;
         CaptureState& operator=(const CaptureState&) = delete;
 
         /** @brief 非阻塞申请一个池内缓冲。借用期间调用方持有 Mutex。 */
@@ -181,6 +181,7 @@ namespace lr::media
             if (!SourceHdr)
                 LastFrame.reset(gst_buffer_ref(Output.get()));
             LastPush = Now;
+            IdleRefineStage = 0;
             return Output.release();
         }
 
@@ -247,6 +248,20 @@ namespace lr::media
         auto StartDxgiThread()
             -> void;
 
+        /** @brief 在 DXGI 采集线程更新系统指针位置与形状（优先 DXGI 原生指针，必要时回退 GetCursorInfo 以兼容虚拟副屏）。 */
+        auto UpdateDxgiCursorLocked(const DXGI_OUTDUPL_FRAME_INFO* FrameInfo, bool AllowGdiFallback)
+            -> bool;
+
+        /** @brief 在 NVENC D3D11 设备上将当前宿主硬件光标合成到输出帧 RTV（仅 CursorVisible 为真时执行）。 */
+        auto DrawDxgiCursorLocked(ID3D11RenderTargetView* TargetRtv,
+            ID3D11ShaderResourceView* CleanDesktopSrv)
+            -> void;
+
+        /** @brief 将最新干净桌面与当前光标合成并提交到 appsrc（用于光标仅移动而桌面静止的无线副屏刷新）。 */
+        [[nodiscard]] auto SubmitCleanSlotWithCursorLocked(std::size_t Slot, std::uint64_t WaitFenceVal,
+            Clock::time_point Now, std::chrono::nanoseconds GatePeriod, bool AdvanceClock)
+            -> GstBuffer*;
+
         /** @brief 停止并回收 DXGI 采集线程。 */
         auto StopDxgiThread()
             -> void;
@@ -293,6 +308,38 @@ namespace lr::media
         Microsoft::WRL::ComPtr<ID3D11Texture2D> MoveScratch;
         std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> SharedSrcRing;
         std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> SharedDstRing;
+        std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> SharedDstSrv;
+        std::size_t LastSubmittedSlot = 0;
+
+        struct DxgiCursorState
+        {
+            bool DxgiSeen = false;
+            bool Visible = false;
+            POINT Pos{0, 0};
+            UINT Width = 0;
+            UINT Height = 0;
+            POINT Hotspot{0, 0};
+            std::vector<std::uint8_t> RawShape;
+            std::vector<std::uint32_t> BgraPixels;
+            std::vector<std::uint8_t> ModePixels;
+            bool TextureDirty = false;
+            void* CachedGdiCursor = nullptr;
+            bool LastRenderedVisible = false;
+            POINT LastRenderedPos{0, 0};
+            std::uint64_t ShapeRevision = 0;
+            std::uint64_t LastRenderedRevision = 0;
+            Microsoft::WRL::ComPtr<ID3D11VertexShader> Vs;
+            Microsoft::WRL::ComPtr<ID3D11PixelShader> Ps;
+            Microsoft::WRL::ComPtr<ID3D11Buffer> RectCb;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> ColorTex;
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ColorSrv;
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> ModeTex;
+            Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ModeSrv;
+            UINT TexW = 0;
+            UINT TexH = 0;
+            bool ShaderFailed = false;
+        };
+        DxgiCursorState DxgiCursor;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext4> CapCtx4;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext4> NvencCtx4;
         Microsoft::WRL::ComPtr<ID3D11Fence> CapFence;
@@ -307,12 +354,13 @@ namespace lr::media
         RECT CurrentMonitorRect{};
         bool UsesDxgi = false;
         bool DxgiSameAdapter = true;
+        bool DxgiUnrotated = false;
         bool DxgiUseStagingBridge = false;
         bool CanvasInitialized = false;
         bool SeededStaticFrame = false;
         std::atomic_bool DownstreamReady{false};
         gulong DownstreamProbeId = 0;
-        bool CursorVisible = false;
+        std::atomic_bool CursorVisible{false};
         bool SwitchDone = false;
         bool SwitchSucceeded = false;
         bool DxgiInitDone = false;
@@ -321,6 +369,8 @@ namespace lr::media
         std::condition_variable SwitchCv;
         std::atomic<std::uintptr_t> PendingMonitor{0};
         std::atomic_bool ReplayRequested{false};
+        std::atomic_bool InputWakePending{false};
+        std::atomic<std::int64_t> LastInputWakeNs{0};
         std::atomic<unsigned> ThrottleFps{0};
         std::atomic_bool ConstantFps{false};
         EventRegistrationToken Arrived{};
@@ -331,6 +381,7 @@ namespace lr::media
         std::jthread DxgiThread;
         Clock::time_point Next{};
         Clock::time_point LastPush{};
+        std::uint8_t IdleRefineStage = 0;
 
         struct Handler final
             : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,

@@ -22,6 +22,7 @@ namespace lr::windows
         auto& Screen = Current->Display;
         auto& Lease = Ctx.ControlSession.Display;
         auto Stamp = Clock::now();
+        Current->SetHostMedia(Ctx.Endpoint.get());
         auto Previous = Ctx.Endpoint->ReadStats();
         Clock::time_point LastVideoChange{};
         std::optional<Clock::time_point> MediaInterruption;
@@ -50,7 +51,7 @@ namespace lr::windows
             {
                 throw std::runtime_error("local test stopped the control connection");
             }
-            if (!Options.TestPattern && !Current->SecureDesktop)
+            if (!Options.TestPattern)
             {
                 const auto VerifyNow = Clock::now();
                 const bool NeedDisplayRefresh = VerifyNow >= NextDisplayVerify;
@@ -58,30 +59,49 @@ namespace lr::windows
                 {
                     NextDisplayVerify = VerifyNow + std::chrono::seconds(2);
                 }
-                if (!UserDesktopActive())
+                if (!Current->SecureDesktop)
                 {
-                    // 便携版/非服务模式遇到 UAC 或锁屏安全桌面时暂停输入而不踢断会话，
-                    // 待本机切回用户桌面后无缝恢复（安装服务版后可直接操控 UAC）。
-                    if (!Current->Info.InputCovered)
+                    if (!UserDesktopActive())
                     {
-                        Current->Permit->Disable();
-                        Current->Info.InputCovered = true;
-                        Status = "被控端正在显示 UAC 安全桌面或锁屏（安装服务版后可直接操作）";
-                        Update();
+                        // 便携版/非服务模式遇到 UAC 或锁屏安全桌面时暂停输入而不踢断会话，
+                        // 待本机切回用户桌面后无缝恢复（安装服务版后可直接操控 UAC）。
+                        if (!Current->Info.InputCovered)
+                        {
+                            Current->Permit->Disable();
+                            Current->Info.InputCovered = true;
+                            Status = "被控端正在显示 UAC 安全桌面或锁屏（安装服务版后可直接操作）";
+                            Update();
+                        }
+                    }
+                    else
+                    {
+                        if (Current->Info.InputCovered)
+                        {
+                            Current->Info.InputCovered = false;
+                            Current->Permit->Enable(Screen.Bounds);
+                            Status.clear();
+                            Update();
+                        }
+                        if (NeedDisplayRefresh)
+                        {
+                            const auto PrevBounds = Screen.Bounds;
+                            if (runtime::RefreshCaptureDisplay(Screen, Options.TestHdr) &&
+                                Screen.Bounds != PrevBounds)
+                            {
+                                Current->Display = Screen;
+                                Current->Permit->Enable(Screen.Bounds);
+                            }
+                        }
                     }
                 }
-                else
+                else if (NeedDisplayRefresh)
                 {
-                    if (Current->Info.InputCovered)
+                    const auto PrevBounds = Screen.Bounds;
+                    if (runtime::RefreshCaptureDisplay(Screen, Options.TestHdr) &&
+                        Screen.Bounds != PrevBounds)
                     {
-                        Current->Info.InputCovered = false;
+                        Current->Display = Screen;
                         Current->Permit->Enable(Screen.Bounds);
-                        Status.clear();
-                        Update();
-                    }
-                    if (NeedDisplayRefresh)
-                    {
-                        (void)runtime::RefreshCaptureDisplay(Screen, Options.TestHdr);
                     }
                 }
             }
@@ -146,8 +166,19 @@ namespace lr::windows
                     {
                         Current->FastInputRecv = std::make_unique<media::FastInputReceiver>(
                             AsyncRuntime::Shared().IoContext(), Ctx.Local,
-                            [Permit = Current->Permit](Input Event, std::uint16_t DisplayId)
-                            { Permit->HandleForDisplay(Event, DisplayId); },
+                            [Permit = Current->Permit, WeakSess = std::weak_ptr<runtime::Session>(Current)](
+                                Input Event, std::uint16_t DisplayId)
+                            {
+                                Permit->HandleForDisplay(Event, DisplayId);
+                                if (const auto Sess = WeakSess.lock())
+                                {
+                                    std::scoped_lock Guard(Sess->HostMediaMutex);
+                                    if (Sess->HostMedia)
+                                    {
+                                        Sess->HostMedia->NotifyInputActivity();
+                                    }
+                                }
+                            },
                             Ctx.Request.Route != MediaRoute::Lan);
                     }
                     const auto Info = Current->FastInputRecv->OfferInfo();
@@ -424,7 +455,8 @@ namespace lr::windows
             if (Control.Kind == Kind::VideoProbe && Ctx.Extended)
             {
                 const auto Probe = ReadAdvancedConnect(Control.Body,
-                    !Control.Body.empty() && Control.Body.front() == 2 && Ctx.Workspace);
+                    !Control.Body.empty() &&
+                        (Control.Body.front() == 2 || Control.Body.front() == 4) && Ctx.Workspace);
                 if (Probe.Resume || Probe.Route != Ctx.Request.Route || Probe.Audio ||
                     Probe.Clipboard || Probe.Files)
                 {
@@ -482,6 +514,11 @@ namespace lr::windows
                 throw ProtocolError("unexpected control message");
             }
             const auto Stats = Ctx.Endpoint->ReadStats();
+            if (Ctx.CanHideHostCursor)
+            {
+                const bool WantHidden = !Stats.CaptureCursor.value_or(false);
+                (void)Ctx.CursorHider.SetHidden(WantHidden);
+            }
             const auto Now = Clock::now();
             if (Now - Stamp >= runtime::MinimumStatsInterval)
             {

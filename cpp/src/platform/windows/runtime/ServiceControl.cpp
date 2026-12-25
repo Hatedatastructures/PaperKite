@@ -1,4 +1,5 @@
 #include <platform/windows/Runtime.hpp>
+#include <media/LatencyLab.hpp>
 #include "Runtime/State.hpp"
 
 #include <algorithm>
@@ -40,6 +41,11 @@ namespace lr::windows
 
     void DesktopService::SendInputEvent(Input Event, std::uint64_t Generation, unsigned Display)
     {
+        if (media::LatencyLab().Enabled())
+        {
+            media::LatencyLab().Record(media::LatencyStage::T0InputArrival,
+                media::LatencyLab().NextTraceId(), Display, static_cast<std::uint32_t>(Event.Kind));
+        }
         Implementation->EnqueueInput(Event, Generation, Display);
     }
 
@@ -226,6 +232,29 @@ namespace lr::windows
             });
     }
 
+    void DesktopService::NotifyClipboardChanged(std::uint64_t Generation)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Generation]
+            {
+                const auto& Current = Owner->Active;
+                if (!Current || Current->Info.Hosting || Current->Info.Generation != Generation ||
+                    !Current->Ready || Current->Stopped || !Current->Info.ClipboardSupported ||
+                    !Current->Info.ClipboardSync || Current->InputRecoverySince || Owner->LocalInteraction)
+                {
+                    return;
+                }
+                Current->ClipboardPushPending = true;
+                Current->NextRichClipboardPoll = {};
+                Current->NextClipboardSample = {};
+                Current->NextClipboardWake = {};
+                if (Current->QualityWake)
+                {
+                    Current->QualityWake->cancel();
+                }
+            });
+    }
+
     void DesktopService::ClipboardShortcut(std::uint64_t Generation, std::function<void(bool)> ResumePaste)
     {
         const auto Requested = Clock::now();
@@ -244,6 +273,7 @@ namespace lr::windows
                     }
                     return;
                 }
+                Current->LastForegroundAt = Requested;
                 if (Resume)
                 {
                     if (Current->ResumePaste)
@@ -252,11 +282,14 @@ namespace lr::windows
                         return;
                     }
                     Current->ResumePaste = std::move(Resume);
-                    Current->PasteDeadline = Requested + std::chrono::seconds(2);
+                    // 富剪贴板支持大图片与最多 256 MiB 文件拷贝，给予充裕上传屏障防止大文件粘贴被 2 秒超时误取消。
+                    Current->PasteDeadline = Requested + (Current->RichClipboardSupported
+                        ? std::chrono::seconds(15)
+                        : std::chrono::seconds(2));
                 }
                 else
                 {
-                    Current->CopyUntil = Requested + std::chrono::milliseconds(650);
+                    Current->CopyUntil = Requested + std::chrono::milliseconds(900);
                     Current->CopySequence = Sequence;
                 }
                 Current->NextRichClipboardPoll = {};
@@ -442,6 +475,32 @@ namespace lr::windows
             });
     }
 
+    void DesktopService::SetZoomOneToOne(bool Enabled, std::uint64_t Generation)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Enabled, Generation]
+            {
+                const auto& Current = Owner->Active;
+                if (!Current || Current->Info.Hosting || Current->Stopped ||
+                    (Generation && Current->Info.Generation != Generation))
+                {
+                    return;
+                }
+                Current->ZoomOneToOne = Enabled;
+                if (Current->Media)
+                {
+                    Current->Media->SetZoomOneToOne(Enabled);
+                }
+                for (const auto& [Id, Ep] : Current->DisplayEndpoints)
+                {
+                    if (Ep)
+                    {
+                        Ep->SetZoomOneToOne(Enabled);
+                    }
+                }
+            });
+    }
+
     void DesktopService::SetVoiceUplinkEnabled(bool Enabled, std::uint64_t Generation)
     {
         Implementation->Post(
@@ -608,6 +667,29 @@ namespace lr::windows
             });
     }
 
+    void DesktopService::SetMuteHostAudio(bool Enabled)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Enabled]
+            {
+                Owner->Options.MuteHostAudio = Enabled;
+                if (Owner->Active)
+                {
+                    Owner->Active->Info.HostAudioIsolation = EvaluateHostMuteIsolation(Enabled);
+                    Owner->Update();
+                }
+            });
+    }
+
+    void DesktopService::SetGamepadDeadzone(std::uint16_t Threshold)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Threshold]
+            {
+                Owner->Options.GamepadDeadzone = std::min<std::uint16_t>(Threshold, 16000u);
+            });
+    }
+
     void DesktopService::OfferFile(std::filesystem::path Source, std::uint64_t Generation)
     {
         Implementation->Post(
@@ -618,6 +700,20 @@ namespace lr::windows
                     Current->Ready && !Current->Stopped)
                 {
                     Current->Files->Offer(Source);
+                }
+            });
+    }
+
+    void DesktopService::OfferFiles(std::vector<std::filesystem::path> Sources, std::uint64_t Generation)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Sources = std::move(Sources), Generation]() mutable
+            {
+                const auto& Current = Owner->Active;
+                if (Current && Current->Info.Generation == Generation && Current->Files &&
+                    Current->Ready && !Current->Stopped)
+                {
+                    Current->Files->OfferBatch(Sources);
                 }
             });
     }
@@ -720,14 +816,24 @@ namespace lr::windows
                 }
                 if (Clock::now() < Current->SuppressDisplayChangeUntil)
                 {
-                    (void)runtime::RefreshCaptureDisplay(Current->Display);
+                    const auto PrevBounds = Current->Display.Bounds;
+                    if (runtime::RefreshCaptureDisplay(Current->Display) &&
+                        Current->Display.Bounds != PrevBounds && Current->Permit)
+                    {
+                        Current->Permit->Enable(Current->Display.Bounds);
+                    }
                     return;
                 }
+                const auto PrevBounds = Current->Display.Bounds;
                 if (!runtime::RefreshCaptureDisplay(Current->Display))
                 {
                     Owner->CloseSession();
                     Owner->Status = "the capture display mode changed";
                     Owner->Update();
+                }
+                else if (Current->Display.Bounds != PrevBounds && Current->Permit)
+                {
+                    Current->Permit->Enable(Current->Display.Bounds);
                 }
             });
     }

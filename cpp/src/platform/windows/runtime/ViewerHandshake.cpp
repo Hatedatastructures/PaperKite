@@ -327,6 +327,10 @@ namespace lr::windows
             Attempt.Selected.Fps = AcceptedInfo.Fps;
             Attempt.Selected.Kbps = AcceptedInfo.Kbps;
             Attempt.Selected.Color = AcceptedInfo.Color;
+            if (AcceptedInfo.Chroma == VideoChroma::Yuv444)
+            {
+                Attempt.Selected.Chroma = AcceptedInfo.Chroma;
+            }
         }
         BeginViewerAdaptation(Loop, Attempt.Selected);
         Current->MediaResume = AcceptedInfo.Resume;
@@ -487,6 +491,7 @@ namespace lr::windows
             Loop.Rollback.reset();
         }
         Current->Media = Attempt.Endpoint.get();
+        Attempt.Endpoint->SetZoomOneToOne(Current->ZoomOneToOne);
         if (Current->Info.DamageSupported && (Current->QualityPolicy.DataSaver || Current->Info.FullFps))
             Current->QueuePerformance();
         Current->Ready = true;

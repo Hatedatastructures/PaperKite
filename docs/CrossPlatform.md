@@ -1,6 +1,6 @@
 # PaperKite 全平台架构与交互
 
-目标是 Windows、macOS 和 Linux 提供主控与被控，Android 手机和平板、iPhone 和 iPad 先提供主控。各端沿用同一套设备身份、配对和撤销流程。当前 0.6.0 提供 Windows 主控与被控，以及 Ubuntu 24.04 x64 的局域网主控预览。账号与协助可由 Windows 客户端通过两种自建服务使用。[实际验收](Acceptance.md)
+目标是 Windows、macOS 和 Linux 提供主控与被控，Android 手机和平板、iPhone 和 iPad 先提供主控。各端沿用同一套设备身份、配对和撤销流程。当前 0.6.65 提供 Windows 主控与被控（含 DirectLan、LatencyLab、设备能力缓存、`paperkite-cli` 与 CI 回归门禁），以及 Ubuntu 24.04 x64 的局域网主控预览。账号与协助可由 Windows 客户端通过两种自建服务使用。[实际验收](Acceptance.md)
 
 ## 架构选择
 

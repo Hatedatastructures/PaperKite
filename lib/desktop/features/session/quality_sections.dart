@@ -519,6 +519,7 @@ class QualityAdvancedSection extends StatelessWidget {
     required this.LimitNetwork,
     required this.Codec,
     required this.ColorValue,
+    this.Chroma = '420',
     required this.Software,
     required this.Virtual,
     required this.Codecs,
@@ -531,6 +532,7 @@ class QualityAdvancedSection extends StatelessWidget {
     required this.OnBitrateEdited,
     required this.OnCodecChanged,
     required this.OnColorChanged,
+    this.OnTrueColorChanged,
     required this.OnSoftwareChanged,
     required this.OnVirtualChanged,
     required this.OnUseViewportSize,
@@ -546,6 +548,7 @@ class QualityAdvancedSection extends StatelessWidget {
   final bool LimitNetwork;
   final String Codec;
   final String ColorValue;
+  final String Chroma;
   final bool Software;
   final bool Virtual;
   final Set<String> Codecs;
@@ -558,6 +561,7 @@ class QualityAdvancedSection extends StatelessWidget {
   final ValueChanged<String> OnBitrateEdited;
   final ValueChanged<String> OnCodecChanged;
   final ValueChanged<String> OnColorChanged;
+  final ValueChanged<bool>? OnTrueColorChanged;
   final ValueChanged<bool> OnSoftwareChanged;
   final ValueChanged<bool> OnVirtualChanged;
   final VoidCallback OnUseViewportSize;
@@ -684,6 +688,13 @@ class QualityAdvancedSection extends StatelessWidget {
           ],
           OnChanged: Codec == 'h264' ? null : (Value) => OnColorChanged(Value!),
         ),
+        if (OnTrueColorChanged != null && (Q.HasChroma || WindowsBitrate))
+          _Toggle(
+            '真彩 4:4:4（超清文字）',
+            Chroma == '444' && Codec != 'av1' && !Software,
+            OnTrueColorChanged,
+            Detail: '全色度采样，彻底消除红蓝文字发糊（自动使用 H.265 / H.264 硬件编码）',
+          ),
         _Toggle(
           '软件兼容模式',
           Software,

@@ -65,6 +65,7 @@ namespace lr::windows
     {
         ++Current.SyncRevision;
         Current.Info.ClipboardSync = false;
+        Current.ClipboardPushPending = false;
         Current.ObservedLocal.reset();
         Current.ObservedRemote.reset();
         Current.LastSyncedClipboardHash.reset();
@@ -246,6 +247,7 @@ namespace lr::windows
         if (!Current.RichClipboardSupported || !Current.Info.ClipboardSync || !Options.ClipboardOwner ||
             LocalInteraction || !InputDesktopIsDefault())
         {
+            Current.ClipboardPushPending = false;
             co_return;
         }
         const auto Seq = ClipboardSequence();
@@ -255,55 +257,81 @@ namespace lr::windows
         }
         const bool Copying = Now < Current.CopyUntil;
         const bool Foreground = ClipboardForeground(Surface);
-        if ((!Foreground && !Copying) ||
-            (!Current.ResumePaste && !Copying && Now < Current.NextRichClipboardPoll))
+        if (Foreground)
+        {
+            Current.LastForegroundAt = Now;
+        }
+        const bool LocalChanged = Seq != Current.LastClipboardSeq;
+        // 首次 Ctrl+V / Win+V 且尚未同步过任何内容时，主动补推连线前本机已有剪贴板（贴合 UU 远程体验，同时不覆盖未操作前的对端剪贴板）。
+        const bool FirstPastePush = Foreground && Current.ResumePaste && !Current.LastSyncedClipboardHash;
+        const bool WantPush = !Copying && (LocalChanged || FirstPastePush);
+        const bool RecentlyForeground = Current.LastForegroundAt != Clock::time_point{} &&
+            (Now - Current.LastForegroundAt) <= std::chrono::seconds(4);
+        const bool WantPoll = !Current.ResumePaste && (Foreground || Copying || RecentlyForeground);
+
+        if (!WantPush && !WantPoll)
+        {
+            Current.ClipboardPushPending = false;
+            co_return;
+        }
+        if (!WantPush && !Current.ResumePaste && !Copying && !Current.ClipboardPushPending &&
+            Now < Current.NextRichClipboardPoll)
         {
             co_return;
         }
         const auto Revision = Current.SyncRevision;
-        Current.NextRichClipboardPoll = Now + std::chrono::milliseconds(250);
+        Current.ClipboardPushPending = false;
+        Current.NextRichClipboardPoll = Now + std::chrono::milliseconds(100);
 
-        // 用户在远端刚复制时，先等目标程序更新，避免把主控端的旧文本反向推回。
-        if (Foreground && !Copying)
+        // 本机发生复制或选中 Win+V 历史记录时，即使会话窗口尚在后台也立即推送至被控端：
+        // 切回被控窗即可直接 Ctrl+V / 右键粘贴 / 在被控端 Win+V 看到最新条目！
+        if (WantPush)
         {
-            if (Seq != Current.LastClipboardSeq)
+            auto* Owner = Options.ClipboardOwner;
+            const auto Local = co_await AsyncRuntime::CoRunCompute(
+                AsyncRuntime::Shared().ComputePool(),
+                [Owner] { return CaptureRichClipboard(Owner); });
+            if (Current.Stopped || !Current.Info.ClipboardSync || Current.SyncRevision != Revision ||
+                ClipboardSequence() != Seq || Clock::now() < Current.CopyUntil || Local.Busy)
             {
-                auto* Owner = Options.ClipboardOwner;
-                const auto Local = co_await AsyncRuntime::CoRunCompute(
-                    AsyncRuntime::Shared().ComputePool(),
-                    [Owner] { return CaptureRichClipboard(Owner); });
-                if (Current.Stopped || !Current.Info.ClipboardSync || Current.SyncRevision != Revision ||
-                    !ClipboardForeground(Surface) || ClipboardSequence() != Seq ||
-                    Clock::now() < Current.CopyUntil || Local.Busy)
+                co_return;
+            }
+            Current.LastClipboardSeq = Seq;
+            if (Local.TooLarge)
+            {
+                Current.Info.ClipboardResult = ClipboardResult::TooLarge;
+                ++Current.Info.ClipboardRevision;
+                Update();
+                co_return;
+            }
+            if (Local.Kind != ClipboardPayloadKind::Empty &&
+                Current.LastSyncedClipboardHash != Local.Hash)
+            {
+                co_await Current.Wire->Write(
+                    Kind::ClipboardMeta, EncodeClipboardMeta(Local), runtime::WireWait);
+                const auto Ack = co_await Current.Wire->Read(runtime::WireWait);
+                if (Ack.Kind != Kind::ClipboardAck || Ack.Body.size() != 1 || Ack.Body[0] > 1)
                 {
-                    co_return;
+                    throw ProtocolError("invalid clipboard push ack");
                 }
-                Current.LastClipboardSeq = Seq;
-                if (Local.Kind != ClipboardPayloadKind::Empty &&
-                    Current.LastSyncedClipboardHash != Local.Hash)
+                if (Ack.Body[0] == 1)
                 {
-                    co_await Current.Wire->Write(
-                        Kind::ClipboardMeta, EncodeClipboardMeta(Local), runtime::WireWait);
-                    const auto Ack = co_await Current.Wire->Read(runtime::WireWait);
-                    if (Ack.Kind != Kind::ClipboardAck || Ack.Body.size() != 1 || Ack.Body[0] > 1)
+                    co_await SendRichClipboard(*Current.Wire, Local, runtime::WireWait);
+                    Current.LastSyncedClipboardHash = Local.Hash;
+                    if (Current.ResumePaste)
                     {
-                        throw ProtocolError("invalid clipboard push ack");
+                        // 文件/图片刚刚流式发送完成，刷新粘贴截止窗口等待控制通道 Pong 确认写盘生效。
+                        Current.PasteDeadline = Clock::now() + std::chrono::seconds(3);
                     }
-                    if (Ack.Body[0] == 1)
-                    {
-                        co_await SendRichClipboard(*Current.Wire, Local, runtime::WireWait);
-                        Current.LastSyncedClipboardHash = Local.Hash;
-                    }
-                    co_return;
                 }
+                co_return;
             }
         }
 
-        if (Current.ResumePaste && !Copying)
+        if (!WantPoll)
         {
             co_return;
         }
-        // 普通轮询限于前台。刚按下复制键后，短暂允许本次文本回读完成。
         Bytes PollBody;
         if (Current.LastSyncedClipboardHash)
         {
@@ -321,12 +349,16 @@ namespace lr::windows
         {
             co_return;
         }
-        const auto MayApply = [this, &Current, Surface, Seq, Revision, Text = Meta.Kind == ClipboardPayloadKind::Text]
+        // 允许在被控端复制文本/图片/文件后立即 Alt+Tab 切回本机应用粘贴（只要本机剪贴板序列号未被新复制覆盖）。
+        const auto MayApply = [this, &Current, Surface, Seq, Revision]
         {
-            const bool FinishingCopy = Text && Clock::now() < Current.CopyUntil && Seq == Current.CopySequence;
+            const auto CheckNow = Clock::now();
+            const bool FinishingCopy = CheckNow < Current.CopyUntil && Seq == Current.CopySequence;
+            const bool RecentlyActive = Current.LastForegroundAt != Clock::time_point{} &&
+                (CheckNow - Current.LastForegroundAt) <= std::chrono::seconds(4);
             return !Current.Stopped && Current.Info.ClipboardSync && Current.SyncRevision == Revision &&
                 !LocalInteraction && InputDesktopIsDefault() && ClipboardSequence() == Seq &&
-                (ClipboardForeground(Surface) || FinishingCopy);
+                (ClipboardForeground(Surface) || FinishingCopy || RecentlyActive);
         };
         if (Current.LastSyncedClipboardHash == Meta.Hash || !MayApply())
         {

@@ -231,6 +231,45 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
             Service_->ExposeVideo(Gen, TargetId->load(std::memory_order_acquire));
         }
     };
+    SubCb.ZoomOneToOneChanged = [this](bool Enabled)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->SetZoomOneToOne(Enabled, Gen);
+        }
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (SessionUi_.ZoomOneToOne == Enabled)
+                {
+                    return;
+                }
+                SessionUi_.ZoomOneToOne = Enabled;
+                try
+                {
+                    SaveSessionUi(SessionUi_);
+                }
+                catch (const std::exception&)
+                {
+                }
+                if (Viewer_)
+                {
+                    Viewer_->SetPreferences(SessionUi_);
+                }
+                for (const auto& [Id, Sub] : DetachedWindows_)
+                {
+                    static_cast<void>(Id);
+                    if (Sub)
+                    {
+                        Sub->SetPreferences(SessionUi_);
+                    }
+                }
+                if (Wake_)
+                {
+                    Wake_->Post();
+                }
+            });
+    };
     SubCb.ScreenResolution = [this, TargetId](lr::ScreenSize Size)
     {
         PostWorkspaceTask(

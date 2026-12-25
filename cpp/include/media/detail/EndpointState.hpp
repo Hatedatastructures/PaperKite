@@ -348,13 +348,29 @@ namespace lr::media
         std::mutex BitrateMutex;
         std::atomic<unsigned> TargetKbps{0};
         std::atomic<unsigned> DesiredKbps{0};
+        std::atomic<unsigned> ActiveFecPercent{0};
         std::atomic_bool FullFps{false};
         std::atomic_bool FullBitrate{false};
         bool BitrateInBps = false;
+        bool Nvenc = false;
+        std::mutex JitterMutex;
+        GstElement* JitterBuffer = nullptr;
+        unsigned JitterLatencyMs = 5;
+        unsigned JitterCleanStreak = 0;
+#ifdef _WIN32
+        // 仅在采集 Pad 回调线程串行读写：检测滚屏/切窗等连续运动停稳后的静止补清帧。
+        std::uint64_t LastMotionOffset = GST_BUFFER_OFFSET_NONE;
+        unsigned MotionBurstFrames = 0;
+        Clock::time_point LastMotionFrame{};
+        Clock::time_point LastIdleRefine{};
+        bool PendingIdleRefine = false;
+#endif
         std::atomic<unsigned> AvailableBps{0};
         std::shared_ptr<detail::NetworkMeasurements> NetworkStats =
             std::make_shared<detail::NetworkMeasurements>();
         std::uint64_t LastSampledLost = 0;
+        std::uint64_t LastSampledBytes = 0;
+        double WebRtcMinRttMs = 999.0;
         Clock::time_point NextStats{};
 
 #ifdef _WIN32

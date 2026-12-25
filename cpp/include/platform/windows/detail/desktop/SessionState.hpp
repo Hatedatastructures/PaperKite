@@ -127,11 +127,12 @@ namespace lr::windows
         detail::PointerMoves Moves;
         Clock::time_point LastChartUpdate{};
         TouchGesture Touch;
+        std::array<std::optional<UINT32>, 10> NativeTouchSlots{};
+        bool NativePenActive = false;
         bool Trackpad = false;
         bool RelativePointer = false;
-        bool GameMouseLocked = false;
-        bool RawMouseRegistered = false;
         bool LastInputTouch = false;
+        bool ClipboardListenerRegistered = false;
         std::optional<bool> CaptureCursorVisible;
         UINT_PTR InputEpoch = 1;
         bool InputTouched = false;
@@ -258,6 +259,16 @@ namespace lr::windows
             -> bool;
         [[nodiscard]] auto ActiveVideoSize() const
             -> std::pair<unsigned, unsigned>;
+        [[nodiscard]] auto ActiveVideoViewport(RECT Bounds, unsigned SourceW, unsigned SourceH) const noexcept
+            -> Rect
+        {
+            const Rect Client{0, 0, static_cast<int>(Bounds.right), static_cast<int>(Bounds.bottom)};
+            if (Preferences.ZoomOneToOne && SourceW > 0 && SourceH > 0)
+            {
+                return detail::ComputeDocumentViewport(Client, SourceW, SourceH, true, 32767, 32767);
+            }
+            return FitVideo(Client, SourceW, SourceH);
+        }
         auto FitInitialWindow()
             -> void;
         auto Child(const wchar_t* Cls, const wchar_t* Label, DWORD Style, unsigned Id,
@@ -431,8 +442,10 @@ namespace lr::windows
             -> HCURSOR;
         auto ApplyRemoteCursor(CursorShapeId Shape)
             -> void;
-        auto SetGameMouseLock(bool Locked)
+        auto ReleaseTouchOnly(std::optional<UINT32> OnlyPointerId = std::nullopt)
             -> void;
+        [[nodiscard]] auto HasActiveNativeTouch() const noexcept
+            -> bool;
         auto Release(bool NotifyPeer = true)
             -> void;
         auto FlushMove()
@@ -455,8 +468,6 @@ namespace lr::windows
             -> bool;
         [[nodiscard]] auto Position(int X, int Y, bool ClampToVideo = false) const
             -> std::optional<Input>;
-        auto HandleRawMouseInput(LPARAM LParam)
-            -> void;
         auto HandleWheel(UINT Message, WPARAM WParam, LPARAM LParam)
             -> bool;
         auto HandleTouch(UINT Message, WPARAM Param)

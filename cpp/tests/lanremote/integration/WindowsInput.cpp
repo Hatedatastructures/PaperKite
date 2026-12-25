@@ -680,7 +680,7 @@ try
     Check(Injector.Apply(Down, SecondScreen, &IntegrityBlocked) && !IntegrityBlocked &&
             Injector.Apply(Up, SecondScreen),
         "normal-window input did not resume after the integrity restriction");
-    // 验证游戏沉浸模式的原始相对鼠标位移直接注入原生 MOUSEEVENTF_MOVE（不带绝对坐标与边界夹紧）。
+    // 验证原始相对鼠标位移直接注入原生 MOUSEEVENTF_MOVE（不带绝对坐标与边界夹紧）。
     const auto BeforeRawMove = Calls.size();
     Check(Injector.Apply({InputKind::RawRelativeMove, static_cast<std::uint16_t>(-120), 45}, SecondScreen) &&
             Calls.size() == BeforeRawMove + 1 && Calls.back().size() == 1 &&

@@ -128,6 +128,7 @@ namespace workspace
             {"color", Quality.Color == lr::VideoColor::Hdr10         ? "hdr10"
                         : Quality.Color == lr::VideoColor::Automatic ? "automatic"
                                                                      : "sdr"},
+            {"chroma", Quality.Chroma == lr::VideoChroma::Yuv444 ? "444" : "420"},
             {"virtualDisplay", Quality.VirtualDisplay},
             {"software", Quality.Software},
             {"sizeMode", Policy.SizeMode == lr::VideoSizeMode::Viewport   ? "viewport"
@@ -202,6 +203,18 @@ namespace workspace
             else
             {
                 throw std::runtime_error("请选择自动、SDR 或 HDR10。");
+            }
+        }
+        const auto Chroma = Text(Args, "chroma");
+        if (!Chroma.empty())
+        {
+            if (Chroma == "444")
+            {
+                Current.Chroma = lr::VideoChroma::Yuv444;
+            }
+            else if (Chroma == "420")
+            {
+                Current.Chroma = lr::VideoChroma::Yuv420;
             }
         }
         if (Current.Codec == lr::VideoCodec::H264 && Current.Color != lr::VideoColor::Sdr)
@@ -295,6 +308,7 @@ namespace workspace
             {"size", static_cast<std::int64_t>(File.Total)},
             {"completed", static_cast<std::int64_t>(File.Transferred)},
             {"kbps", static_cast<int>(File.Kbps)},
+            {"queuedCount", static_cast<int>(File.QueuedCount)},
             {"incoming", File.Phase == lr::FilePhase::Incoming || File.Phase == lr::FilePhase::Receiving},
         });
     }
@@ -378,6 +392,9 @@ namespace workspace
             {"panelF8", Prefs.PanelWithF8},
             {"closeF9", Prefs.CloseWithF9},
             {"exitF10", Prefs.ExitWithF10},
+            {"zoomOneToOne", Prefs.ZoomOneToOne},
+            {"followCursorPan", Prefs.FollowCursorPan},
+            {"touchTargetFps", static_cast<int>(Prefs.TouchTargetFps)},
         });
     }
 

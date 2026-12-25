@@ -85,6 +85,7 @@ namespace lr::windows::detail
     inline constexpr unsigned TrueColorId = 191;
     inline constexpr unsigned VoiceMicId = 192;
     inline constexpr unsigned FullFpsId = 193;
+    inline constexpr unsigned ZoomOneToOneId = 196;
 
     // 协议最多报告 16 档，前五档直接显示，剩余档位沿用三级菜单。
     inline constexpr unsigned InlineScales = 5;

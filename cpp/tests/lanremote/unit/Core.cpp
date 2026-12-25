@@ -417,6 +417,57 @@ try
             !MissingCapabilityHint(CapabilityFlag::PrivacyScreen).empty(),
         "capability intersection and missing-capability hint");
 
+    // D5: BuildHostCapabilities strictly reflects actual enabled features and never fakes WOL
+    const auto MinimalHostCaps = BuildHostCapabilities({});
+    Check(HasCapability(MinimalHostCaps, CapabilityFlag::DesktopControl) &&
+            HasCapability(MinimalHostCaps, CapabilityFlag::ViewOnly) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::MultiDisplay) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::VirtualDisplay) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::Gamepad) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::WakeOnLan) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::TeamJobs) &&
+            !HasCapability(MinimalHostCaps, CapabilityFlag::SyncBroadcast),
+        "minimal host capabilities never advertise unimplemented bits");
+    HostCapabilityInputs AllEnabled{};
+    AllEnabled.Files = true;
+    AllEnabled.FileResume = true;
+    AllEnabled.Terminal = true;
+    AllEnabled.TerminalSpectator = true;
+    AllEnabled.RichClipboard = true;
+    AllEnabled.MultiDisplay = true;
+    AllEnabled.VirtualDisplay = true;
+    AllEnabled.PrivacyScreen = true;
+    AllEnabled.Gamepad = true;
+    AllEnabled.GameLibrary = true;
+    AllEnabled.PreviewWall = true;
+    AllEnabled.DevPreview = true;
+    AllEnabled.AudioUplink = true;
+    const auto FullHostCaps = BuildHostCapabilities(AllEnabled);
+    Check(HasCapability(FullHostCaps, CapabilityFlag::Files) &&
+            HasCapability(FullHostCaps, CapabilityFlag::FileResume) &&
+            HasCapability(FullHostCaps, CapabilityFlag::VirtualDisplay) &&
+            HasCapability(FullHostCaps, CapabilityFlag::Gamepad) &&
+            HasCapability(FullHostCaps, CapabilityFlag::AudioUplink) &&
+            !HasCapability(FullHostCaps, CapabilityFlag::WakeOnLan) &&
+            !HasCapability(FullHostCaps, CapabilityFlag::TeamJobs) &&
+            !HasCapability(FullHostCaps, CapabilityFlag::SyncBroadcast),
+        "full host capabilities never advertise WakeOnLan");
+    HostCapabilityInputs ManagedNoDrivers{};
+    ManagedNoDrivers.Files = true;
+    ManagedNoDrivers.FileResume = false;
+    ManagedNoDrivers.MultiDisplay = true;
+    ManagedNoDrivers.VirtualDisplay = false;
+    ManagedNoDrivers.Gamepad = false;
+    const auto ManagedCaps = BuildHostCapabilities(ManagedNoDrivers);
+    Check(HasCapability(ManagedCaps, CapabilityFlag::Files) &&
+            HasCapability(ManagedCaps, CapabilityFlag::MultiDisplay) &&
+            !HasCapability(ManagedCaps, CapabilityFlag::FileResume) &&
+            !HasCapability(ManagedCaps, CapabilityFlag::VirtualDisplay) &&
+            !HasCapability(ManagedCaps, CapabilityFlag::Gamepad) &&
+            !HasCapability(ManagedCaps, CapabilityFlag::PrivacyScreen) &&
+            !HasCapability(ManagedCaps, CapabilityFlag::WakeOnLan),
+        "managed host without virtual drivers reports accurate capabilities");
+
     // 顶配虚拟屏控制协议往返校验：8K@240Hz 创建、兼容 1 字节旧式 Remove 及 3 字节精准 TargetId Remove。
     {
         const auto Create8k = ReadDisplayCommand(MakeDisplayCommand({DisplayAction::Create, 7680, 4320, 240, 0}));

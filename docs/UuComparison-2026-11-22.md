@@ -9,7 +9,7 @@
 | 三个运行包及源码包 | 外部 SHA-256 和 ZIP CRC 均通过。桌面、Windows 服务、Linux 服务分别核验了包内 412、31、63 个文件的 SHA-256。源码包的 299 个文件与对应工作区文件逐字节一致。[校验清单](../dist/SHA256SUMS-0.4.0.txt) · [复查结果](../out/audit-uu-2026-11-22-f4bb3db6/audit-facts.json) |
 | Windows 应用 | 从 0.4.0 ZIP 复跑设备页、搜索、固定、备注、重试和 0.3.0 配置升级。复跑 CTest 5/5。实际双 WinUI 进程的配对、桌面、文件、权限撤销有发行验收记录。0.3.0 与 0.4.0 混合媒体会话待测。[本次界面日志](../out/audit-uu-2026-11-22-f4bb3db6/workspace.log) · [CTest](../out/audit-uu-2026-11-22-f4bb3db6/ctest.log) · [双应用记录](Evidence/0.4.0/paired-apps.json) |
 | 自建服务 | 校验后从 Windows 服务包复跑 7 项，覆盖证书不匹配、准入、直连、两种中继、自动回退和服务重启。Linux 发行验收已从 ZIP 离线启动 Compose，对两个隔离 NAT 后的测试端做了 UDP 和仅 TCP 443 的双向收发。实际跨运营商线路仍待测。[Windows 复跑](../out/audit-uu-2026-11-22-f4bb3db6/hub-release.log) · [Linux 发行记录](Evidence/0.4.0/compose-release.log) |
-| 尚未验收 | 两台真机断外网冷启动发现与控制、独立有线与 Wi-Fi 样本、真机长时办公、干净 Windows、管理员服务安装和卸载、200% DPI、多个实屏、签名虚拟屏驱动、物理 HDR、原生高刷 8K、外部输入到屏幕测量。[环境和待验收条件](Acceptance.md#实机验收条件) |
+| 尚未验收 | 两台真机断外网冷启动发现与控制、独立有线与 Wi-Fi 样本、真机长时办公、干净 Windows、管理员服务安装和卸载、200% DPI、多个实屏、兼容虚拟屏驱动、物理 HDR、原生高刷 8K、外部输入到屏幕测量。[环境和待验收条件](Acceptance.md#实机验收条件) |
 
 **LanRemote 不使用 Qt。** 桌面程序用 C++20。设备页、配对和设置使用 Windows App SDK、WinUI 3 XAML、C++/WinRT。会话窗口使用 Win32 HWND，D3D11 负责呈现，GStreamer 和 WebRTC 负责媒体与键鼠通道。工程设置了 `UseWinUI`，本次检查的发行包包含 `Microsoft.ui.xaml.dll`，所有列出的二进制导入和包内 DLL 中均无 Qt。界面重做可以沿用这套原生架构，保持会话窗口的焦点边界和视频输出路径。旧 WinUI 工程为当时的源码，现已归档 · [会话窗口](../cpp/src/platform/windows/desktop/SessionWindow.cpp) · [包检查](../out/audit-uu-2026-11-22-f4bb3db6/audit-facts.json) · [微软 WinUI 3 文档](https://learn.microsoft.com/en-us/windows/apps/winui/winui3/)
 
@@ -27,7 +27,7 @@ UU 列按网易官网、帮助教程、App Store 开发者说明和 11 月 19 �
 | 外网中断后的局域网 | 设计上无需产品账号、互联网或中继。局域网使用同子网 IPv4 设备直连和 host ICE，当前同机路径通过。双机 DNS-SD 和断外网冷启动待测。 | 官方常规入口以同账号登录和设备可达为前提。公开资料未确认无互联网时能冷启动、发现并完成首次连接。[LanRemote 架构](Architecture.md#身份和局域网) · [UU 连接教程](https://uuyc.163.com/help/20241203/40220_1197651.html) |
 | 公网接入 | 可自建，客户端双出站。需可达公网 IPv4 服务、准入设备证书及可信渠道核对服务指纹。支持 UDP 直连、TURN UDP、TURN TLS。 | 提供托管服务。游戏页称有 300 多个节点机房，会员公告另列全球节点权益。主控通常无需自备公网服务器。LanRemote 的数据路径可自行管理，差距在部署向导、区域选路、接入可用性和真实公网验证。[LanRemote 服务部署](../packaging/servers/Linux/README.md) · [UU 游戏串流](https://uuyc.163.com/games/) · [UU 权益公告](https://uuyc.163.com/blog/20261118-dwdsa.html) |
 | 密钥、同意与撤销 | 初次核对指纹和本地确认。信令与文件是 TLS 1.3，视频/声音用 DTLS-SRTP，键鼠通过 WebRTC DataChannel。DPAPI 保护 Windows 私钥与信任数据。撤销时关闭会话、输入和文件。 | 官方声明端到端加密，公开信息还包括 ISO 管理认证和隐私政策。公开页面不足以判定双方的算法、密钥生命周期或中继信任模型完全一致。LanRemote 可从代码检查协议和本地权限边界。[LanRemote 架构](Architecture.md) · [UU 官网](https://uuyc.163.com/) · [UU 隐私政策](https://uuyc.163.com/contact/20240402/40294_1146067.html) |
-| Windows 安装与运维 | 当前便携包自带依赖，应用 EXE 无 Authenticode 签名。0.3.0 配置继承通过。Windows 服务脚本和 Compose 齐备，尚需管理员安装、升级与卸载实测。 | 有集中下载、常规客户端、协助精简版、帮助与端内诊断入口。LanRemote 缺签名安装器、更新与回滚、驱动随版部署及面向用户的故障报告流程。[UU 下载与帮助](https://uuyc.163.com/help/) · [LanRemote 构建](Build.md) |
+| Windows 安装与运维 | 当前便携包自带依赖。0.3.0 配置继承通过。Windows 服务脚本和 Compose 齐备，尚需管理员安装、升级与卸载实测。 | 有集中下载、常规客户端、协助精简版、帮助与端内诊断入口。LanRemote 缺自动更新与回滚、驱动随版部署及面向用户的故障报告流程。[UU 下载与帮助](https://uuyc.163.com/help/) · [LanRemote 构建](Build.md) |
 | 费用及服务 | 0.4.0 无账号或会员门槛。自建公网服务需运营者承担主机与流量。 | 11 月 19 日公告计划 12 月 1 日上线 VIP/SVIP。免费档公告为 1080p30。VIP 公布最高 4K、144 帧、500 Mbps、HDR、真彩、多屏及虚拟屏等权益，SVIP 增加全球节点。公告是将来生效的权益说明。[UU 官方公告](https://uuyc.163.com/blog/20261118-dwdsa.html) |
 
 ### 显示、外设与工作流
@@ -86,5 +86,5 @@ LanRemote 可复核的测试环境为 Windows 11 build 26300、i9-13900K、RTX 5
 
 1. **让连接路径完整可见。** 首屏能添加设备和管理本机接收。修复裁切、窄窗和焦点。首配时依次呈现发现、核对设备、等待同意、已授权。在干净 Windows 和双机断外网环境验收后再判断日用成熟度。
 2. **先测真实性能和网络长尾。** 对冷启动首帧拆分被控采集、编码、信令与接收解码。双机测量 3 秒目标，重复验证 UDP 中断、TURN 切换和输入释放。公网网络面板增加部署检查及恢复原因。
-3. **把显示能力做成完整操作。** 先拿到签名驱动可用的测试环境和物理 HDR，交付跟随主控尺寸、旋转、黑边处理、虚拟屏删改和异常退出恢复。再验证真实 4K120/144、8K60、文字真彩和更高刷新。
+3. **把显示能力做成完整操作。** 先拿到兼容驱动可用的测试环境和物理 HDR，交付跟随主控尺寸、旋转、黑边处理、虚拟屏删改和异常退出恢复。再验证真实 4K120/144、8K60、文字真彩和更高刷新。
 4. **补齐日常生态。** 按用户价值推进唤醒和隐私屏、文件队列、移动主控、相对鼠标及跨平台被控。把云电脑和高级运维作为单独产品决策。

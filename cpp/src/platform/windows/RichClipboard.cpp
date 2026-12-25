@@ -154,10 +154,16 @@ namespace lr::windows
             return Result;
         }
 
-        auto CaptureFilesSnapshot(void* Window)
+        auto CaptureFilesSnapshot(void* Window, bool& OutTooLarge)
             -> ClipboardSnapshot
         {
-            const auto Roots = ClipboardFiles(Window, MaxRichClipboardFiles);
+            OutTooLarge = false;
+            const auto Roots = ClipboardFiles(Window, MaxRichClipboardFiles + 1u);
+            if (Roots.size() > MaxRichClipboardFiles)
+            {
+                OutTooLarge = true;
+                return {};
+            }
             if (Roots.empty())
             {
                 return {};
@@ -177,9 +183,14 @@ namespace lr::windows
             const auto RecordEntry = [&](std::string Relative, std::uint64_t Size, bool IsDir,
                                          const std::filesystem::path& LocalPath) -> bool
             {
-                if (!ValidRelativePath(Relative) || Snapshot.Entries.size() >= MaxRichClipboardFiles ||
+                if (!ValidRelativePath(Relative))
+                {
+                    return false;
+                }
+                if (Snapshot.Entries.size() >= MaxRichClipboardFiles ||
                     Snapshot.TotalBytes + Size > MaxRichClipboardFileBytes)
                 {
+                    OutTooLarge = true;
                     return false;
                 }
                 std::error_code TimeError;
@@ -295,13 +306,22 @@ namespace lr::windows
         const auto Kind = ClassifyClipboard(Window);
         if (Kind == ClipboardKind::File)
         {
-            auto Snapshot = CaptureFilesSnapshot(Window);
+            bool ExceededLimit = false;
+            auto Snapshot = CaptureFilesSnapshot(Window, ExceededLimit);
             if (Snapshot.Kind == ClipboardPayloadKind::Empty)
             {
-                if (!OpenClipboard(static_cast<HWND>(Window)))
+                if (ExceededLimit)
+                {
+                    Snapshot.TooLarge = true;
+                }
+                else if (!OpenClipboard(static_cast<HWND>(Window)))
+                {
                     Snapshot.Busy = true;
+                }
                 else
+                {
                     CloseClipboard();
+                }
             }
             return Snapshot;
         }
@@ -332,6 +352,8 @@ namespace lr::windows
                 ClipboardSnapshot Snapshot;
                 if (Content.Result == ClipboardResult::Unavailable)
                     Snapshot.Busy = true;
+                else if (Content.Result == ClipboardResult::TooLarge)
+                    Snapshot.TooLarge = true;
                 return Snapshot;
             }
             ClipboardSnapshot Snapshot;

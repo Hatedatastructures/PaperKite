@@ -65,6 +65,101 @@ namespace lr
         return Local & Remote;
     }
 
+    /** @brief 被控端实际已启用并通过可用性检查的能力输入。 */
+    struct HostCapabilityInputs
+    {
+        /** @brief 是否允许文件传输。 */
+        bool Files = false;
+        /** @brief 是否支持断点续传（非托管接收端）。 */
+        bool FileResume = false;
+        /** @brief 是否支持交互式终端。 */
+        bool Terminal = false;
+        /** @brief 是否支持终端旁观。 */
+        bool TerminalSpectator = false;
+        /** @brief 是否支持富剪贴板。 */
+        bool RichClipboard = false;
+        /** @brief 是否支持多屏枚举与切换。 */
+        bool MultiDisplay = false;
+        /** @brief 是否允许且已检测到兼容虚拟显示驱动。 */
+        bool VirtualDisplay = false;
+        /** @brief 是否启用隐私屏控制器。 */
+        bool PrivacyScreen = false;
+        /** @brief 是否检测到可用虚拟手柄驱动（ViGEmBus）。 */
+        bool Gamepad = false;
+        /** @brief 是否支持游戏库启动。 */
+        bool GameLibrary = false;
+        /** @brief 是否支持屏幕墙低带宽预览。 */
+        bool PreviewWall = false;
+        /** @brief 是否支持限时开发预览。 */
+        bool DevPreview = false;
+        /** @brief 是否支持系统音频上行。 */
+        bool AudioUplink = false;
+    };
+
+    /**
+     * @brief 严格依据实际启用与探测结果计算被控端能力位掩码。
+     * @param In 各功能实装与运行条件输入。
+     * @return 协商能力位；始终不含 WakeOnLan、TeamJobs、SyncBroadcast 等未实现能力。
+     */
+    [[nodiscard]] constexpr auto BuildHostCapabilities(const HostCapabilityInputs& In) noexcept
+        -> CapabilityFlag
+    {
+        CapabilityFlag Mask = CapabilityFlag::DesktopControl | CapabilityFlag::ViewOnly;
+        if (In.Files)
+        {
+            Mask = Mask | CapabilityFlag::Files;
+        }
+        if (In.FileResume)
+        {
+            Mask = Mask | CapabilityFlag::FileResume;
+        }
+        if (In.Terminal)
+        {
+            Mask = Mask | CapabilityFlag::Terminal;
+        }
+        if (In.TerminalSpectator)
+        {
+            Mask = Mask | CapabilityFlag::TerminalSpectator;
+        }
+        if (In.RichClipboard)
+        {
+            Mask = Mask | CapabilityFlag::RichClipboard;
+        }
+        if (In.MultiDisplay)
+        {
+            Mask = Mask | CapabilityFlag::MultiDisplay;
+        }
+        if (In.VirtualDisplay)
+        {
+            Mask = Mask | CapabilityFlag::VirtualDisplay;
+        }
+        if (In.PrivacyScreen)
+        {
+            Mask = Mask | CapabilityFlag::PrivacyScreen;
+        }
+        if (In.Gamepad)
+        {
+            Mask = Mask | CapabilityFlag::Gamepad;
+        }
+        if (In.GameLibrary)
+        {
+            Mask = Mask | CapabilityFlag::GameLibrary;
+        }
+        if (In.PreviewWall)
+        {
+            Mask = Mask | CapabilityFlag::PreviewWall;
+        }
+        if (In.DevPreview)
+        {
+            Mask = Mask | CapabilityFlag::DevPreview;
+        }
+        if (In.AudioUplink)
+        {
+            Mask = Mask | CapabilityFlag::AudioUplink;
+        }
+        return Mask;
+    }
+
     /** @brief 返回对端缺少某能力时的用户可读降级提示。 */
     [[nodiscard]] constexpr auto MissingCapabilityHint(CapabilityFlag Target) noexcept
         -> std::string_view

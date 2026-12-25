@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.6.63, leave empty for dry-run artifact build)'
+        description: 'Release tag to publish (e.g. v0.6.65, leave empty for dry-run artifact build)'
         required: false
         default: ''
 
@@ -275,6 +275,10 @@ jobs:
     needs: [build-windows, build-android, build-linux]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -296,6 +300,16 @@ jobs:
           ls -lh
           sha256sum *.msi *.zip *.apk *.deb *.tar.gz | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest build provenance (Sigstore / zero-cost)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            publish-files/*.msi
+            publish-files/*.zip
+            publish-files/*.apk
+            publish-files/*.deb
+            publish-files/*.tar.gz
 
       - name: Publish Release to GitHub
         uses: softprops/action-gh-release@v2

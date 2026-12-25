@@ -80,6 +80,7 @@ namespace lr::windows
             {detail::ClipboardId, L"剪贴板"},
             {detail::FilesId, L"文件传输"},
             {detail::FitId, L"按画面比例调整窗口"},
+            {detail::ZoomOneToOneId, L"1:1 原始像素"},
             {detail::MaximizeId, L"最大化或还原"},
             {detail::ViewOnlyId, L"仅观看"},
             {detail::PrivacyBlankId, L"防窥熄屏"},
@@ -99,7 +100,7 @@ namespace lr::windows
             {detail::TouchpadId, L"触控板"},
             {detail::ClipboardSendId, L"发送本机剪贴板文本"},
             {detail::ClipboardReadId, L"复制远端剪贴板文本"},
-            {detail::ClipboardSyncId, L"自动同步文本"},
+            {detail::ClipboardSyncId, L"自动同步剪贴板"},
             {detail::DisplayApplyId, L"切换"},
             {detail::ReportModeId, L"诊断日志"},
             {detail::FirstQualityId, Callbacks.QualityProfile ? L"标准模式" : L"清晰"},
@@ -289,7 +290,7 @@ namespace lr::windows
             Group(5);
             break;
         case detail::PanelPage::Peripherals:
-            Group(1);
+            Group(3);
             break;
         default:
             Group(2);

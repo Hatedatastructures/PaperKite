@@ -197,8 +197,10 @@ namespace lr::windows
         Current->Info.SendingMedia = false;
         Current->Info.ReceiveFps = Current->Info.SendFps = Current->Info.BitrateKbps = 0;
         Update();
-        // Acknowledged switches are already on a live authenticated channel.
-        if (!(Attempt.DialingLan && Attempt.AdvanceRoute) &&
+        // Acknowledged switches and same-wire / DirectLan->WebRTC fallbacks need no extra pause.
+        const bool FastDirectFallback = Attempt.DirectVideo &&
+            (Loop.CarriedWire || Loop.RetriedLanVideo) && !Current->Ready;
+        if (!FastDirectFallback && !(Attempt.DialingLan && Attempt.AdvanceRoute) &&
             (!Loop.CarriedWire || !Attempt.SentRestart || !Attempt.SwitchOnWire))
         {
             co_await runtime::Pause(std::chrono::milliseconds(500));

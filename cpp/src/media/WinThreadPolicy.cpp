@@ -86,6 +86,17 @@ namespace lr::media
                 HighResTimer_ = false;
             }
         }
+
+        auto DisableProcessPowerThrottling() noexcept -> void
+        {
+            constexpr ULONG FlagExecutionSpeed = 0x1u;
+            constexpr ULONG FlagIgnoreTimerResolution = 0x4u;
+            PROCESS_POWER_THROTTLING_STATE State{};
+            State.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            State.ControlMask = FlagExecutionSpeed | FlagIgnoreTimerResolution;
+            State.StateMask = 0;
+            (void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &State, sizeof(State));
+        }
     } // namespace detail
 
     auto BoostGamingThreadPriority() noexcept -> bool
@@ -118,6 +129,7 @@ namespace lr::media
 
     ScopedHighResTimer::ScopedHighResTimer() noexcept
     {
+        detail::DisableProcessPowerThrottling();
         Active_ = (timeBeginPeriod(1) == TIMERR_NOERROR);
     }
 

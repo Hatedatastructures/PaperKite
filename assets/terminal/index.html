@@ -2,54 +2,269 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <link rel="stylesheet" href="vendor/xterm-6.0.0/xterm.css">
 <style>
+  @font-face{
+    font-family:'Cascadia Code';
+    src:url('../fonts/cascadia/CascadiaCode.ttf') format('truetype');
+    font-weight:200 700;
+    font-style:normal;
+    font-display:swap;
+  }
+  :root{
+    --pk-term-bg:#1e1e1e;
+    --pk-term-fg:#cccccc;
+    --pk-term-fg-muted:rgba(204,204,204,.64);
+    --pk-term-surface:#181818;
+    --pk-term-surface-elevated:rgba(37,37,38,.92);
+    --pk-term-border:rgba(255,255,255,.10);
+    --pk-term-accent:#3794ff;
+    --pk-term-thumb:rgba(139,148,158,.32);
+    --pk-term-thumb-hover:rgba(139,148,158,.52);
+    --pk-term-shadow:0 6px 20px rgba(0,0,0,.36);
+    --pk-term-font:'Cascadia Code','Microsoft YaHei UI','OPPO Sans','PingFang SC','Noto Sans CJK SC','Segoe UI',monospace;
+    --pk-term-ligatures:"calt" 1,"liga" 1;
+    --pk-term-ligature-variant:normal;
+  }
   *,*::before,*::after{box-sizing:border-box}
   html,body{
     margin:0;
     width:100%;
     height:100%;
     overflow:hidden;
-    background:#0b0f17;
+    background:var(--pk-term-bg);
+    color:var(--pk-term-fg);
+    font-family:var(--pk-term-font);
     -webkit-font-smoothing:antialiased;
     text-rendering:optimizeLegibility;
     overscroll-behavior:contain;
   }
   #wrap{
+    display:flex;
+    flex-direction:column;
+    position:relative;
     width:100%;
     height:100%;
-    padding:8px 10px 6px 10px;
+    background:var(--pk-term-bg);
+  }
+  #command-guide{
+    display:none;
+    flex:0 0 auto;
+    height:26px;
+    line-height:26px;
+    padding:0 12px;
+    background:var(--pk-term-surface);
+    color:var(--pk-term-fg-muted);
+    border-bottom:1px solid var(--pk-term-border);
+    font:11.5px/26px var(--pk-term-font);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    user-select:none;
+  }
+  #command-guide .pk-crumb-sep{
+    margin:0 5px;
+    opacity:.5;
+  }
+  #command-guide .pk-crumb-cmd{
+    color:var(--pk-term-fg);
+    font-weight:500;
+    padding:1px 6px;
+    border-radius:4px;
+    background:rgba(128,128,128,.12);
+  }
+  #screen-host{
+    position:relative;
+    flex:1 1 auto;
+    min-height:0;
+    padding:10px 14px 10px 26px;
+    background:var(--pk-term-bg);
   }
   #screen{
     width:100%;
     height:100%;
     overflow:hidden;
+    background:var(--pk-term-bg);
+    font-family:var(--pk-term-font);
+    font-feature-settings:var(--pk-term-ligatures);
+    font-variant-ligatures:var(--pk-term-ligature-variant);
+  }
+  /* 覆盖 xterm 6.0.0 xterm.css 硬编码 #000，确保浅色主题无黑边/黑预编辑框；绝不给 .xterm-rows 涂实色以免遮挡 WebGL canvas */
+  .xterm,
+  .xterm .xterm-viewport{
+    background-color:var(--pk-term-bg) !important;
+    color:var(--pk-term-fg) !important;
+  }
+  .xterm .xterm-screen,
+  .xterm .xterm-rows{
+    background-color:transparent;
+    color:var(--pk-term-fg);
+  }
+  .xterm .composition-view,
+  .xterm .xterm-composition-view{
+    background:var(--pk-term-surface-elevated) !important;
+    color:var(--pk-term-fg) !important;
+    border:1px solid var(--pk-term-accent);
+    border-radius:4px;
+    padding:0 3px;
+    font-family:var(--pk-term-font);
   }
   .xterm-viewport{
     -webkit-overflow-scrolling:touch;
     overscroll-behavior:contain;
     scrollbar-width:thin;
-    scrollbar-color:rgba(139,148,158,.32) transparent;
+    scrollbar-color:var(--pk-term-thumb) transparent;
   }
-  .xterm-viewport::-webkit-scrollbar{width:6px;height:6px}
+  .xterm-viewport::-webkit-scrollbar{width:7px;height:7px}
   .xterm-viewport::-webkit-scrollbar-track{background:transparent}
   .xterm-viewport::-webkit-scrollbar-thumb{
-    background:rgba(139,148,158,.32);
-    border-radius:3px;
+    background:var(--pk-term-thumb);
+    border-radius:999px;
+    border:2px solid transparent;
+    background-clip:content-box;
   }
   .xterm-viewport::-webkit-scrollbar-thumb:hover{
-    background:rgba(139,148,158,.52);
+    background:var(--pk-term-thumb-hover);
+    border:1px solid transparent;
+    background-clip:content-box;
   }
+  #sticky-scroll{
+    display:none;
+    position:absolute;
+    left:26px;
+    right:16px;
+    top:8px;
+    z-index:20;
+    background:var(--pk-term-surface-elevated);
+    backdrop-filter:blur(10px);
+    -webkit-backdrop-filter:blur(10px);
+    color:var(--pk-term-fg);
+    border:1px solid var(--pk-term-border);
+    border-left:2px solid var(--pk-term-accent);
+    border-radius:6px;
+    padding:4px 10px;
+    font:12px/1.5 var(--pk-term-font);
+    max-height:112px;
+    overflow:hidden;
+    box-shadow:var(--pk-term-shadow);
+    cursor:pointer;
+  }
+  #sticky-scroll .pk-sticky-row{
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  #cmd-gutter{
+    position:absolute;
+    left:6px;
+    top:10px;
+    bottom:10px;
+    width:14px;
+    pointer-events:none;
+    z-index:10;
+  }
+  #cmd-gutter .pk-gutter-dot{
+    position:absolute;
+    left:3px;
+    width:7px;
+    height:7px;
+    border-radius:50%;
+    pointer-events:auto;
+    cursor:pointer;
+    transition:transform .12s ease;
+  }
+  #cmd-gutter .pk-gutter-dot:hover{
+    transform:scale(1.3);
+  }
+  #cmd-gutter .pk-dot-ok{
+    background:#23d18b;
+    box-shadow:0 0 0 2px rgba(35,209,139,.18);
+  }
+  #cmd-gutter .pk-dot-err{
+    background:#f14c4c;
+    box-shadow:0 0 0 2px rgba(241,76,76,.20);
+  }
+  #cmd-gutter .pk-dot-run{
+    background:transparent;
+    border:1.8px solid #3794ff;
+    box-shadow:0 0 0 2px rgba(55,148,255,.16);
+  }
+  #cmd-ruler{
+    position:absolute;
+    right:2px;
+    top:10px;
+    bottom:10px;
+    width:6px;
+    pointer-events:none;
+    z-index:12;
+  }
+  #cmd-ruler .pk-ruler-mark{
+    position:absolute;
+    left:0;
+    width:6px;
+    height:2.5px;
+    border-radius:2px;
+    pointer-events:auto;
+    cursor:pointer;
+    opacity:.9;
+  }
+  #resize-overlay{
+    display:none;
+    position:absolute;
+    left:50%;
+    top:50%;
+    transform:translate(-50%,-50%);
+    z-index:30;
+    padding:6px 12px;
+    border-radius:6px;
+    background:var(--pk-term-surface-elevated);
+    backdrop-filter:blur(10px);
+    -webkit-backdrop-filter:blur(10px);
+    color:var(--pk-term-fg);
+    border:1px solid var(--pk-term-border);
+    box-shadow:var(--pk-term-shadow);
+    font:500 12px/1.2 var(--pk-term-font);
+    font-variant-numeric:tabular-nums;
+    letter-spacing:.3px;
+    pointer-events:none;
+  }
+  #visual-bell{
+    display:none;
+    position:absolute;
+    inset:0;
+    border:2px solid var(--pk-term-accent);
+    pointer-events:none;
+    z-index:25;
+  }
+  #wrap.bell-flash #visual-bell{display:block}
 </style>
 <title>Terminal</title>
 </head>
 <body>
-<div id="wrap"><div id="screen" aria-label="交互式终端"></div></div>
+<div id="wrap">
+  <div id="command-guide" aria-hidden="true"></div>
+  <div id="screen-host">
+    <div id="sticky-scroll" role="button" tabindex="0" aria-label="置顶当前命令"></div>
+    <div id="cmd-gutter" aria-hidden="true"></div>
+    <div id="cmd-ruler" aria-hidden="true"></div>
+    <div id="screen" role="region" aria-label="交互式终端"></div>
+    <div id="resize-overlay" aria-live="polite"></div>
+    <div id="visual-bell" aria-hidden="true"></div>
+  </div>
+</div>
 <script src="vendor/xterm-6.0.0/xterm.js"></script>
 <script src="vendor/addon-fit-0.11.0/addon-fit.js"></script>
 <script src="vendor/addon-search-0.16.0/addon-search.js"></script>
+<script src="vendor/addon-webgl-0.19.0/addon-webgl.js"></script>
+<script src="vendor/addon-unicode11-0.9.0/addon-unicode11.js"></script>
+<script src="vendor/addon-web-links-0.12.0/addon-web-links.js"></script>
+<script src="vendor/addon-serialize-0.14.0/addon-serialize.js"></script>
+<script src="vendor/addon-clipboard-0.2.0/addon-clipboard.js"></script>
+<script src="vendor/addon-image-0.9.0/addon-image.js"></script>
+<script src="vendor/addon-progress-0.2.0/addon-progress.js"></script>
+<script src="shellIntegration.js"></script>
 <script src="terminal.js"></script>
 </body>
 </html>

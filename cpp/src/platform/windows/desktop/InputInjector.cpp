@@ -42,7 +42,7 @@ namespace lr::windows
             int Width = Metrics.Width.load(std::memory_order_relaxed);
             int Height = Metrics.Height.load(std::memory_order_relaxed);
             const auto PrevMs = Metrics.Stamp.load(std::memory_order_relaxed);
-            if (Width <= 0 || Height <= 0 || NowMs - PrevMs >= 1000 || NowMs < PrevMs)
+            const auto RefreshMetrics = [&](std::int64_t Stamp)
             {
                 Left = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 Top = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -52,13 +52,27 @@ namespace lr::windows
                 Metrics.Top.store(Top, std::memory_order_relaxed);
                 Metrics.Width.store(Width, std::memory_order_relaxed);
                 Metrics.Height.store(Height, std::memory_order_relaxed);
-                Metrics.Stamp.store(NowMs, std::memory_order_relaxed);
+                Metrics.Stamp.store(Stamp, std::memory_order_relaxed);
+            };
+            const bool Refreshed = Width <= 0 || Height <= 0 || NowMs - PrevMs >= 1000 || NowMs < PrevMs;
+            if (Refreshed)
+            {
+                RefreshMetrics(NowMs);
             }
-            const auto X = std::int64_t{Position.x} - Left;
-            const auto Y = std::int64_t{Position.y} - Top;
+            auto X = std::int64_t{Position.x} - Left;
+            auto Y = std::int64_t{Position.y} - Top;
             if (X < 0 || X >= Width || Y < 0 || Y >= Height)
             {
-                return {};
+                if (!Refreshed)
+                {
+                    RefreshMetrics(NowMs);
+                    X = std::int64_t{Position.x} - Left;
+                    Y = std::int64_t{Position.y} - Top;
+                }
+                if (Width <= 0 || Height <= 0 || X < 0 || X >= Width || Y < 0 || Y >= Height)
+                {
+                    return {};
+                }
             }
             INPUT Event{};
             Event.type = INPUT_MOUSE;
@@ -347,10 +361,9 @@ namespace lr::windows
         }
         case InputKind::RawRelativeMove:
         {
-            // 游戏沉浸模式直接注入原生相对鼠标增量，并清除缓存绝对坐标防止随后点击触发镜头瞬移。
             Pointer.reset();
-        WinlogonTouchMouse_ = false;
-        WinlogonPenMouse_ = false;
+            WinlogonTouchMouse_ = false;
+            WinlogonPenMouse_ = false;
             const auto Dx = static_cast<std::int16_t>(Event.A);
             const auto Dy = static_cast<std::int16_t>(Event.B);
             if (!Dx && !Dy)

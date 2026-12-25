@@ -37,7 +37,7 @@ namespace lr::media::detail
     // [4..7]   Seq (u32 BE)
     // [8..11]  TimestampUs (u32 BE)
     // [12..13] DisplayId (u16 BE)
-    // [14..23] Payload (10B): [14..18]=主输入包, [19..23]=可选前置绝对Move; 或 [14]=CursorShapeId, [15]=1
+    // [14..23] Payload (10B): [14..18]=主输入包, [19..23]=可选前置绝对Move(ReliableInput) 或 0xEE+u32BE MoveEpoch(Input Move); 或 [14]=CursorShapeId, [15]=1
     // [24..31] SipHash-1-3 MAC (8B over bytes [0..23])
     inline constexpr std::size_t FastPacketSize = 32;
     inline constexpr std::uint8_t FastMagic0 = 'F';
@@ -201,24 +201,25 @@ namespace lr::media::detail
         {
             return CursorShapeId::Hidden;
         }
-        static const std::array<std::pair<HCURSOR, CursorShapeId>, 14> Table{{
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), CursorShapeId::Arrow},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32513)), CursorShapeId::IBeam},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32514)), CursorShapeId::Wait},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32515)), CursorShapeId::Cross},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32642)), CursorShapeId::SizeNwSe},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32643)), CursorShapeId::SizeNeSw},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32644)), CursorShapeId::SizeWe},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32645)), CursorShapeId::SizeNs},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32646)), CursorShapeId::SizeAll},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32648)), CursorShapeId::No},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)), CursorShapeId::Hand},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32650)), CursorShapeId::AppStarting},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32651)), CursorShapeId::Help},
-            {LoadCursorW(nullptr, MAKEINTRESOURCEW(32516)), CursorShapeId::UpArrow},
+        static constexpr std::array<std::pair<UINT, CursorShapeId>, 14> Table{{
+            {32512u, CursorShapeId::Arrow},
+            {32513u, CursorShapeId::IBeam},
+            {32514u, CursorShapeId::Wait},
+            {32515u, CursorShapeId::Cross},
+            {32642u, CursorShapeId::SizeNwSe},
+            {32643u, CursorShapeId::SizeNeSw},
+            {32644u, CursorShapeId::SizeWe},
+            {32645u, CursorShapeId::SizeNs},
+            {32646u, CursorShapeId::SizeAll},
+            {32648u, CursorShapeId::No},
+            {32649u, CursorShapeId::Hand},
+            {32650u, CursorShapeId::AppStarting},
+            {32651u, CursorShapeId::Help},
+            {32516u, CursorShapeId::UpArrow},
         }};
-        for (const auto& [Handle, Shape] : Table)
+        for (const auto& [ResId, Shape] : Table)
         {
+            const HCURSOR Handle = LoadCursorW(nullptr, MAKEINTRESOURCEW(ResId));
             if (Handle && Info.hCursor == Handle)
             {
                 return Shape;

@@ -1,4 +1,5 @@
 #include <media/detail/EndpointState.hpp>
+#include <media/LatencyLab.hpp>
 #include <media/detail/GstHelpers.hpp>
 #include <media/detail/Sequence.hpp>
 
@@ -122,7 +123,18 @@ namespace lr::media
         }
         try
         {
+            if (LatencyLab().Enabled())
+            {
+                LatencyLab().Record(LatencyStage::T2HostCallback,
+                    static_cast<std::uint64_t>(InputEpoch), 0, static_cast<std::uint32_t>(Event.Kind));
+            }
             Options.Input(Event);
+#ifdef _WIN32
+            if (NativeCapture)
+            {
+                NativeCapture->NotifyInputActivity();
+            }
+#endif
         }
         catch (...)
         {

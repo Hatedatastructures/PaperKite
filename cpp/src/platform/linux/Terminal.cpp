@@ -1,6 +1,8 @@
 #include <runtime/terminal/Terminal.hpp>
 #include <runtime/terminal/detail/OutputHistory.hpp>
 
+#include <openssl/rand.h>
+
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -79,10 +81,28 @@ namespace lr::terminal
                 }
                 const auto* Path = std::getenv("PATH");
                 const auto* Language = std::getenv("LANG");
+                std::string Nonce;
+                std::array<unsigned char, 16> RawNonce{};
+                if (RAND_bytes(RawNonce.data(), static_cast<int>(RawNonce.size())) == 1)
+                {
+                    static constexpr char Digits[] = "0123456789abcdef";
+                    Nonce.reserve(RawNonce.size() * 2);
+                    for (const auto Byte : RawNonce)
+                    {
+                        Nonce.push_back(Digits[Byte >> 4]);
+                        Nonce.push_back(Digits[Byte & 0x0f]);
+                    }
+                }
                 Environment = {std::string("HOME=") + User.pw_dir, std::string("USER=") + User.pw_name,
                     std::string("LOGNAME=") + User.pw_name, "SHELL=" + Program, "TERM=xterm-256color",
-                    "COLORTERM=truecolor", "HISTFILE=/dev/null", std::string("PATH=") + (Path ? Path : "/usr/bin:/bin"),
+                    "COLORTERM=truecolor", "TERM_PROGRAM=PaperKite", "TERM_PROGRAM_VERSION=0.6.65",
+                    "PAPERKITE_SHELL_INTEGRATION=1", "HISTFILE=/dev/null",
+                    std::string("PATH=") + (Path ? Path : "/usr/bin:/bin"),
                     std::string("LANG=") + (Language ? Language : "C.UTF-8")};
+                if (!Nonce.empty())
+                {
+                    Environment.push_back("PAPERKITE_SHELL_NONCE=" + Nonce);
+                }
                 for (auto& Value : Environment)
                 {
                     Pointers.push_back(Value.data());
@@ -145,12 +165,25 @@ namespace lr::terminal
             UserShell Shell(Directory);
             ShellName = std::filesystem::path(Shell.Program).filename().string();
             const auto Parent = getpid();
+            std::string BashRcPath;
+            std::error_code ExeErr;
+            const auto ExeSelf = std::filesystem::read_symlink("/proc/self/exe", ExeErr);
+            if (!ExeErr)
+            {
+                const auto Candidate = ExeSelf.parent_path() / "resources" / "terminal" / "shellIntegration.sh";
+                if (std::filesystem::is_regular_file(Candidate, ExeErr) && !ExeErr)
+                {
+                    BashRcPath = Candidate.string();
+                }
+            }
             char* BashArgs[]{Shell.Program.data(), const_cast<char*>("--noprofile"), const_cast<char*>("--norc"),
                 const_cast<char*>("-i"), nullptr};
+            char* BashIntegratedArgs[]{Shell.Program.data(), const_cast<char*>("--noprofile"),
+                const_cast<char*>("--rcfile"), BashRcPath.data(), const_cast<char*>("-i"), nullptr};
             char* ZshArgs[]{Shell.Program.data(), const_cast<char*>("--no-rcs"), const_cast<char*>("-i"), nullptr};
             char* ShArgs[]{Shell.Program.data(), const_cast<char*>("-i"), nullptr};
             auto** Args = Shell.Program == "/bin/bash"
-                ? BashArgs
+                ? (BashRcPath.empty() ? BashArgs : BashIntegratedArgs)
                 : (ShellName == "zsh" ? ZshArgs : ShArgs);
             const auto* Program = Shell.Program.c_str();
             const auto* Cwd = Shell.Directory.c_str();

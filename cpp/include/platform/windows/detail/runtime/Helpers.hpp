@@ -221,7 +221,7 @@ namespace lr::windows::runtime
     /** @brief 结合源端能力、本机刷新率与物理网卡速率决策初始视频编码与码率。 */
     [[nodiscard]] auto ResolveSourceQuality(VideoConfig Video, QualityPolicy Policy,
         const SourceCapabilities& Source, bool Local, unsigned LocalRefresh = 0,
-        unsigned LocalLinkKbps = 0)
+        unsigned LocalLinkKbps = 0, bool AllowHevc = true)
         -> VideoConfig;
 
     /** @brief 按传输链路、本地路径与色度抽样计算媒体抖动缓冲毫秒数。 */

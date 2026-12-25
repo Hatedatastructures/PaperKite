@@ -239,9 +239,13 @@ namespace
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             const auto State = Viewer.Snapshot();
+            const auto HostState = Host.Snapshot().Session.Video;
             std::cerr << "condition " << WaitIndex << " timed out, recording=" << State.Session.Recording
                       << " phase=" << static_cast<unsigned>(State.Session.Phase) << " frames=" << State.Session.Video.Frames
-                      << " sent=" << Host.Snapshot().Session.Video.Frames << " generation=" << State.Session.Generation
+                      << " sent=" << HostState.Frames << " regions=" << State.Session.Video.RegionFrames
+                      << " sentRegions=" << HostState.RegionFrames << " repairs=" << HostState.RegionRepairs
+                      << " skip=" << HostState.UnchangedFrames << " saver=" << State.Session.Video.DynamicSaver
+                      << " hostSaver=" << HostState.DynamicSaver << " generation=" << State.Session.Generation
                       << " minimized=" << IsIconic(GetAncestor(Window, GA_ROOT)) << std::endl;
             throw std::runtime_error("data saver validation timed out " + State.Status + " | " +
                 State.Session.QualityFallback + " | " + Host.Snapshot().Status);
@@ -276,6 +280,8 @@ namespace
             for (const unsigned Mode : {0u, 1u, 3u, 2u})
             {
                 if (Pass == 2 && Mode != 2) continue;
+                // 真彩大画面与局部包走不同通道。切换后第一包的修复可能早于两秒采样窗。
+                const auto BeforeSwitch = Host.Snapshot().Session.Video.RegionRepairs;
                 Scene = Mode;
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 const auto Before = Viewer.Snapshot().Session;
@@ -299,7 +305,8 @@ namespace
                           << " skip=" << Sent.UnchangedFrames - SenderBefore.UnchangedFrames
                           << " compared=" << Sent.ComparedFrames - SenderBefore.ComparedFrames
                           << " repairs=" << Sent.RegionRepairs - SenderBefore.RegionRepairs
-                          << " regionBytes=" << After.Video.RegionBytes - Before.Video.RegionBytes << std::endl;
+                          << " regionBytes=" << After.Video.RegionBytes - Before.Video.RegionBytes
+                          << " transitionRepairs=" << SenderBefore.RegionRepairs - BeforeSwitch << std::endl;
                 Check(After.Phase == lr::Phase::Streaming && After.Generation == Generation &&
                     !Host.Snapshot().Confirmation && After.Encoder.starts_with("DirectLan") == Direct,
                     "media failed to stay on expected route");

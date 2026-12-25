@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <deque>
 #include <limits>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 
@@ -176,6 +177,7 @@ namespace lr::windows
         std::shared_ptr<ReceiverFiles> Relay;
         std::shared_ptr<ControlChannel> Wire;
         std::unique_ptr<DiskFile> Source;
+        std::deque<std::filesystem::path> PendingQueue;
         Bytes Bitmap;
         DiskFile* Writing = nullptr;
         std::optional<std::filesystem::path> Decision;
@@ -567,6 +569,14 @@ namespace lr::windows
                 {
                     co_await State.Send();
                     State.ClearSource();
+                    if (State.Progress.Phase == FilePhase::Complete && !State.PendingQueue.empty() &&
+                        Available())
+                    {
+                        const auto NextPath = std::move(State.PendingQueue.front());
+                        State.PendingQueue.pop_front();
+                        State.Progress.QueuedCount = static_cast<std::uint32_t>(State.PendingQueue.size());
+                        Offer(NextPath);
+                    }
                     continue;
                 }
                 if (!Host)
@@ -598,6 +608,15 @@ namespace lr::windows
                     {
                         co_await State.Send();
                         State.ClearSource();
+                        if (State.Progress.Phase == FilePhase::Complete && !State.PendingQueue.empty() &&
+                            Available())
+                        {
+                            const auto NextPath = std::move(State.PendingQueue.front());
+                            State.PendingQueue.pop_front();
+                            State.Progress.QueuedCount =
+                                static_cast<std::uint32_t>(State.PendingQueue.size());
+                            Offer(NextPath);
+                        }
                     }
                     else
                         co_await State.Wire->Write(Kind::FilePoll, {}, CommandWait);
@@ -610,6 +629,8 @@ namespace lr::windows
         State.Wire->Close();
         State.Wire.reset();
         State.ClearSource();
+        State.PendingQueue.clear();
+        State.Progress.QueuedCount = 0;
         State.IdleTimer.reset();
         State.ConsentTimer.reset();
         State.PeerQueued = false;
@@ -638,7 +659,7 @@ namespace lr::windows
         if (!Available() || !State.DesktopAvailable() || Busy(State.Progress.Phase))
             return;
         State.Progress = {true, FilePhase::Queued, State.Progress.Id + 1, Utf8(Path.filename().wstring()), 0,
-            0};
+            0, 0, static_cast<std::uint32_t>(State.PendingQueue.size())};
         try
         {
             if (!ValidFileName(State.Progress.Name))
@@ -659,6 +680,80 @@ namespace lr::windows
         catch (const std::exception&)
         {
             State.Phase(FilePhase::Failed);
+        }
+    }
+
+    void FileLink::OfferBatch(const std::vector<std::filesystem::path>& Sources)
+    {
+        auto& State = *Implementation;
+        if (!Available() || !State.DesktopAvailable() || Sources.empty())
+        {
+            return;
+        }
+        constexpr std::size_t MaxBatchFiles = 512u;
+        std::vector<std::filesystem::path> Expanded;
+        std::error_code Ec;
+        for (const auto& Entry : Sources)
+        {
+            if (Expanded.size() >= MaxBatchFiles)
+            {
+                break;
+            }
+            if (std::filesystem::is_regular_file(Entry, Ec))
+            {
+                if (ValidFileName(Utf8(Entry.filename().wstring())))
+                {
+                    Expanded.push_back(Entry);
+                }
+            }
+            else if (std::filesystem::is_directory(Entry, Ec))
+            {
+                std::vector<std::filesystem::path> SubFiles;
+                for (const auto& Item : std::filesystem::recursive_directory_iterator(
+                         Entry, std::filesystem::directory_options::skip_permission_denied, Ec))
+                {
+                    if (Ec)
+                    {
+                        break;
+                    }
+                    std::error_code FileEc;
+                    if (Item.is_regular_file(FileEc) &&
+                        ValidFileName(Utf8(Item.path().filename().wstring())))
+                    {
+                        SubFiles.push_back(Item.path());
+                        if (Expanded.size() + SubFiles.size() >= MaxBatchFiles)
+                        {
+                            break;
+                        }
+                    }
+                }
+                std::sort(SubFiles.begin(), SubFiles.end());
+                Expanded.insert(Expanded.end(), SubFiles.begin(), SubFiles.end());
+            }
+        }
+        if (Expanded.empty())
+        {
+            return;
+        }
+        for (auto& Path : Expanded)
+        {
+            if (State.PendingQueue.size() >= MaxBatchFiles)
+            {
+                break;
+            }
+            State.PendingQueue.push_back(std::move(Path));
+        }
+        if (!Busy(State.Progress.Phase) && !State.PendingQueue.empty())
+        {
+            const auto First = std::move(State.PendingQueue.front());
+            State.PendingQueue.pop_front();
+            State.Progress.QueuedCount = static_cast<std::uint32_t>(State.PendingQueue.size());
+            Offer(First);
+        }
+        else
+        {
+            State.Progress.QueuedCount = static_cast<std::uint32_t>(State.PendingQueue.size());
+            State.Changed();
         }
     }
 

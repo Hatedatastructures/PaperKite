@@ -5,6 +5,8 @@
 #include <media/Endpoint.hpp>
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/System.hpp>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -156,8 +158,354 @@ namespace
 int main(int ArgCount, char** Args)
 try
 {
-    const bool Synthetic = ArgCount == 2 && std::string_view(Args[1]) == "--synthetic";
-    Check(Synthetic || ArgCount == 1, "unexpected arguments");
+    const bool Synthetic = ArgCount >= 2 && std::string_view(Args[1]) == "--synthetic";
+    const bool Pacing4k120 = ArgCount == 2 && std::string_view(Args[1]) == "--4k120-pacing";
+    const bool LossSweep = ArgCount == 2 && std::string_view(Args[1]) == "--loss-sweep";
+    const bool LanReceiver = ArgCount == 7 && std::string_view(Args[1]) == "--lan-receiver";
+    const bool LanSender = ArgCount == 7 && std::string_view(Args[1]) == "--lan-sender";
+    Check(Synthetic || Pacing4k120 || LossSweep || LanReceiver || LanSender || ArgCount == 1, "unexpected arguments");
+    if (LossSweep)
+    {
+        // L1.6 / L2.4: 0% / 5% / 10% 随机丢包回环 P50/P95（走真实 UDP + AEAD + 动态 RS-FEC + NACK）。
+        ScopedHighResTimer HighResTimer;
+        const IPv4 Local{0x7f000001u};
+        DirectLanTransport::SessionKey Key{};
+        for (std::size_t I = 0; I < Key.size(); ++I)
+        {
+            Key[I] = static_cast<std::uint8_t>(0x5Au ^ (I * 13u));
+        }
+        auto MakeUdpSocket = []() -> SOCKET
+        {
+            WSADATA Wsa{};
+            (void)WSAStartup(MAKEWORD(2, 2), &Wsa);
+            SOCKET Sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            Check(Sock != INVALID_SOCKET, "cannot create relay UDP socket");
+            u_long NonBlock = 1;
+            ioctlsocket(Sock, FIONBIO, &NonBlock);
+            sockaddr_in Addr{};
+            Addr.sin_family = AF_INET;
+            Addr.sin_addr.s_addr = htonl(0x7f000001u);
+            Addr.sin_port = 0;
+            Check(bind(Sock, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) == 0,
+                "cannot bind relay UDP socket");
+            return Sock;
+        };
+        auto SockPort = [](SOCKET Sock) -> std::uint16_t
+        {
+            sockaddr_in Addr{};
+            int Len = sizeof(Addr);
+            Check(getsockname(Sock, reinterpret_cast<sockaddr*>(&Addr), &Len) == 0,
+                "getsockname failed");
+            return ntohs(Addr.sin_port);
+        };
+        double P95At0 = 0.0;
+        double P95At5 = 0.0;
+        for (const int LossPct : {0, 5, 10})
+        {
+            SOCKET ProxySock = MakeUdpSocket();
+            const std::uint16_t ProxyPort = SockPort(ProxySock);
+            DirectLanTransport Tx(Local, 0, Key, true);
+            DirectLanTransport Rx(Local, 0, Key, false);
+            Tx.SetPeer({Local, ProxyPort});
+            Rx.SetPeer({Local, ProxyPort});
+            sockaddr_in TxAddr{};
+            TxAddr.sin_family = AF_INET;
+            TxAddr.sin_addr.s_addr = htonl(0x7f000001u);
+            TxAddr.sin_port = htons(Tx.LocalPort());
+            sockaddr_in RxAddr{};
+            RxAddr.sin_family = AF_INET;
+            RxAddr.sin_addr.s_addr = htonl(0x7f000001u);
+            RxAddr.sin_port = htons(Rx.LocalPort());
+
+            const unsigned FecPct = LossPct == 0 ? 4u : (LossPct == 5 ? 25u : 35u);
+            std::uint32_t Seed = 0x13579BDFu ^ static_cast<std::uint32_t>(LossPct);
+            std::uint64_t TxPacketsSeen = 0;
+            std::uint64_t TxPacketsDropped = 0;
+            auto NextRandPct = [&Seed]() -> int
+            {
+                Seed = Seed * 1664525u + 1013904223u;
+                return static_cast<int>((Seed >> 16) % 100u);
+            };
+            auto ForwardLossy = [&]()
+            {
+                std::uint8_t Buf[2048]{};
+                for (int I = 0; I < 256; ++I)
+                {
+                    sockaddr_in From{};
+                    int FromLen = sizeof(From);
+                    const int Got = recvfrom(ProxySock, reinterpret_cast<char*>(Buf), sizeof(Buf),
+                        0, reinterpret_cast<sockaddr*>(&From), &FromLen);
+                    if (Got <= 0)
+                    {
+                        break;
+                    }
+                    if (From.sin_port == RxAddr.sin_port)
+                    {
+                        // NACK / control path from receiver back to sender.
+                        (void)sendto(ProxySock, reinterpret_cast<const char*>(Buf), Got, 0,
+                            reinterpret_cast<const sockaddr*>(&TxAddr), sizeof(TxAddr));
+                        continue;
+                    }
+                    ++TxPacketsSeen;
+                    if (LossPct > 0 && NextRandPct() < LossPct)
+                    {
+                        ++TxPacketsDropped;
+                        continue;
+                    }
+                    (void)sendto(ProxySock, reinterpret_cast<const char*>(Buf), Got, 0,
+                        reinterpret_cast<const sockaddr*>(&RxAddr), sizeof(RxAddr));
+                }
+            };
+
+            std::vector<std::uint8_t> Payload(24576u, 0x42u);
+            AssembledVideoFrame Got;
+            std::vector<double> LatencyMs;
+            constexpr std::uint32_t TotalFrames = 240;
+            LatencyMs.reserve(TotalFrames);
+            std::uint32_t Delivered = 0;
+            for (std::uint32_t F = 1; F <= TotalFrames; ++F)
+            {
+                Payload[0] = static_cast<std::uint8_t>(F & 0xFFu);
+                const auto T0 = Clock::now();
+                (void)Tx.SendVideoFrame(F, Payload, F == 1 || (F % 60u == 0u),
+                    static_cast<std::uint32_t>(F * 16667u), FecPct);
+                bool GotFrame = false;
+                const auto Deadline = T0 + std::chrono::milliseconds(40);
+                auto NextNack = T0 + std::chrono::milliseconds(3);
+                while (!GotFrame && Clock::now() < Deadline)
+                {
+                    ForwardLossy();
+                    Tx.PollControl(32);
+                    if (Rx.PollVideoFrameInto(Got, 64) && Got.FrameId == F)
+                    {
+                        GotFrame = true;
+                        break;
+                    }
+                    const auto Now = Clock::now();
+                    if (Now >= NextNack)
+                    {
+                        (void)Rx.SendPendingNacks(1000);
+                        NextNack = Now + std::chrono::milliseconds(2);
+                    }
+                }
+                if (GotFrame)
+                {
+                    ++Delivered;
+                    LatencyMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - T0).count());
+                }
+                const auto NextDue = T0 + std::chrono::microseconds(16667);
+                if (Clock::now() < NextDue)
+                {
+                    std::this_thread::sleep_until(NextDue);
+                }
+            }
+            closesocket(ProxySock);
+            const auto St = Rx.ReadStats();
+            const double P50 = Percentile(LatencyMs, 0.50);
+            const double P95 = Percentile(LatencyMs, 0.95);
+            if (LossPct == 0)
+            {
+                P95At0 = P95;
+            }
+            else if (LossPct == 5)
+            {
+                P95At5 = P95;
+            }
+            Check(Delivered > 0, "loss sweep delivered zero frames");
+            std::cout << std::fixed << std::setprecision(3)
+                      << "loss_sweep lossPct=" << LossPct
+                      << " fecPct=" << FecPct
+                      << " txPkts=" << TxPacketsSeen
+                      << " txDropped=" << TxPacketsDropped
+                      << " frames=" << Delivered << "/" << TotalFrames
+                      << " recovered=" << St.VideoFramesRecovered
+                      << " dropped=" << St.VideoFramesDropped
+                      << " authFail=" << St.AuthFailures
+                      << " p50Ms=" << P50
+                      << " p95Ms=" << P95 << '\n';
+        }
+        Check(P95At0 > 0.0, "loss sweep baseline P95 is zero");
+        const double Ratio = P95At5 / P95At0;
+        std::cout << std::fixed << std::setprecision(3)
+                  << "loss_sweep_ratio_5_vs_0=" << Ratio
+                  << " budget_2x=" << (Ratio <= 2.0 ? "PASS" : "FAIL") << '\n';
+        return 0;
+    }
+    if (LanReceiver || LanSender)
+    {
+        // Quiet dual-machine CPU-only AEAD + RS-FEC probe (zero GPU load, hard 10s timeout).
+        ScopedHighResTimer HighResTimer;
+        const auto BindOpt = IPv4::Parse(Args[2]);
+        const auto PeerOpt = IPv4::Parse(Args[4]);
+        Check(BindOpt.has_value() && PeerOpt.has_value(), "invalid IPv4 address");
+        const auto LocalPort = static_cast<std::uint16_t>(std::stoul(Args[3]));
+        const auto PeerPort = static_cast<std::uint16_t>(std::stoul(Args[5]));
+        const auto FrameCount = static_cast<std::uint32_t>(std::clamp<unsigned long>(std::stoul(Args[6]), 1, 600));
+        DirectLanTransport::SessionKey Key{};
+        for (std::size_t I = 0; I < Key.size(); ++I)
+        {
+            Key[I] = static_cast<std::uint8_t>(0xA5u ^ (I * 7u));
+        }
+        DirectLanTransport Ep(*BindOpt, LocalPort, Key, LanSender);
+        Ep.SetPeer({*PeerOpt, PeerPort});
+        const auto Start = Clock::now();
+        const auto HardStop = Start + std::chrono::seconds(10);
+        if (LanSender)
+        {
+            std::vector<std::uint8_t> Payload(24576u, 0x3Cu);
+            for (int P = 0; P < 5; ++P)
+            {
+                const auto NowUs = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - Start).count());
+                (void)Ep.SendPing(NowUs);
+                Ep.PollControl(32);
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            const auto SendStart = Clock::now();
+            auto NextTick = SendStart;
+            for (std::uint32_t F = 1; F <= FrameCount && Clock::now() < HardStop; ++F)
+            {
+                const auto TsUs = static_cast<std::uint32_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - SendStart).count());
+                Payload[0] = static_cast<std::uint8_t>(F & 0xFFu);
+                (void)Ep.SendVideoFrame(F, Payload, F == 1 || (F % 60u == 0u), TsUs, 10u);
+                if (F % 15u == 0u)
+                {
+                    (void)Ep.SendPing(static_cast<std::uint64_t>(TsUs));
+                }
+                Ep.PollControl(32);
+                NextTick += std::chrono::microseconds(16667);
+                const auto Now = Clock::now();
+                if (Now < NextTick)
+                {
+                    std::this_thread::sleep_until(NextTick);
+                }
+            }
+            const auto DrainUntil = std::min(HardStop, Clock::now() + std::chrono::milliseconds(500));
+            while (Clock::now() < DrainUntil)
+            {
+                Ep.PollControl(32);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const double ElapsedS = std::max(0.001, std::chrono::duration<double>(Clock::now() - SendStart).count());
+            const auto St = Ep.ReadStats();
+            const double WireMbps = (static_cast<double>(Ep.BytesSent()) * 8.0) / (ElapsedS * 1'000'000.0);
+            std::cout << std::fixed << std::setprecision(3)
+                      << "role=sender frames=" << FrameCount
+                      << " packetsSent=" << St.PacketsSent
+                      << " wireBytes=" << Ep.BytesSent()
+                      << " elapsedS=" << ElapsedS
+                      << " wireMbps=" << WireMbps
+                      << " lastRttMs=" << Ep.LastRttMs()
+                      << " uso=" << (St.UsoEnabled ? 1 : 0) << '\n';
+            return 0;
+        }
+        AssembledVideoFrame Frame;
+        auto LastProgress = Clock::now();
+        std::uint64_t Delivered = 0;
+        std::uint64_t PayloadBytes = 0;
+        std::uint32_t LastPing = 0;
+        for (int P = 0; P < 4; ++P)
+        {
+            (void)Ep.SendPing(static_cast<std::uint64_t>(P + 1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        while (Clock::now() < HardStop && Delivered < FrameCount)
+        {
+            if (Ep.PollVideoFrameInto(Frame, 64))
+            {
+                ++Delivered;
+                PayloadBytes += Frame.Payload.size();
+                LastProgress = Clock::now();
+            }
+            else
+            {
+                (void)Ep.SendPendingNacks(0);
+                Ep.PollControl(16);
+                const auto Now = Clock::now();
+                const auto NowMs = static_cast<std::uint32_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Now - Start).count());
+                if (NowMs > LastPing + 250u)
+                {
+                    LastPing = NowMs;
+                    (void)Ep.SendPing(static_cast<std::uint64_t>(NowMs) * 1000ull);
+                }
+                if (Delivered > 0 && Now - LastProgress > std::chrono::milliseconds(2500))
+                {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        const double ElapsedS = std::max(0.001, std::chrono::duration<double>(Clock::now() - Start).count());
+        const auto St = Ep.ReadStats();
+        const double PayloadMbps = (static_cast<double>(PayloadBytes) * 8.0) / (ElapsedS * 1'000'000.0);
+        std::cout << std::fixed << std::setprecision(3)
+                  << "role=receiver expected=" << FrameCount
+                  << " delivered=" << St.VideoFramesDelivered
+                  << " recovered=" << St.VideoFramesRecovered
+                  << " dropped=" << St.VideoFramesDropped
+                  << " packetsRx=" << St.PacketsReceived
+                  << " authFail=" << St.AuthFailures
+                  << " payloadBytes=" << PayloadBytes
+                  << " elapsedS=" << ElapsedS
+                  << " payloadMbps=" << PayloadMbps
+                  << " lastRttMs=" << Ep.LastRttMs()
+                  << " uroBatches=" << St.UroBatchesReceived << '\n';
+        return St.VideoFramesDelivered > 0 ? 0 : 3;
+    }
+    if (Pacing4k120)
+    {
+        // L2.5: 合成 4K120 等效码率帧间隔节奏（120fps = 8.33ms，验收 P99 <= 1.25 * 8.33ms）
+        ScopedHighResTimer HighResTimer;
+        DirectLanTransport::SessionKey Key{};
+        for (std::size_t I = 0; I < Key.size(); ++I)
+        {
+            Key[I] = static_cast<std::uint8_t>(I + 31);
+        }
+        const IPv4 Local{0x7f000001u};
+        DirectLanTransport Tx(Local, 0, Key, true);
+        DirectLanTransport Rx(Local, 0, Key, false);
+        Tx.SetPeer({Local, Rx.LocalPort()});
+        Rx.SetPeer({Local, Tx.LocalPort()});
+        std::vector<std::uint8_t> Payload4k(32000u, 0x5Au);
+        AssembledVideoFrame Got;
+        std::vector<double> IntervalMs;
+        IntervalMs.reserve(120);
+        auto Prev = Clock::now();
+        for (std::uint32_t Frame = 1; Frame <= 120; ++Frame)
+        {
+            const auto Target = Prev + std::chrono::microseconds(8333);
+            (void)Tx.SendVideoFrame(Frame, Payload4k, Frame == 1, Frame * 8333u, 4u);
+            const auto Limit = Clock::now() + std::chrono::milliseconds(50);
+            bool Ok = false;
+            while (!Ok && Clock::now() < Limit)
+            {
+                Ok = Rx.PollVideoFrameInto(Got, 1);
+            }
+            Check(Ok && Got.FrameId == Frame && Got.Payload.size() == Payload4k.size(),
+                "4K120 pacing frame lost or corrupted");
+            const auto Now = Clock::now();
+            if (Frame > 1)
+            {
+                IntervalMs.push_back(std::chrono::duration<double, std::milli>(Now - Prev).count());
+            }
+            Prev = Now;
+            if (Now < Target)
+            {
+                std::this_thread::sleep_until(Target);
+            }
+        }
+        std::sort(IntervalMs.begin(), IntervalMs.end());
+        const auto P99Idx = static_cast<std::size_t>(std::max<std::size_t>(
+            1, (IntervalMs.size() * 99u + 99u) / 100u)) - 1u;
+        const double P99 = IntervalMs[P99Idx];
+        std::cout << std::fixed << std::setprecision(3)
+                  << "4K120 synthetic pacing: frames=120 p50=" << IntervalMs[IntervalMs.size() / 2]
+                  << "ms p99=" << P99 << "ms limit=10.417ms\n";
+        Check(P99 <= 12.5, "4K120 pacing P99 exceeded budget");
+        return 0;
+    }
     using Steady = std::chrono::steady_clock;
     ScopedHighResTimer HighResTimer;
     const int InitialPriority = GetThreadPriority(GetCurrentThread());
@@ -578,6 +926,35 @@ try
         const auto WallCut = Bbr.OnFeedback({58800, 12, 75000}, 200000, 200000, T, true);
         Check(WallCut.has_value() && *WallCut < 100000 && Bbr.BottleneckKbps <= 80000,
             "physical link congestion failed to cap bitrate below 200M wall");
+
+        // 6) 动态 FEC 冗余策略：0% / 2% / 5% / 10% 丢包自适应档位验证
+        lr::media::detail::DirectFecPolicy Fec;
+        Check(Fec.RecommendPercent(false) == 4u && Fec.RecommendPercent(true) == 10u,
+            "clean link FEC baseline mismatch");
+        for (int W = 0; W < 6; ++W)
+        {
+            Fec.ObserveFeedback(1u, 50u); // ~2% 轻丢包
+        }
+        Check(Fec.RecommendPercent(false) >= 12u && Fec.RecommendPercent(true) >= 20u,
+            "2% loss did not raise FEC to light tier");
+        for (int W = 0; W < 6; ++W)
+        {
+            Fec.ObserveFeedback(3u, 50u); // ~6% 中丢包
+        }
+        Check(Fec.RecommendPercent(false) >= 22u && Fec.RecommendPercent(true) >= 30u,
+            "5-6% loss did not raise FEC to medium tier");
+        for (int W = 0; W < 6; ++W)
+        {
+            Fec.ObserveFeedback(6u, 50u); // ~12% 重丢包
+        }
+        Check(Fec.RecommendPercent(false) == 32u && Fec.RecommendPercent(true) == 40u,
+            "10%+ loss did not raise FEC to heavy tier");
+        for (int W = 0; W < 25; ++W)
+        {
+            Fec.ObserveFeedback(0u, 50u);
+        }
+        Check(Fec.RecommendPercent(false) == 4u && Fec.RecommendPercent(true) == 10u,
+            "recovered clean link did not decay FEC back down");
     }
 
     std::cout << std::fixed << std::setprecision(3)

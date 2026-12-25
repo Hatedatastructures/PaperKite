@@ -100,6 +100,11 @@ namespace lr
             {
                 ReferenceKbps = 20'000u;
             }
+            if (Video.Chroma == VideoChroma::Yuv444)
+            {
+                // 4:4:4 色度数据量为 4:2:0 的 4 倍，给予 1.35× 参考码率避免色度挤占亮度清晰度。
+                ReferenceKbps = ReferenceKbps * 27u / 20u;
+            }
             constexpr auto ReferencePixelRate = 1920ull * 1080 * 60;
             const auto Scaled = (std::uint64_t{ReferenceKbps} * PixelRate(Video) + ReferencePixelRate / 2) /
                                 ReferencePixelRate;

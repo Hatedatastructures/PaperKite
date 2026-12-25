@@ -116,6 +116,9 @@ class WorkspaceController extends ChangeNotifier {
   bool Busy(String Area) => _Busy.contains(Area);
   String? Issue(String Area) => _Issues[Area];
 
+  Future<Fields?> QueryMap(String Method, [Fields? Arguments]) =>
+      Bridge.QueryMap(Method, Arguments);
+
   bool get HasDeviceIssues => _Issues.keys.any(
     (Area) => Area.startsWith('device-') || Area.startsWith('phoneActivate-'),
   );

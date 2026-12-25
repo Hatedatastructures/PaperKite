@@ -44,7 +44,9 @@ class _QualityDialogState extends State<QualityDialog> {
   late int _Rate = QualityFrameRates.contains(widget.Initial.Fps)
       ? widget.Initial.Fps
       : 0;
-  late String _Codec = widget.Initial.Codec, _Color = widget.Initial.ColorValue;
+  late String _Codec = widget.Initial.Codec,
+      _Color = widget.Initial.ColorValue,
+      _Chroma = widget.Initial.Chroma;
   late bool _Software = widget.Initial.Software,
       _Virtual = widget.Initial.VirtualDisplay;
   late bool _AdaptFps = widget.Initial.AdaptFps,
@@ -148,8 +150,11 @@ class _QualityDialogState extends State<QualityDialog> {
 
   void _SetCodec(String Codec) {
     _Codec = Codec;
-    if (Codec == 'av1') {
+    if (Codec == 'av1' || Codec == 'hevc') {
       _Software = false;
+      if (Codec == 'av1') {
+        _Chroma = '420';
+      }
     } else {
       _Color = 'sdr';
       if (QualityNeedsAv1(_Read('width') ?? 1920, _Read('height') ?? 1080) &&
@@ -166,6 +171,17 @@ class _QualityDialogState extends State<QualityDialog> {
     } else {
       _UpdateBitrateForFormat();
     }
+  }
+
+  void _SetTrueColor(bool Enabled) {
+    _Chroma = Enabled ? '444' : '420';
+    if (Enabled) {
+      _Software = false;
+      if (_Codec == 'av1') {
+        _Codec = _Codecs.contains('hevc') ? 'hevc' : 'h264';
+      }
+    }
+    _UpdateBitrateForFormat();
   }
 
   void _SetSize(String Choice, {bool AllowAutomaticCodec = true}) {
@@ -246,6 +262,8 @@ class _QualityDialogState extends State<QualityDialog> {
     final Values = <String, Object>{
       'codec': _Codec,
       'color': _Color,
+      if (Q.HasChroma || _Chroma == '444')
+        'chroma': (_Software || _Codec == 'av1') ? '420' : _Chroma,
       'software': _Software,
       'virtualDisplay': _Virtual,
       if (Q.HasSizeMode) 'sizeMode': _SizeMode,
@@ -519,8 +537,17 @@ class _QualityDialogState extends State<QualityDialog> {
           _Codec == 'h264' ? null : (Value) => setState(() => _Color = Value),
           Disabled: {if (!HDR) 'hdr10'},
         ),
+        if (Q.HasChroma || _WindowsBitrate)
+          Toggle(
+            '真彩 4:4:4（超清文字）',
+            _Chroma == '444' && _Codec != 'av1' && !_Software,
+            () => _SetTrueColor(_Chroma != '444'),
+          ),
         if (_Codec == 'h264')
-          Toggle('软件兼容模式', _Software, () => _Software = !_Software),
+          Toggle('软件兼容模式', _Software, () {
+            _Software = !_Software;
+            if (_Software) _Chroma = '420';
+          }),
         if (!Q.HasSizeMode)
           Toggle('请求远端虚拟显示器', _Virtual, () => _Virtual = !_Virtual),
         if (Q.HasAdaptSize || Q.HasAdaptFps || Q.HasAdaptBitrate) Rule,
@@ -685,6 +712,7 @@ class _QualityDialogState extends State<QualityDialog> {
               LimitNetwork: _LimitNetwork,
               Codec: _Codec,
               ColorValue: _Color,
+              Chroma: _Chroma,
               Software: _Software,
               Virtual: _Virtual,
               Codecs: _Codecs,
@@ -701,7 +729,12 @@ class _QualityDialogState extends State<QualityDialog> {
               OnBitrateEdited: (_) => _BitrateFollowsFormat = false,
               OnCodecChanged: (Value) => setState(() => _SetCodec(Value)),
               OnColorChanged: (Value) => setState(() => _Color = Value),
-              OnSoftwareChanged: (Value) => setState(() => _Software = Value),
+              OnTrueColorChanged: (Value) =>
+                  setState(() => _SetTrueColor(Value)),
+              OnSoftwareChanged: (Value) => setState(() {
+                _Software = Value;
+                if (Value) _Chroma = '420';
+              }),
               OnVirtualChanged: (V) => setState(() => _Virtual = V),
               OnUseViewportSize: () => setState(() => _SetSize('viewport')),
             ),

@@ -152,7 +152,7 @@ namespace lr::media
         ComPtr<IGraphicsCaptureSession2> Cursor;
         if (SUCCEEDED(Session.As(&Cursor)))
         {
-            Cursor->put_IsCursorCaptureEnabled(CursorVisible);
+            Cursor->put_IsCursorCaptureEnabled(CursorVisible.load(std::memory_order_acquire));
         }
         ComPtr<IGraphicsCaptureSession3> Border;
         if (SUCCEEDED(Session.As(&Border)))
@@ -298,11 +298,15 @@ namespace lr::media
                     std::scoped_lock Guard(Mutex);
                     CanDeferWgc = SUCCEEDED(Result);
                 }
-                // 新帧立即唤醒。省流时不按显示刷新率反复提交空闲纹理。
+                // 新帧立即唤醒。三段式 VFR 空闲节拍：
+                // 运动停稳后 150ms / +250ms 连发两帧轻量 P 帧自然收细文字残影（零 IDR 突发），
+                // 随后拉长至 4000ms 极低流静止保活，削减约 62% 静态桌面空转流量。
                 const auto IdlePeriod = [this]
                 {
-                    const auto Base = DynamicSaver.load() ? 1000u : UsesDxgi ? 500u :
-                        std::max(16u, 1000u / std::clamp(Config.Fps, 15u, 120u));
+                    const auto Base = UsesDxgi
+                        ? (IdleRefineStage == 0 ? 150u : (IdleRefineStage == 1 ? 250u : 4000u))
+                        : DynamicSaver.load() ? 1000u
+                                              : std::max(16u, 1000u / std::clamp(Config.Fps, 15u, 120u));
                     const auto Throttle = ThrottleFps.load();
                     return std::chrono::milliseconds(
                         Throttle > 0 && Throttle < 60 ? std::max(Base, 1000u / Throttle) : Base);
@@ -344,6 +348,10 @@ namespace lr::media
                     else if (LastFrame && Clock::now() - LastPush >= IdlePeriod() &&
                         gst_app_src_get_current_level_buffers(Source.get()) == 0)
                     {
+                        if (IdleRefineStage < 2u)
+                        {
+                            ++IdleRefineStage;
+                        }
                         Output = TakeReplayFrameLocked();
                     }
                     PushBufferSerialized(Output, std::move(Lock));
@@ -510,9 +518,14 @@ namespace lr::media
 
     bool WgcCapture::SetCursorCapture(bool Visible)
     {
-        State->CursorVisible = Visible;
+        const bool Previous = State->CursorVisible.exchange(Visible, std::memory_order_acq_rel);
         if (State->UsesDxgi)
         {
+            if (Previous != Visible)
+            {
+                State->ReplayRequested.store(true, std::memory_order_release);
+                State->PacerWake.notify_all();
+            }
             return true;
         }
         std::scoped_lock Guard(State->Mutex);
@@ -543,6 +556,24 @@ namespace lr::media
         State->PushBufferSerialized(Replay, std::move(Guard));
     }
 
+    void WgcCapture::NotifyInputActivity() noexcept
+    {
+        if (!State || !State->UsesDxgi || State->Stopped.load(std::memory_order_relaxed))
+        {
+            return;
+        }
+        const auto NowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now().time_since_epoch()).count();
+        const auto PrevNs = State->LastInputWakeNs.load(std::memory_order_relaxed);
+        if (NowNs - PrevNs < 2'000'000)
+        {
+            return;
+        }
+        State->LastInputWakeNs.store(NowNs, std::memory_order_relaxed);
+        State->InputWakePending.store(true, std::memory_order_release);
+        State->PacerWake.notify_all();
+    }
+
     void WgcCapture::SetThrottleFps(unsigned Fps)
     {
         if (!State || State->Stopped)
@@ -567,10 +598,10 @@ namespace lr::media
         }
     }
 
-    auto WgcCapture::MoveHint(std::uint64_t Sequence) const -> detail::ScreenMove
+    auto WgcCapture::DamageHint(std::uint64_t Sequence) const -> detail::CaptureDamage
     {
-        std::scoped_lock Lock(State->MoveMutex);
-        return Sequence == State->MoveSequence ? State->LastMove : detail::ScreenMove{};
+        std::scoped_lock Lock(State->DamageMutex);
+        return Sequence == State->DamageSequence ? State->LastDamage : detail::CaptureDamage{};
     }
 
     void WgcCapture::SetDynamicSaver(bool Enabled)

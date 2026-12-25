@@ -2272,24 +2272,84 @@ void main() {
       final Devices = [
         Peer,
         {...Peer, 'id': 'mobile', 'system': 'Android', 'name': '测试平板'},
+        {
+          ...Peer,
+          'id': 'nearby-phone',
+          'system': 'iOS',
+          'name': '附近手机',
+          'trusted': false,
+          'account': false,
+          'nearby': true,
+        },
+        {
+          ...Peer,
+          'id': 'nearby-pc',
+          'system': 'Windows 11',
+          'name': '附近电脑',
+          'trusted': false,
+          'account': false,
+          'nearby': true,
+        },
       ];
       final HostValue = Host(Live({'devices': Devices}));
       await HostValue.Start(Tester, SizeValue: const Size(848, 584));
       expect(find.text('测试平板'), findsNothing);
       await Tap(Tester, find.bySemanticsLabel('无线副屏'));
       final Panel = find.byKey(const ValueKey('wireless-display-flyout'));
+      expect(
+        find.descendant(of: Panel, matching: find.text('实验预览')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: Panel, matching: find.text('画质')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: Panel, matching: find.text('我的设备')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: Panel, matching: find.text('附近设备')),
+        findsOneWidget,
+      );
       expect(find.text('前往本机接收'), findsOneWidget);
-      expect(find.text('测试平板'), findsOneWidget);
+      expect(
+        find.descendant(of: Panel, matching: find.text('测试平板')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: Panel, matching: find.text('附近手机')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('device-cover-action')), findsOneWidget);
       expect(
         find.descendant(of: Panel, matching: find.text('书房工作站')),
         findsNothing,
       );
+      expect(
+        find.descendant(of: Panel, matching: find.text('附近电脑')),
+        findsNothing,
+      );
       expect(Tester.getRect(Panel).top, greaterThanOrEqualTo(44));
       expect(Tester.getRect(Panel).right, lessThanOrEqualTo(710));
-      await Tap(Tester, find.text('其他设备'));
-      expect(find.text('测试平板'), findsNothing);
-      await Tap(Tester, find.text('其他设备'));
+      await Tap(Tester, find.descendant(of: Panel, matching: find.text('画质')));
+      expect(find.text('高码率'), findsOneWidget);
+      await Tap(Tester, find.text('2560×1600'));
+      await Tap(Tester, find.text('120 帧/秒'));
+      await Tap(Tester, find.text('返回'));
+      expect(find.text('1600p · 120Hz · 清晰'), findsOneWidget);
+      await Tap(
+        Tester,
+        find.descendant(of: Panel, matching: find.text('我的设备')),
+      );
+      expect(
+        find.descendant(of: Panel, matching: find.text('测试平板')),
+        findsNothing,
+      );
+      await Tap(
+        Tester,
+        find.descendant(of: Panel, matching: find.text('我的设备')),
+      );
       await Tap(Tester, find.bySemanticsLabel('刷新移动设备'));
       expect(HostValue.Args('discover'), hasLength(1));
       await HostValue.Push(
@@ -2358,7 +2418,7 @@ void main() {
       expect(Tester.getRect(Panel).bottom, lessThanOrEqualTo(410));
       expect(
         find.descendant(of: Panel, matching: find.text('平板电脑 11')),
-        findsOneWidget,
+        findsWidgets,
       );
       await Tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await Tester.pumpAndSettle();

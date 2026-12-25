@@ -19,6 +19,8 @@
 #include <platform/phonecontrol/PhoneControl.hpp>
 #include <platform/windows/DevicePreferences.hpp>
 #include <platform/windows/Discovery.hpp>
+#include <platform/windows/HostAudioControl.hpp>
+#include <platform/windows/System.hpp>
 #include <platform/windows/TailnetDiscovery.hpp>
 
 #include <flutter/event_channel.h>
@@ -459,7 +461,7 @@ struct WorkspaceBridge::State
     std::vector<lr::windows::Interface> Networks_;
     std::optional<lr::windows::ReceiverInterfacePreference> ReceptionPreference_;
     bool ReceptionPreferenceRead_ = false;
-    bool KeepAwake_ = false;
+    lr::windows::ScopedSleepInhibitor KeepAwake_{false, false};
     bool NetworkRefreshPending_ = false;
     std::optional<lr::IPv4> Advertised_;
     std::optional<lr::windows::AccountTagDigest> AdvertisedAccountTag_;
@@ -498,6 +500,8 @@ struct WorkspaceBridge::State
     std::wstring ClipboardNotice_;
     lr::Clock::time_point ClipboardNoticeUntil_{};
     bool HostAudio_ = true;
+    bool MuteHostAudio_ = false;
+    std::uint16_t GamepadDeadzone_ = 0;
     bool DarkMode_ = false;
     bool LocalAv1_ = false;
     bool ToolShowsDisplays_ = false;

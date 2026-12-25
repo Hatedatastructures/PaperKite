@@ -2,6 +2,38 @@
 
 核心回归、数学模型和移动端跨语言测试见[不变量与验证入口](Invariants.md)。用于测试的 JVM 替身保持在测试类路径内。
 
+## CPU 纳秒计时
+
+先按本页配置 Windows Release 环境，再运行以下命令。测试只使用合成数据、内存输入回调和本机回环。
+
+~~~powershell
+cmake --build out/windows-x64-nmake --target lr_pixel_cost lr_pacing_cost lr_frame_cost
+ctest --test-dir out/windows-x64-nmake -R '^(pixel_packets|direct_pacing|frame_cost_correctness)$' -V
+& .\out\windows-x64-nmake\lr_pixel_cost.exe
+& .\out\windows-x64-nmake\lr_pacing_cost.exe --input
+~~~
+
+[像素与留存探针](../cpp/tests/performance/windows/PixelCost.cpp)调用发送端所用的矩形合并、图块编码和基帧留存函数。三类成本分别从已读回的唯一坐标、已有的 BGRA 色值和编码缓冲开始计算。`retain` 不读取标识，完整的按需引用、每帧引用和硬件码流另用下节命令测量。[输入探针](../cpp/tests/performance/windows/PacingCost.cpp)的 `--input` 模式使用内存写入替身，计入队列锁、首发登记和一次按序确认，队列深度分别为 1、8、32 和 64。它不发送实际键鼠事件。
+
+`ns` 行依次输出场景、每批操作数、样本批数、批均值的 P50 与 P95 纳秒、结果校验值。每次先预热 5 批再记录 101 批。每批只读两次时钟，纳秒值由批耗时除以操作数得到，不能当作单次时钟精度或逐事件尾延迟。`pixel_packets` 对照通用编码入口，检查坐标边界、空洞、调色板轮转、游程长度、单槽池及不可共享缓冲。`direct_pacing` 还验证可靠队列在 65,536 次尝试中的次序与回绕。正确性测试不要求达到特定速度。
+
+## 局部画面处理与分块计时
+
+在已配置 MSVC、GStreamer、OpenSSL 的 Windows 发行构建环境运行。两个探针只使用合成数据和本机回环，不读取实际桌面，也不注入系统输入。
+
+~~~powershell
+cmake --build out/windows-x64-nmake --target lr_frame_cost lr_pacing_cost
+ctest --test-dir out/windows-x64-nmake -R '^(frame_cost_correctness|direct_pacing)$' -V
+& .\out\windows-x64-nmake\lr_frame_cost.exe
+& .\out\windows-x64-nmake\lr_pacing_cost.exe
+~~~
+
+[画面探针](../cpp/tests/performance/windows/FrameCost.cpp)先预热，再分别测量乱序像素合并、编码基帧标识，以及 D3D11 纹理比较到封包。`cost` 后依次是场景、样本数、P50 和 P95 微秒、正文或包的字节数。基帧场景用一组 30 帧的平均单帧耗时作为一个样本。`--check` 还会核对两种起始码、编码缓冲回收、稠密与稀疏图像交替、无效变化范围和完整参考纹理。缺少 D3D11 时返回 77。
+
+有 NVIDIA D3D11 H.265 编码器时可另跑 `& .\out\windows-x64-nmake\lr_frame_cost.exe --hevc`。它把 120 帧 4K 合成测试图编码一次，重用同一批码流，分别每帧取标识和每 30 帧取一次。每批以单帧均摊耗时计入样本。此项只比较同版本的两种访问频率，编码器用时不在计时区间内。
+
+[分块探针](../cpp/tests/performance/windows/PacingCost.cpp)交替重放旧循环和生产等待逻辑。每次实际收发一个带 8 字节头的 32,000 字节块，并逐字节核对。`pacing` 后依次是版本、等待次数、每次等待的平均线程周期数、实际等待的 P50 与 P95 微秒、每次等待的平均控制包轮询次数。首批 10 次用于预热。CTest 只检查时序约束、控制消息、接收内容和取消，不按机器速度判定通过。[同机实测与限制](Performance.md)
+
 ## 回环输入计时
 
 Windows 原生 Release 构建后，在已经配置 OpenSSL 和 GStreamer 的普通用户终端运行下面的命令。
@@ -23,6 +55,8 @@ Windows 原生 Release 构建后，在已经配置 OpenSSL 和 GStreamer 的普�
 读首帧行确认实际后端。`fast_input` 依次记录开始和结束快照上的快速通道状态、两个时刻的输入 RTT，单位毫秒，负数表示未知。两个快照均为活动仍不能推出每个包都走了快速通道。`reconnect` 给出第二次首帧、被控端就绪耗时和实际后端。被控端把输入时间戳留在内存中，统计结束后一次写出。
 
 两个进程使用临时配置和合成画面。主控每隔约 6 至 10 毫秒提交一次绝对位置，共 384 次。每行 `motion_core` 依次给出横坐标、提交和接收回调的计数器值、每秒计数。两次读数之差乘 1000 再除以每秒计数得到毫秒。仅统计能配对的事件，需同时检查 `session` 行末两列的收到数与发送数。其余列为首帧毫秒、采样秒数、帧率、两进程合计 CPU 核数、丢帧数。
+
+0.6.65 的无窗口探针还会为匹配的位置输出 `motion_submit`，依次给出横坐标、提交、提交调用返回、普通媒体通道开始发送、被控端回调、每秒计数。只有 `--feature motion` 记录普通媒体通道的发送时刻，其他模式该列为零。调用返回和异步派发可能重叠，因此提交至返回不能再加到提交至回调上。所有日志在采样结束后输出。
 
 此模式不创建会话窗口，不移动系统鼠标。测量不含用户操作、显示刷新和物理设备响应。比较时保持两组画面、编解码器和负载一致，先用相同二进制重复采样，再交替新旧版本，分别报告中位数和尾延迟。
 
@@ -52,7 +86,7 @@ Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspa
 ~~~powershell
 .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk 'C:\SDKs\flutter' -RunChecks -ReleasePackage
 .\scripts\Build\Build-LanRemote.ps1 -Configuration Release -RunTests
-.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\PaperKite-0.6.63-win11-x64.zip'
+.\scripts\Verify\Test-FlutterProduct.ps1 -Archive '.\dist\windows\PaperKite-0.6.65-win11-x64.zip'
 ~~~
 
 `-RunChecks` 运行 Flutter 静态检查和测试。`-ReleasePackage` 输出正式命名的客户端 ZIP、SHA-256 和包内清单。`-DeveloperShell` 使用已加载 MSVC/SDK 的 x64 NMake 环境，应用暂存于 `out/FlutterBundle`。
@@ -74,10 +108,10 @@ Windows 客户端在仓库根目录构建，Flutter 包名为 `paperkite_workspa
 Windows 客户端交付一个 x64 MSI，包含 `PaperKite.exe`、`PaperKiteReceiverService.exe` 与 `PaperKiteReceiverAgent.exe`。Flutter ZIP 用于便携运行、构建暂存和普通用户回环验收。提供 WiX 5 CLI 以及同版本的 Firewall 和 Util 扩展。Util 可与 Firewall 放在同一目录、从 WiX 扩展缓存读取，或用 `-UtilExtension` 指定。打包会核对 ZIP 内清单并登记服务恢复与同子网防火墙规则。
 
 ~~~powershell
-.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\PaperKite-0.6.63-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
+.\scripts\Package\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\PaperKite-0.6.65-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
 ~~~
 
-当前 Flutter 版本 `0.6.63+7` 对应 MSI 版本 `0.6.63`。升级沿用原 UpgradeCode。打包需要 x64 MSVC 开发者环境，脚本会将静态链接运行库的原生助手嵌入 MSI 的 Binary 表。交互安装在 InstallValidate 前核对安装路径、用户 SID、会话和窗口，使用原版退出命令，等待旧进程结束。InstallFinalize 后以 `--after-install` 启动工作区并核对新进程的可见主窗口。静默安装不启动界面。卸载由 Windows Installer 停止服务并移除应用规则。接收设备的信任和配置留在程序目录下的 ReceiverData。真实安装、升级和卸载应在获授权的独立 Windows 机器验收。
+当前 Flutter 版本 `0.6.65+7` 对应 MSI 版本 `0.6.65`。升级沿用原 UpgradeCode。打包需要 x64 MSVC 开发者环境，脚本会将静态链接运行库的原生助手嵌入 MSI 的 Binary 表。交互安装在 InstallValidate 前核对安装路径、用户 SID、会话和窗口，使用原版退出命令，等待旧进程结束。InstallFinalize 后以 `--after-install` 启动工作区并核对新进程的可见主窗口。静默安装不启动界面。卸载由 Windows Installer 停止服务并移除应用规则。接收设备的信任和配置留在程序目录下的 ReceiverData。真实安装、升级和卸载应在获授权的独立 Windows 机器验收。
 
 ## Linux 主控预览构建
 
@@ -149,7 +183,7 @@ TLS 信令和 WebRTC DTLS 共用应用目录中的 OpenSSL 3.5.9。GStreamer 运
 在交互式 Windows 桌面运行。`Test-FlutterProduct.ps1` 核验包内文件，并可用独立用户数据目录和本机中继启动两个客户端。原生媒体探针随 CMake 测试构建。
 
 ~~~powershell
-$Zip = '.\dist\windows\PaperKite-0.6.63-win11-x64.zip'
+$Zip = '.\dist\windows\PaperKite-0.6.65-win11-x64.zip'
 $Probe = '.\out\windows-x64-nmake\lr_remote_tests.exe'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip
 ~~~
@@ -171,13 +205,11 @@ Pop-Location
 
 默认验证缺少虚拟屏驱动时的拒绝路径。可以在装有兼容 SudoVDA 并开启其看门狗的专用机器加上 `-UseVirtualDisplay`，执行创建、使用及断开虚拟屏的探针。HDR 测试在现有桌面上运行 FP16 WGC，强制走两种颜色协议路径。实际显示亮度和色域需要 HDR 屏幕测量。
 
-ZIP 是未签名的便携发布包。Flutter 引擎和 VC++ CRT DLL 放在应用目录，GStreamer 插件放在 `gstreamer/lib/gstreamer-1.0`。包内 `dependencies.json` 和 `sha256.json` 记录实际二进制、依赖和校验。
+ZIP 是便携发布包。Flutter 引擎和 VC++ CRT DLL 放在应用目录，GStreamer 插件放在 `gstreamer/lib/gstreamer-1.0`。包内 `dependencies.json` 和 `sha256.json` 记录实际二进制、依赖和校验。
 
 ### 随包交付虚拟显示驱动
 
-默认 ZIP 和 MSI 不包含虚拟显示驱动，MSI 跳过驱动安装。要随包交付驱动，给 `Build-FlutterWorkspace.ps1 -ReleasePackage` 或 `Package-Windows.ps1` 显式传入 `-VirtualDriverDirectory`。该目录须含有再分发许可的 SudoVDA x64 驱动文件 `SudoVDA.inf`、`SudoVDA.dll`、`SudoVDA.cat` 与许可文件 `LICENSE.txt`。打包时用 Windows SDK 的 `signtool.exe` 核对驱动签名和目录成员，文件放在 `drivers/SudoVDA/` 并计入清单。生成 MSI 时再次核验，只有携带合规驱动的包才会执行驱动安装。客户端使用虚拟屏时还会探测 SudoVDA 0.2 接口与看门狗。
-
-Apollo v0.4.6 里的 SudoVDA 目录由自签名证书签署，干净的 Windows 信任链校验失败。正式随包交付需要可再分发的受信签名版本。预览包默认按便携应用运行，驱动安装在被控端单独授权并执行。[Apollo v0.4.6](https://github.com/ClassicOldSong/Apollo/releases/tag/v0.4.6) · [Windows 驱动签名](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/driver-signing)
+默认 ZIP 和 MSI 不包含虚拟显示驱动，MSI 跳过驱动安装。预览包默认按便携应用运行，虚拟显示驱动可在独立测试环境中单独部署。客户端使用虚拟屏时会探测 SudoVDA 0.2 接口与看门狗。
 
 ## 从源码生成两种服务包
 
@@ -206,7 +238,7 @@ Windows 原生服务需要 x64 MSVC、OpenSSL 3、Boost 和 Go 1.26。准备好 
 在交互式 Windows 11 桌面使用客户端和中继 ZIP。双客户端测试使用隔离设备身份和用户目录，通过本机中继配对。添加 `-PairingOnly` 可聚焦添加码和配对，完整 `Pair` 模式继续检查串流。网络探针另测服务停止及 UDP 不通，路径换成实际解包的位置。
 
 ~~~powershell
-$ServerZip = '.\dist\server\PaperKite-Server-0.6.63-win-x64.zip'
+$ServerZip = '.\dist\server\PaperKite-Server-0.6.65-win-x64.zip'
 .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $Zip -Mode Pair -LoopbackServerArchive $ServerZip
 .\scripts\Verify\Test-HubRemote.ps1 -ApplicationDirectory .\PaperKite -ServerDirectory .\PaperKite-Server-Windows -DesktopProbe $Probe -EvidenceDirectory .\out\hub-run
 ~~~

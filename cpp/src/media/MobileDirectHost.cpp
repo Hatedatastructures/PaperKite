@@ -1,5 +1,6 @@
 #include "MobileDirectState.hpp"
 #include <media/Endpoint.hpp>
+#include <media/detail/EncoderControl.hpp>
 
 #include <gst/app/gstappsink.h>
 #include <gst/video/video-event.h>
@@ -35,16 +36,32 @@ namespace lr::media
             return std::clamp((Kbps * 2u) / ClampedFps, 1200u, 16000u);
         }
 
-        [[nodiscard]] auto FormatNvencElement(const char* ElementName, unsigned Kbps, unsigned Fps,
-            bool)
+        [[nodiscard]] auto FormatNvencElement(const char* ElementName, VideoCodec Codec,
+            unsigned Width, unsigned Height, unsigned Kbps, unsigned Fps)
             -> std::string
         {
-            // 限顶低延迟 VBR：不硬锁 qp-max，静止/复推帧极低码率（<1Mbps）且动态场景不爆包、零无线排队延迟。
+            // 限顶低延迟 VBR：不硬锁 qp-max，静止/复推帧极低码率且动态场景不爆包、零无线排队延迟。
+            VideoConfig Cfg{};
+            Cfg.MaxWidth = Width;
+            Cfg.MaxHeight = Height;
+            Cfg.Fps = Fps;
+            Cfg.Kbps = Kbps;
+            Cfg.Codec = Codec;
+            Cfg.Chroma = VideoChroma::Yuv420;
+            Cfg.Color = VideoColor::Sdr;
+            const auto Tuning = detail::ComputeNvencTuning(Cfg, false);
             const unsigned VbvKbits = ComputeNvencVbvKbits(Kbps, Fps);
             return std::string(ElementName) +
-                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr "
-                "multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
-                "zerolatency=true bframes=0 gop-size=-1 repeat-sequence-header=true aud=false "
+                " name=encoder preset=" + Tuning.Preset +
+                " tune=" + Tuning.Tune +
+                " multi-pass=" + Tuning.MultiPass +
+                " rc-mode=vbr const-quality=" + std::to_string(Tuning.ConstQuality) +
+                " qp-min-i=" + std::to_string(Tuning.QpMinI) +
+                " qp-min-p=" + std::to_string(Tuning.QpMinP) +
+                " spatial-aq=" + (Tuning.SpatialAq ? "true" : "false") +
+                " temporal-aq=" + (Tuning.TemporalAq ? "true" : "false") +
+                " strict-gop=" + (Tuning.StrictGop ? "true" : "false") +
+                " zerolatency=true bframes=0 gop-size=-1 repeat-sequence-header=true aud=false "
                 "bitrate=" +
                 std::to_string(Kbps) + " max-bitrate=" + std::to_string(Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
@@ -215,9 +232,10 @@ namespace lr::media
             "leaky=downstream ! ";
 
         const bool FullBitrate = FullBitrate_.load(std::memory_order_acquire);
+        (void)FullBitrate;
         if (HasNvencHevc)
         {
-            Desc += FormatNvencElement("nvd3d11h265enc", Kbps, Fps, FullBitrate) +
+            Desc += FormatNvencElement("nvd3d11h265enc", VideoCodec::Hevc, W, H, Kbps, Fps) +
                 (Hdr10 ? " ! video/x-h265,stream-format=byte-stream,alignment=au,profile=main-10 ! "
                        : " ! video/x-h265,stream-format=byte-stream,alignment=au ! ");
             Codec_ = "h265";
@@ -225,7 +243,7 @@ namespace lr::media
         }
         else if (HasNvencAvc)
         {
-            Desc += FormatNvencElement("nvd3d11h264enc", Kbps, Fps, FullBitrate) +
+            Desc += FormatNvencElement("nvd3d11h264enc", VideoCodec::H264, W, H, Kbps, Fps) +
                 " ! video/x-h264,stream-format=byte-stream,alignment=au ! ";
             Codec_ = "h264";
             Backend_ = CaptureTag + " / NVENC H.264";
@@ -488,15 +506,66 @@ namespace lr::media
             L"Games", nullptr, false, THREAD_PRIORITY_HIGHEST);
         struct DisplayAwakeGuard
         {
-            DisplayAwakeGuard()
+            HANDLE PowerRequest_ = nullptr;
+            bool SysOk_ = false;
+            bool DispOk_ = false;
+            bool UsedFallback_ = false;
+
+            DisplayAwakeGuard() noexcept
             {
-                SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+                REASON_CONTEXT Context{};
+                Context.Version = POWER_REQUEST_CONTEXT_VERSION;
+                Context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+                Context.Reason.SimpleReasonString =
+                    const_cast<wchar_t*>(L"PaperKite mobile direct remote session");
+                HANDLE Req = PowerCreateRequest(&Context);
+                if (Req != INVALID_HANDLE_VALUE && Req != nullptr)
+                {
+                    const BOOL SysOk = PowerSetRequest(Req, PowerRequestSystemRequired);
+                    const BOOL DispOk = PowerSetRequest(Req, PowerRequestDisplayRequired);
+                    if (SysOk && DispOk)
+                    {
+                        PowerRequest_ = Req;
+                        SysOk_ = true;
+                        DispOk_ = true;
+                        return;
+                    }
+                    if (DispOk)
+                    {
+                        (void)PowerClearRequest(Req, PowerRequestDisplayRequired);
+                    }
+                    if (SysOk)
+                    {
+                        (void)PowerClearRequest(Req, PowerRequestSystemRequired);
+                    }
+                    CloseHandle(Req);
+                }
+                UsedFallback_ =
+                    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) != 0;
             }
 
-            ~DisplayAwakeGuard()
+            ~DisplayAwakeGuard() noexcept
             {
-                SetThreadExecutionState(ES_CONTINUOUS);
+                if (PowerRequest_ != nullptr)
+                {
+                    if (DispOk_)
+                    {
+                        (void)PowerClearRequest(PowerRequest_, PowerRequestDisplayRequired);
+                    }
+                    if (SysOk_)
+                    {
+                        (void)PowerClearRequest(PowerRequest_, PowerRequestSystemRequired);
+                    }
+                    CloseHandle(PowerRequest_);
+                }
+                else if (UsedFallback_)
+                {
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
             }
+
+            DisplayAwakeGuard(const DisplayAwakeGuard&) = delete;
+            DisplayAwakeGuard& operator=(const DisplayAwakeGuard&) = delete;
         } const AwakeGuard;
 
         const SOCKET Accepted = AcceptAndAuthenticateClient();

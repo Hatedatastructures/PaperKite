@@ -168,6 +168,7 @@ class WorkspaceQuality {
       Codec = Data['codec'] as String? ?? 'h264',
       Mode = Data['mode'] as String?,
       ColorValue = Data['color'] as String? ?? 'sdr',
+      Chroma = Data['chroma'] as String? ?? '420',
       VirtualDisplay = Data['virtualDisplay'] as bool? ?? false,
       Software = Data['software'] as bool? ?? false,
       SizeMode = switch (Data['sizeMode']) {
@@ -186,16 +187,17 @@ class WorkspaceQuality {
       }.contains(Data['sizeMode']),
       HasAdaptFps = Data['adaptFps'] is bool,
       HasAdaptSize = Data['adaptSize'] is bool,
-      HasAdaptBitrate = Data['adaptBitrate'] is bool;
+      HasAdaptBitrate = Data['adaptBitrate'] is bool,
+      HasChroma = Data['chroma'] is String;
 
   final int Width, Height, Fps, MaxKbps, BitrateKbps, JitterMs;
-  final String Codec, ColorValue;
+  final String Codec, ColorValue, Chroma;
   final String? Mode;
   final bool? DataSaver;
   final bool VirtualDisplay, Software;
   final String SizeMode;
   final bool AdaptFps, AdaptSize, AdaptBitrate;
-  final bool HasSizeMode, HasAdaptFps, HasAdaptSize, HasAdaptBitrate;
+  final bool HasSizeMode, HasAdaptFps, HasAdaptSize, HasAdaptBitrate, HasChroma;
 
   String get Summary {
     final SizeValue = switch (SizeMode) {
@@ -215,6 +217,7 @@ class WorkspaceQuality {
     'jitterMs': JitterMs,
     'codec': Codec,
     'color': ColorValue,
+    if (HasChroma) 'chroma': Chroma,
     'virtualDisplay': VirtualDisplay,
     'software': Software,
     if (HasSizeMode) 'sizeMode': SizeMode,
@@ -268,12 +271,13 @@ class WorkspaceFile {
       Name = Data['name'] as String? ?? '',
       SizeValue = Data['size'] as int? ?? 0,
       Completed = Data['completed'] as int? ?? 0,
+      QueuedCount = Data['queuedCount'] as int? ?? 0,
       Kbps = Data['kbps'] as int?,
       Stage = Data['stage'] as String? ?? 'idle',
       Incoming = Data['incoming'] as bool? ?? false,
       Message = Data['message'] as String? ?? '';
 
-  final int Id, SizeValue, Completed;
+  final int Id, SizeValue, Completed, QueuedCount;
   final int? Kbps;
   final String Name, Stage, Message;
   final bool Incoming;
@@ -407,6 +411,11 @@ class WorkspaceSnapshot {
       PairedId = Data['pairedId'] as String?,
       ErrorCode = Data['errorCode'] as String?,
       HostAudio = Data['hostAudio'] as bool? ?? false,
+      MuteHostAudio = Data['muteHostAudio'] == true,
+      HostAudioIsolation = Data['hostAudioIsolation'] as String? ?? 'disabled',
+      GamepadDeadzone = Data['gamepadDeadzone'] as int? ?? 0,
+      PortableAutoStart = Data['portableAutoStart'] == true,
+      CanTogglePortableAutoStart = Data['canTogglePortableAutoStart'] == true,
       ScreenModes = Data['screenModes'] as bool?,
       VirtualDisplay = Data['virtualDisplay'] as bool? ?? false,
       VirtualAvailable = Data['virtualAvailable'] as bool? ?? false,
@@ -523,9 +532,14 @@ class WorkspaceSnapshot {
   final bool SupportsEvents,
       Adding,
       HostAudio,
+      MuteHostAudio,
+      PortableAutoStart,
+      CanTogglePortableAutoStart,
       VirtualDisplay,
       VirtualAvailable,
       VirtualInstallerAvailable;
+  final String HostAudioIsolation;
+  final int GamepadDeadzone;
   final WorkspaceDisplayStatus? VirtualStatus;
   final bool ClipAllowed, ClipSupported, FileEnabled;
   final bool LocalQualityPath;
@@ -675,6 +689,9 @@ class Workspace {
         'connections',
         Id == null ? null : {'id': Id},
       );
+
+  Future<Fields?> QueryMap(String Method, [Fields? Arguments]) =>
+      Channel.invokeMapMethod<Object?, Object?>(Method, Arguments);
 
   Future<Uint8List?> ReadDeviceWallpaper(String Id, String? Cached) =>
       Channel.invokeMethod<Uint8List>('deviceWallpaper', {

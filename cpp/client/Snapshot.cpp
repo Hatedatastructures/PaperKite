@@ -323,6 +323,11 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
         {"supportsConnectionHistory", !Receiver_},
         {"file", workspace::EncodeFile(Session.File)},
         {"hostAudio", HostAudio_},
+        {"muteHostAudio", MuteHostAudio_},
+        {"hostAudioIsolation", win::HostMuteIsolationName(win::EvaluateHostMuteIsolation(MuteHostAudio_))},
+        {"gamepadDeadzone", static_cast<int>(GamepadDeadzone_)},
+        {"portableAutoStart", !Receiver_ && !MachineAgent_ && win::QueryPortableAutoStart()},
+        {"canTogglePortableAutoStart", !Receiver_ && !MachineAgent_},
         {"virtualDisplay", VirtualAllowed_},
         {"screenModes", ScreenModesAllowed_ && ScreenScalingAllowed_},
         {"virtualAvailable", VirtualStatus_ == lr::DisplayStatus::Available},
@@ -567,6 +572,38 @@ auto WorkspaceBridge::State::BuildSessionDetails() const
     if (!Info.QualityFallback.empty())
     {
         Detail << L"\r\n\r\n画质调整\r\n" << win::StatusText(Info.QualityFallback);
+    }
+    Detail << L"\r\n\r\n零拷贝与链路诊断\r\n零拷贝帧 / 跨卡拷贝 / 软件回退   "
+           << Info.Video.ZeroCopyFrames << L" / " << Info.Video.CrossAdapterCopyFrames << L" / "
+           << Info.Video.SoftwareFallbackFrames;
+    if (Info.Video.LastGpuPresentMs > 0.0)
+    {
+        Detail << L"\r\n最近 GPU 呈现耗时   " << std::fixed << std::setprecision(2)
+               << Info.Video.LastGpuPresentMs << L" ms";
+    }
+    if (!Info.Video.ActiveChromaPath.empty())
+    {
+        Detail << L"\r\n色度路径   " << win::Wide(Info.Video.ActiveChromaPath);
+    }
+    if (Info.Video.ActiveFecPercent > 0)
+    {
+        Detail << L"\r\n动态 FEC 冗余   " << Info.Video.ActiveFecPercent << L"%";
+    }
+    if (Info.File.QueuedCount > 0)
+    {
+        Detail << L"\r\n待发送文件队列   " << Info.File.QueuedCount << L" 个";
+    }
+    Detail << L"\r\n被控静音隔离   "
+           << win::Wide(win::HostMuteIsolationName(Info.HostAudioIsolation));
+    const auto QuirkReasons =
+        lr::media::ActiveCodecQuirkReasons(Info.Hosting ? "host" : "controller");
+    if (!QuirkReasons.empty())
+    {
+        Detail << L"\r\n\r\n兼容性降级规则";
+        for (const auto& Reason : QuirkReasons)
+        {
+            Detail << L"\r\n· " << win::Wide(Reason);
+        }
     }
     return Detail.str();
 }

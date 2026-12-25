@@ -123,9 +123,19 @@ namespace lr::windows
                         if (File >> Follow && Follow <= 1)
                         {
                             Policy->FollowRefresh = Follow != 0;
-                            // 旧版本读到 Follow 即结束，新版本只识别显式的可选尾字段。
+                            // 旧版本读到 Follow 即结束，新版本按序识别显式的可选尾字段。
                             std::string Option;
-                            Policy->DataSaver = (File >> Option) && Option == "saver=1";
+                            while (File >> Option)
+                            {
+                                if (Option == "saver=1")
+                                {
+                                    Policy->DataSaver = true;
+                                }
+                                else if (Option == "chroma=444")
+                                {
+                                    Value.Chroma = VideoChroma::Yuv444;
+                                }
+                            }
                         }
                     }
                     else if (Policy->Mode == QualityMode::Performance && Value.Fps == AutomaticVideo.Fps)
@@ -166,6 +176,8 @@ namespace lr::windows
                   << static_cast<unsigned>(Policy->Mode) << ' ' << Policy->FollowRefresh;
         if (Policy && Policy->DataSaver)
             File << " saver=1";
+        if (Value.Chroma == VideoChroma::Yuv444)
+            File << " chroma=444";
         File << '\n';
         File.close();
         if (!File || !MoveFileExW(Temporary.c_str(), Path.c_str(), MOVEFILE_REPLACE_EXISTING))

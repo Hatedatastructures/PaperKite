@@ -118,7 +118,7 @@ namespace lr::perf
     }
 
     void Measure(windows::DesktopService& Viewer, HWND Surface, HANDLE Host,
-        const std::filesystem::path& Fixture, const DispatchTimes& Dispatched)
+        const std::filesystem::path& Fixture, const DispatchTimes& Dispatched, const MotionStarts* Starts)
     {
         const auto Initial = Viewer.Snapshot().Session;
         auto [Start, Started] = NextSample(Viewer, Initial.Video.Frames, Initial.Generation);
@@ -134,6 +134,7 @@ namespace lr::perf
         if ((Surface && GetFocus() != Surface) || Rect.Width < Count + 2)
             throw std::runtime_error("test video surface has no local focus");
         DispatchTimes Sent;
+        DispatchTimes Submitted;
         for (int I = 0; I < Count; ++I)
         {
             const int X = Rect.X + 1 + (Rect.Width - 2) * (I + 1) / (Count + 1);
@@ -144,7 +145,11 @@ namespace lr::perf
             if (Surface)
                 SendMessageW(Surface, WM_MOUSEMOVE, 0, MAKELPARAM(X, Y));
             else
+            {
                 Viewer.SendInputEvent({InputKind::Move, Mapped[0], Mapped[1]}, Initial.Generation);
+                const auto Returned = Ticks();
+                Submitted[{Mapped[0], Mapped[1]}] = Returned;
+            }
             PumpUntil(Clock::now() + std::chrono::milliseconds(Surface ? 23 + I % 17 : 6 + I % 5));
         }
         const auto LastKnown = Viewer.Snapshot().Session.Video.Frames;
@@ -176,6 +181,12 @@ namespace lr::perf
             else
                 std::cout << "motion_core," << Point.first << ',' << SentAt << ',';
             std::cout << Remote->second << ',' << Frequency.QuadPart << '\n';
+            if (!Surface)
+            {
+                const auto Began = Starts ? (*Starts)[Point.first].load(std::memory_order_acquire) : 0;
+                std::cout << "motion_submit," << Point.first << ',' << SentAt << ',' << Submitted.at(Point)
+                          << ',' << Began << ',' << Remote->second << ',' << Frequency.QuadPart << '\n';
+            }
             ++Observed;
         }
         std::cout << "session," << Initial.FirstVideoMs.value() << ',' << Seconds << ','

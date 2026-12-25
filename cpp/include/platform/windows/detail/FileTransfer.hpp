@@ -26,6 +26,8 @@ namespace lr::windows
         asio::awaitable<void> Run(std::shared_ptr<ControlChannel> Channel, bool Host,
             bool FilesOnly = false);
         void Offer(const std::filesystem::path& Source);
+        /** @brief 批量入队多个文件或目录（目录自动递归展开，上限 512 项）（V3.4）。 */
+        void OfferBatch(const std::vector<std::filesystem::path>& Sources);
         void OfferBitmap(Bytes Bitmap);
         void PeerHasOffer();
         void Decide(std::uint64_t Id, std::optional<std::filesystem::path> Destination);

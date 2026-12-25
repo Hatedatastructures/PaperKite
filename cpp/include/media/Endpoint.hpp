@@ -134,6 +134,16 @@ namespace lr::media
         /** @brief Opus 编码音频与实际提交或收到的数据通道输入。区域包已计入 RtpBytes。 */
         std::uint64_t AudioBytes = 0;
         std::uint64_t InputBytes = 0;
+        /** @brief 同显卡零拷贝帧数、跨显卡拷贝帧数及软解/软编回退帧数（L2.1）。 */
+        std::uint64_t ZeroCopyFrames = 0;
+        std::uint64_t CrossAdapterCopyFrames = 0;
+        std::uint64_t SoftwareFallbackFrames = 0;
+        /** @brief 最近一次 GPU 呈现调用耗时（毫秒）。 */
+        double LastGpuPresentMs = 0.0;
+        /** @brief 当前实际生效的色度/真彩传输路径描述（L2.3）。 */
+        std::string ActiveChromaPath;
+        /** @brief 当前 DirectLan 动态 FEC 冗余百分比（L2.4）。 */
+        unsigned ActiveFecPercent = 0;
     };
 
 #ifdef _WIN32
@@ -179,10 +189,13 @@ namespace lr::media
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         void SetThrottleFps(unsigned Fps);
         void SetStreamPerformance(bool FullFps, bool FullBitrate);
+        /** @brief 收到远端鼠标/按键输入时通知本地采集端提前唤醒抓帧，降低端到端操作延迟。 */
+        void NotifyInputActivity() noexcept;
         /** @brief 仅在双方协商后启用扩展图块，旧端默认保持原有纯色矩形。 */
         void SetDamageMode(bool Enabled, bool Regions, bool Tiles = false);
         [[nodiscard]] bool CanPresentRegions() const;
         void Expose();
+        void SetZoomOneToOne(bool Enabled);
         [[nodiscard]] std::shared_ptr<const VideoStill> CopyVideoStill(bool FullResolution = false) const;
         bool StartRecording(const std::filesystem::path& OutputPath);
         void StopRecording();
@@ -205,6 +218,9 @@ namespace lr::media
 #ifdef _WIN32
     bool SupportsVideoFormat(bool Sending, const VideoConfig& Video, bool PreferUnifiedNvenc = false);
     bool UseNvencH264(bool PreferUnifiedNvenc);
+    /** @brief 返回当前本机 GPU 在指定角色下命中的 CodecQuirks 降级原因列表。 */
+    [[nodiscard]] auto ActiveCodecQuirkReasons(std::string_view Role)
+        -> std::vector<std::string>;
 #endif
     bool SupportsSystemAudio(bool Sending);
     bool ValidHostCandidate(std::string_view Candidate, IPv4 Peer);

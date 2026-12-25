@@ -42,5 +42,8 @@ namespace lr::media::detail
         bool RestorePriority_ = false;
         bool HighResTimer_ = false;
     };
+
+    /** @brief 关闭 Win11 进程级 EcoQoS 降频与定时器忽略节流，避免异构大小核误调度与 15.6ms 时钟回退。 */
+    auto DisableProcessPowerThrottling() noexcept -> void;
 } // namespace lr::media::detail
 #endif

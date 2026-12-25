@@ -1560,6 +1560,15 @@ namespace
         std::unique_ptr<SessionWindow> Surface;
         std::vector<Input> SessionUiInput;
         perf::DispatchTimes MotionDispatched;
+        std::shared_ptr<perf::MotionStarts> MotionStarts;
+        if (Feature.Mode == L"motion")
+        {
+            MotionStarts = std::make_shared<perf::MotionStarts>();
+            Config.TestMotionDispatch = [MotionStarts](std::uint16_t X) noexcept
+            {
+                (*MotionStarts)[X].store(perf::Ticks(), std::memory_order_release);
+            };
+        }
         std::uint64_t Generation = 0;
         DesktopService Viewer(Files.Path / "viewer", "Test viewer", std::move(Config));
         try
@@ -1868,10 +1877,15 @@ namespace
             }
             if (Feature.Performance() || Feature.Soak() || Feature.Motion())
             {
+                const bool HardwareEncoder =
+                    First.Encoder.find("Media Foundation") != std::string::npos ||
+                    First.Encoder.find("NVENC") != std::string::npos ||
+                    First.Encoder.find("AMF") != std::string::npos ||
+                    First.Encoder.find("QSV") != std::string::npos;
                 if (!Feature.Motion() &&
                     (First.Video.Width != 1920 || First.Video.Height != 1080 || First.TargetFps != 60 ||
                     First.Video.Backend.find("DXVA") == std::string::npos ||
-                    First.Encoder.find("Media Foundation") == std::string::npos))
+                    !HardwareEncoder))
                 {
                     throw std::runtime_error("performance test requires the 1080p60 hardware path");
                 }
@@ -1882,7 +1896,7 @@ namespace
                 }
                 if (!Feature.Soak())
                     perf::Measure(Viewer, Surface ? static_cast<HWND>(Surface->VideoHandle()) : nullptr, Host.Handle(),
-                        Files.Path, MotionDispatched);
+                        Files.Path, MotionDispatched, MotionStarts.get());
                 else
                     perf::Soak(Viewer, Host.Handle(), 30min);
                 Viewer.Disconnect();
@@ -2678,6 +2692,37 @@ namespace
         if (ReadBackPng.size() < 24 || ReadBackPng[0] != 0x89 || ReadBackPng[1] != 0x50)
         {
             throw std::runtime_error("ReadImageClipboardPng round-trip failed");
+        }
+        // 验证纯 CF_DIB 剪贴板（无 PNG / CF_BITMAP，常见于 Win+V 历史记录与浏览器截图）也能稳定编码为 PNG。
+        {
+            HGLOBAL DibMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + 16);
+            if (!DibMem)
+            {
+                throw std::runtime_error("cannot allocate CF_DIB fixture");
+            }
+            auto* BytesPtr = static_cast<std::uint8_t*>(GlobalLock(DibMem));
+            BITMAPINFOHEADER Header{};
+            Header.biSize = sizeof(Header);
+            Header.biWidth = 2;
+            Header.biHeight = 2;
+            Header.biPlanes = 1;
+            Header.biBitCount = 32;
+            Header.biCompression = BI_RGB;
+            Header.biSizeImage = 16;
+            std::memcpy(BytesPtr, &Header, sizeof(Header));
+            std::memset(BytesPtr + sizeof(Header), 0x80, 16);
+            GlobalUnlock(DibMem);
+            if (!OpenClipboard(HiddenOwner) || !EmptyClipboard() || !SetClipboardData(CF_DIB, DibMem))
+            {
+                GlobalFree(DibMem);
+                throw std::runtime_error("cannot stage CF_DIB-only clipboard");
+            }
+            CloseClipboard();
+            const auto DibPng = ReadImageClipboardPng(HiddenOwner);
+            if (DibPng.size() < 24 || DibPng[0] != 0x89 || DibPng[1] != 0x50)
+            {
+                throw std::runtime_error("ReadImageClipboardPng CF_DIB fallback failed");
+            }
         }
 
         // 2) 验证零中继离线同账号局域网直连 + 同账号自动免批准 + 默认开启剪贴板共享。

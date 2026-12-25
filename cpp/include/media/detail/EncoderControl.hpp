@@ -92,15 +92,40 @@ namespace lr::media::detail
         unsigned CurrentKbps, bool BitrateInBps) noexcept
         -> bool;
 
-    /**
-     * @brief 计算 NVENC 低延迟弹性 VBV 缓冲大小（单位 kbits）。
-     * @param BitrateKbps 目标码率（kbps）。
-     * @param Fps 目标帧率。
-     * @param MobileLowLatency 是否为移动端系统分配端口场景。
-     * @return 限幅后的 VBV 缓冲大小（kbits）。
-     */
+    /** @brief 计算 NVENC 低延迟弹性 VBV 缓冲大小（单位 kbits）。 */
     [[nodiscard]] auto ComputeNvencVbvKbits(unsigned BitrateKbps, unsigned Fps,
         bool MobileLowLatency) noexcept
+        -> unsigned;
+
+    /** @brief 按分辨率、帧率、码率与编解码器计算的 NVENC 低延迟高清晰参数组合。 */
+    struct NvencTuning
+    {
+        const char* Preset = "p3";
+        const char* Tune = "low-latency";
+        const char* MultiPass = "two-pass-quarter";
+        unsigned ConstQuality = 0;
+        bool TemporalAq = true;
+        bool SpatialAq = false;
+        bool StrictGop = false;
+        unsigned QpMinI = 12;
+        unsigned QpMinP = 14;
+    };
+
+    /** @brief 计算 NVENC 预设、两遍分析、QVBR 目标质量与时间自适应量化参数。 */
+    [[nodiscard]] auto ComputeNvencTuning(const VideoConfig& Video, bool HighClarityPath) noexcept
+        -> NvencTuning;
+
+    /**
+     * @brief 计算自适应低延迟抖动缓冲目标（毫秒）。
+     * @param CurrentMs 当前抖动缓冲毫秒数。
+     * @param IsLan 是否为局域网路径。
+     * @param DeltaLost 本窗口新增丢包数。
+     * @param JitterMs 测得抖动（毫秒）。
+     * @param CleanStreak 连续干净窗口计数（原地更新）。
+     * @return 调整后的目标毫秒数。
+     */
+    [[nodiscard]] auto ComputeAdaptiveJitterMs(unsigned CurrentMs, bool IsLan,
+        std::uint64_t DeltaLost, double JitterMs, unsigned& CleanStreak) noexcept
         -> unsigned;
 
     /**
@@ -142,8 +167,13 @@ namespace lr::media::detail
     [[nodiscard]] auto SizeCaps(const VideoConfig& Config)
         -> std::string;
 
-    /** @brief 生成 Windows D3D11 原始视频纹理 Caps 描述。 */
-    [[nodiscard]] auto RawD3d11VideoCaps(const VideoConfig& Config)
+    /**
+     * @brief 生成 Windows D3D11 原始视频纹理 Caps 描述。
+     * @param Config 当前视频编码配置。
+     * @param FullRange 为真且 SDR 时输出全范围 BT.709 (0-255)，保留桌面抗锯齿字体完整灰阶。
+     * @return Caps 描述字符串。
+     */
+    [[nodiscard]] auto RawD3d11VideoCaps(const VideoConfig& Config, bool FullRange = false)
         -> std::string;
 
     /** @brief 返回指定视频编码对应的 GStreamer MIME 类型。 */

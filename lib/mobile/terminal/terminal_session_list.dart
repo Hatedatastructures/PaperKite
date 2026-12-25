@@ -65,7 +65,7 @@ extension _TerminalSessionList on _TerminalsPageState {
               ),
 
               // 已打开的活动终端标签快捷回到入口（仅当存在活动标签时呈现）
-              if (_OpenTabs.isNotEmpty) ...[
+              if (_Controller.Tabs.isNotEmpty) ...[
                 const ColorOsSectionTitle('进行中的标签'),
                 LuminousGlassCard(
                   Radius: 22,
@@ -73,7 +73,7 @@ extension _TerminalSessionList on _TerminalsPageState {
                   Margin: EdgeInsets.zero,
                   Child: Column(
                     children: [
-                      for (var I = 0; I < _OpenTabs.length; ++I) ...[
+                      for (var I = 0; I < _Controller.Tabs.length; ++I) ...[
                         if (I > 0)
                           Divider(
                             height: 0.5,
@@ -84,7 +84,8 @@ extension _TerminalSessionList on _TerminalsPageState {
                         InkWell(
                           onTap: () {
                             HapticCue.Detent();
-                            _SetState(() => _ActiveTab = I);
+                            _Controller.SetActiveTab(_Controller.Tabs[I].Id);
+                            _SetState(() => _ShowHub = false);
                           },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -111,7 +112,7 @@ extension _TerminalSessionList on _TerminalsPageState {
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Text(
-                                    _OpenTabs[I].Label,
+                                    _Controller.Tabs[I].DisplayTitle,
                                     style: TextStyle(
                                       fontSize: 14.5,
                                       fontWeight: FontWeight.w600,
@@ -122,7 +123,8 @@ extension _TerminalSessionList on _TerminalsPageState {
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
                                   tooltip: '关闭标签',
-                                  onPressed: () => _CloseTab(I),
+                                  onPressed: () =>
+                                      _CloseTab(_Controller.Tabs[I].Id),
                                   icon: Icon(
                                     Icons.close_rounded,
                                     size: 18,

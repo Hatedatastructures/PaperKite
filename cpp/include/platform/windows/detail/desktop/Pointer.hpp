@@ -2,6 +2,7 @@
 
 #include <base/Input.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -52,4 +53,58 @@ namespace lr::windows::detail
             return Current && std::exchange(Posted, false) && Pending.has_value();
         }
     };
+
+    /**
+     * @brief 计算文档模式视口（适应窗口 vs 1:1 原像素 + 光标跟随平移）（V3.7）。
+     * @param Client 本地客户区矩形。
+     * @param FrameW 远端帧像素宽。
+     * @param FrameH 远端帧像素高。
+     * @param OneToOne 是否启用 1:1 原始像素缩放。
+     * @param CursorNormX 光标归一化横坐标（0..65535）。
+     * @param CursorNormY 光标归一化纵坐标（0..65535）。
+     * @return 渲染目标矩形；帧大于视口时 X/Y 可为负值表示裁切平移偏移。
+     */
+    [[nodiscard]] inline auto ComputeDocumentViewport(Rect Client, unsigned FrameW, unsigned FrameH,
+        bool OneToOne, int CursorNormX, int CursorNormY) noexcept
+        -> Rect
+    {
+        if (!OneToOne || FrameW == 0 || FrameH == 0 || Client.Width <= 0 || Client.Height <= 0)
+        {
+            return FitVideo(Client, FrameW, FrameH);
+        }
+        const int Fw = static_cast<int>(FrameW);
+        const int Fh = static_cast<int>(FrameH);
+        const int ClampX = CursorNormX < 0 ? 0 : (CursorNormX > 65535 ? 65535 : CursorNormX);
+        const int ClampY = CursorNormY < 0 ? 0 : (CursorNormY > 65535 ? 65535 : CursorNormY);
+        int OffsetX = (Client.Width - Fw) / 2;
+        int OffsetY = (Client.Height - Fh) / 2;
+        if (Fw > Client.Width)
+        {
+            const int MaxPanX = Fw - Client.Width;
+            OffsetX = -((MaxPanX * ClampX) / 65535);
+        }
+        if (Fh > Client.Height)
+        {
+            const int MaxPanY = Fh - Client.Height;
+            OffsetY = -((MaxPanY * ClampY) / 65535);
+        }
+        return {Client.X + OffsetX, Client.Y + OffsetY, Fw, Fh};
+    }
+
+    /** @brief 按远端画面分辨率与工作区计算无黑边初始窗口尺寸（不添加额外留边）。 */
+    [[nodiscard]] inline auto ComputeInitialWindowSize(unsigned SourceW, unsigned SourceH,
+        int FrameW, int FrameH, int WorkW, int WorkH, int MinW, int MinH) noexcept
+        -> std::pair<int, int>
+    {
+        if (!SourceW || !SourceH || WorkW <= FrameW || WorkH <= FrameH)
+        {
+            return {0, 0};
+        }
+        const int LimitW = static_cast<int>(std::min(SourceW, static_cast<unsigned>(WorkW - FrameW)));
+        const int LimitH = static_cast<int>(std::min(SourceH, static_cast<unsigned>(WorkH - FrameH)));
+        const auto Video = FitVideo({0, 0, LimitW, LimitH}, SourceW, SourceH);
+        const int Width = std::clamp(Video.Width + FrameW, std::min(MinW, WorkW), WorkW);
+        const int Height = std::clamp(Video.Height + FrameH, std::min(MinH, WorkH), WorkH);
+        return {Width, Height};
+    }
 } // namespace lr::windows::detail

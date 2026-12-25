@@ -2,6 +2,7 @@
 #include <platform/windows/detail/display/CcdTopology.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <iterator>
 #include <map>
@@ -203,7 +204,25 @@ namespace lr::windows
             }
             const ScreenSize Current{static_cast<unsigned>(Display.Bounds.Width) & ~1u,
                 static_cast<unsigned>(Display.Bounds.Height) & ~1u};
-            return ScreenModes{Current, {Current}};
+            ScreenModes Presets{Current, {Current}};
+            // 标准虚拟屏预设（含竖屏、16:10 与超宽“超级屏”画布），供 60/120/144Hz 切换选用
+            const std::array<ScreenSize, 7> StandardSizes{{
+                {1920u, 1080u},
+                {2560u, 1440u},
+                {3840u, 2160u},
+                {1080u, 1920u},
+                {2560u, 1600u},
+                {3840u, 1080u},
+                {5120u, 1440u},
+            }};
+            for (const auto& Size : StandardSizes)
+            {
+                if (std::ranges::find(Presets.Sizes, Size) == Presets.Sizes.end())
+                {
+                    Presets.Sizes.push_back(Size);
+                }
+            }
+            return Presets;
         }
         const auto Device = detail::ScreenDevice(Display);
         const auto Current = ScreenMode(Device, ENUM_CURRENT_SETTINGS);

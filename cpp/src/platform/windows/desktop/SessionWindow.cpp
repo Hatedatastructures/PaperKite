@@ -109,6 +109,7 @@ namespace lr::windows
             throw std::runtime_error("cannot create session window");
         }
         Self.WindowHandle.store(Self.Window, std::memory_order_release);
+        Self.ClipboardListenerRegistered = AddClipboardFormatListener(Self.Window) != FALSE;
         Self.InstallKeyboardHook();
         Self.RefreshCachedDpi();
         if (Self.Callbacks.DropFile)
@@ -188,6 +189,10 @@ namespace lr::windows
     {
         const auto Lifetime = shared_from_this();
         auto& Self = *Lifetime;
+        if (Self.Window && std::exchange(Self.ClipboardListenerRegistered, false))
+        {
+            RemoveClipboardFormatListener(Self.Window);
+        }
         Self.RemoveKeyboardHook();
         Self.WindowHandle.store(nullptr, std::memory_order_release);
         Self.SurfaceHandle.store(nullptr, std::memory_order_release);
@@ -417,6 +422,10 @@ namespace lr::windows
         {
             Self.UpdateCaptionText();
         }
+        if (ReadyChanged && Self.Ready)
+        {
+            Self.RequestVideoExpose();
+        }
         if (TabsChanged || RetryChanged || ReadyChanged || StillChanged || InputCoveredChanged ||
             (StatusChanged && (Self.CanRetry || Self.InputCovered || (!Self.Ready && Self.Fullscreen))))
         {
@@ -424,10 +433,18 @@ namespace lr::windows
         }
         if (Self.InitialFitPending)
         {
-            if (!Self.InitialSourceWidth && Tools.SourceWidth && Tools.SourceHeight)
+            if (!Self.InitialSourceWidth)
             {
-                Self.InitialSourceWidth = Tools.SourceWidth;
-                Self.InitialSourceHeight = Tools.SourceHeight;
+                if (Self.VideoWidth && Self.VideoHeight)
+                {
+                    Self.InitialSourceWidth = Self.VideoWidth;
+                    Self.InitialSourceHeight = Self.VideoHeight;
+                }
+                else if (Tools.SourceWidth && Tools.SourceHeight)
+                {
+                    Self.InitialSourceWidth = Tools.SourceWidth;
+                    Self.InitialSourceHeight = Tools.SourceHeight;
+                }
             }
             Self.FitInitialWindow();
             Self.Layout();

@@ -3,6 +3,7 @@
 #ifdef _WIN32
 
 #include <media/detail/DxgiSurface.hpp>
+#include <media/detail/WinThreadPolicy.hpp>
 
 #include <gst/app/gstappsink.h>
 
@@ -67,6 +68,12 @@ namespace lr::media
         GstAppSinkCallbacks Callbacks{};
         Callbacks.new_sample = +[](GstAppSink* Sink, gpointer UserData) -> GstFlowReturn
         {
+            thread_local bool PriorityElevated = false;
+            if (!PriorityElevated)
+            {
+                PriorityElevated = true;
+                (void)BoostGamingThreadPriority();
+            }
             auto& Self = *static_cast<PresenterState*>(UserData);
             if (Self.Stopped.load(std::memory_order_acquire))
             {
@@ -126,6 +133,23 @@ namespace lr::media
         }
     }
 
+    auto NativeDxgiPresenter::SetZoomOneToOne(bool Enabled) noexcept -> void
+    {
+        if (!State_ || State_->Stopped.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        std::scoped_lock Lock(State_->Mutex);
+        if (!State_->Stopped.load(std::memory_order_acquire))
+        {
+            State_->Surface.SetZoomOneToOne(Enabled);
+            if (State_->LastSample)
+            {
+                (void)State_->Surface.Present(State_->LastSample, nullptr, true);
+            }
+        }
+    }
+
     auto NativeDxgiPresenter::ApplyRegion(const detail::ScreenDelta& Delta, GstClockTime Pts) noexcept -> bool
     {
         std::scoped_lock Lock(State_->Mutex);
@@ -146,6 +170,36 @@ namespace lr::media
         {
             State_->StopAndRelease();
         }
+    }
+
+    auto NativeDxgiPresenter::ZeroCopyFrames() const noexcept -> std::uint64_t
+    {
+        if (!State_)
+        {
+            return 0;
+        }
+        std::scoped_lock Lock(State_->Mutex);
+        return State_->Surface.ZeroCopyFrames();
+    }
+
+    auto NativeDxgiPresenter::CrossAdapterCopyFrames() const noexcept -> std::uint64_t
+    {
+        if (!State_)
+        {
+            return 0;
+        }
+        std::scoped_lock Lock(State_->Mutex);
+        return State_->Surface.CrossAdapterCopyFrames();
+    }
+
+    auto NativeDxgiPresenter::LastGpuPresentMs() const noexcept -> double
+    {
+        if (!State_)
+        {
+            return 0.0;
+        }
+        std::scoped_lock Lock(State_->Mutex);
+        return State_->Surface.LastGpuPresentMs();
     }
 } // namespace lr::media
 

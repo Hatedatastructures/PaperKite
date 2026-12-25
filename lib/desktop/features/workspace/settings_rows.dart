@@ -7,6 +7,7 @@ import '../../core/workspace_controller.dart';
 import '../../core/workspace_icons.dart';
 import '../../widgets/workspace/workspace_widgets.dart';
 import '../devices/connection_records.dart';
+import 'gamepad_panel.dart';
 import 'tailnet_settings.dart';
 import 'windows_settings_panel.dart';
 
@@ -326,6 +327,80 @@ class SettingsRows extends StatelessWidget {
           if (Model.Issue('fileReceiving') != null)
             CommandIssue(Model, 'fileReceiving'),
         ],
+        if (View.CanTogglePortableAutoStart) ...[
+          WinUiSettingsRow(
+            IconValue: WorkspaceSymbols.LaptopMinimal,
+            Title: '便携版开机自启',
+            Description: '写入当前用户 HKCU 启动项，不修改安装式服务配置',
+            Trailing: fluent.ToggleSwitch(
+              key: const ValueKey('desktop-portable-autostart'),
+              semanticLabel: '便携版开机自启',
+              checked: View.PortableAutoStart,
+              onChanged: Model.Busy('portableAutoStart')
+                  ? null
+                  : (Next) => Model.Run(
+                      'portableAutoStart',
+                      'setPortableAutoStart',
+                      {'enabled': Next},
+                    ),
+            ),
+          ),
+          if (Model.Issue('portableAutoStart') != null)
+            CommandIssue(Model, 'portableAutoStart'),
+        ],
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.Gauge,
+          Title: '被控端静音可听',
+          Description: View.HostAudioIsolation == 'active_virtual_endpoint'
+              ? '已检测到虚拟音频输出，会话期间自动隔离本机外放'
+              : '未检测到虚拟音频设备时保持原声，避免回环采集静音',
+          Trailing: fluent.ToggleSwitch(
+            key: const ValueKey('desktop-mute-host-audio'),
+            semanticLabel: '被控端静音可听',
+            checked: View.MuteHostAudio,
+            onChanged: Model.Busy('muteHostAudio')
+                ? null
+                : (Next) => Model.Run('muteHostAudio', 'setMuteHostAudio', {
+                    'enabled': Next,
+                  }),
+          ),
+        ),
+        if (Model.Issue('muteHostAudio') != null)
+          CommandIssue(Model, 'muteHostAudio'),
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.Monitor,
+          Title: '文档模式 1:1 原始像素',
+          Description: '按原始像素呈现远端画面，配合光标平移便于查阅代码和表格',
+          Trailing: fluent.ToggleSwitch(
+            key: const ValueKey('desktop-zoom-one-to-one'),
+            semanticLabel: '文档模式 1:1 原始像素',
+            checked: View.SessionPreferences?['zoomOneToOne'] == true,
+            onChanged: Model.Busy('sessionPreferences')
+                ? null
+                : (Next) => Model.Run(
+                    'sessionPreferences',
+                    'sessionPreferences',
+                    {'zoomOneToOne': Next},
+                  ),
+          ),
+        ),
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.SlidersHorizontal,
+          Title: '1:1 光标跟随平移',
+          Description: '1:1 画面大于会话窗口时随远端光标自动平移视野',
+          Trailing: fluent.ToggleSwitch(
+            key: const ValueKey('desktop-follow-cursor-pan'),
+            semanticLabel: '1:1 光标跟随平移',
+            checked: View.SessionPreferences?['followCursorPan'] != false,
+            onChanged: Model.Busy('sessionPreferences')
+                ? null
+                : (Next) => Model.Run(
+                    'sessionPreferences',
+                    'sessionPreferences',
+                    {'followCursorPan': Next},
+                  ),
+          ),
+        ),
       ];
 
       final Retry = Model.Busy('reloadPreferences')
@@ -474,6 +549,179 @@ class SettingsRows extends StatelessWidget {
               : '部分本地偏好使用了恢复设置，查看详情',
           Trailing: const SettingsNavTrailing(Label: '查看状态'),
           OnTap: Technical,
+        ),
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.MonitorCog,
+          Title: '驱动健康与硬件诊断',
+          Description: '查看 SudoVDA、ViGEmBus、显示拓扑、能力缓存与崩溃记录',
+          Trailing: const SettingsNavTrailing(Label: '诊断面板'),
+          OnTap: () => showDialog<void>(
+            context: Context,
+            builder: (Panel) => FutureBuilder<Fields?>(
+              future: Model.QueryMap('driverHealth'),
+              builder: (_, Snap) {
+                final Data = Snap.data;
+                final Crashes = (Data?['recentCrashes'] as List<Object?>? ?? const [])
+                    .whereType<String>()
+                    .toList();
+                final Quirks = (Data?['quirkReasons'] as List<Object?>? ?? const [])
+                    .whereType<String>()
+                    .toList();
+                final Topo = (Data?['displayTopology'] as List<Object?>? ?? const [])
+                    .whereType<Fields>()
+                    .toList();
+                return AlertDialog(
+                  title: const Text('驱动健康与硬件诊断'),
+                  content: SizedBox(
+                    width: 560,
+                    child: SingleChildScrollView(
+                      child: Snap.connectionState != ConnectionState.done
+                          ? const Padding(
+                              padding: EdgeInsets.all(24),
+                              child: Center(child: CircularProgressIndicator()),
+                            )
+                          : Snap.hasError || Data == null
+                          ? Text('读取诊断信息失败：${Snap.error ?? '无响应'}')
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '虚拟显示驱动：${Data['virtualState']} · ${Data['virtualName'] ?? ''} ${Data['virtualVersion'] ?? ''}',
+                                ),
+                                Text(
+                                  '${Data['virtualNextStep'] ?? ''}',
+                                  style: TextStyle(fontSize: 12, color: T.InkSecondary),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  '手柄驱动 (ViGEmBus)：bus=${Data['gamepadBusPresent']} · dll=${Data['gamepadClientDll']}',
+                                ),
+                                Text(
+                                  '${Data['gamepadNextStep'] ?? ''}',
+                                  style: TextStyle(fontSize: 12, color: T.InkSecondary),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'GPU：${Data['gpuName'] ?? '未知'} · GStreamer ${Data['gstreamerVersion'] ?? ''}',
+                                ),
+                                Text(
+                                  '指纹：${Data['gpuFingerprint'] ?? ''}',
+                                  style: TextStyle(fontSize: 11, color: T.InkTertiary),
+                                ),
+                                if (Topo.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  const Text('显示拓扑 (QueryDisplayConfig)：'),
+                                  for (final D in Topo)
+                                    Text(
+                                      '· ${D['source']} ${D['width']}×${D['height']}@${D['refreshHz']}Hz rot=${D['rotation']}${D['primary'] == true ? ' [主屏]' : ''}${D['virtual'] == true ? ' [虚拟]' : ''}',
+                                      style: TextStyle(fontSize: 12, color: T.InkSecondary),
+                                    ),
+                                ],
+                                if (Quirks.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  const Text('命中兼容性降级规则：'),
+                                  for (final Q in Quirks)
+                                    Text('· $Q', style: TextStyle(fontSize: 12, color: T.InkSecondary)),
+                                ],
+                                const SizedBox(height: 8),
+                                Text(
+                                  '近期崩溃记录：${Crashes.isEmpty ? '无' : Crashes.join(', ')}',
+                                  style: TextStyle(fontSize: 12, color: T.InkSecondary),
+                                ),
+                                const SizedBox(height: 12),
+                                GamepadDiagnosticsCard(
+                                  DriverPresent:
+                                      Data['gamepadBusPresent'] == true &&
+                                      Data['gamepadClientDll'] == true,
+                                  ConnectedMask: 0,
+                                  InitialDeadzonePercent:
+                                      (View.GamepadDeadzone * 100.0) / 32767.0,
+                                  OnDeadzoneChanged: (Pct) => Model.Run(
+                                    'gamepadDeadzone',
+                                    'setGamepadDeadzone',
+                                    {
+                                      'deadzone': ((Pct * 32767.0) / 100.0)
+                                          .round()
+                                          .clamp(0, 16000),
+                                    },
+                                  ),
+                                  OnInstallDriver: () => Model.Run(
+                                    'installGamepadDriver',
+                                    'installGamepadDriver',
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                  actions: [
+                    WinUiButton(
+                      Label: '打开崩溃目录',
+                      OnPressed: () => Model.Run('openCrashDir', 'openCrashDir'),
+                    ),
+                    if (View.VirtualInstallerAvailable)
+                      WinUiButton(
+                        Label: '安装虚拟显示驱动',
+                        OnPressed: () => Model.Run(
+                          'installVirtualDisplay',
+                          'installVirtualDisplay',
+                        ),
+                      ),
+                    WinUiButton(
+                      Label: '关闭',
+                      OnPressed: () => Navigator.pop(Panel),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+        WinUiSettingsRow(
+          IconValue: WorkspaceSymbols.RefreshCw,
+          Title: '检查更新',
+          Description: '当前版本 0.6.65 · 仅通过 HTTPS 校验证书与 SHA-256 清单',
+          Trailing: const SettingsNavTrailing(Label: '手动检查'),
+          OnTap: () => showDialog<void>(
+            context: Context,
+            builder: (Panel) => FutureBuilder<Fields?>(
+              future: Model.QueryMap('checkForUpdate'),
+              builder: (_, Snap) {
+                final Data = Snap.data;
+                return AlertDialog(
+                  title: const Text('检查更新'),
+                  content: Snap.connectionState != ConnectionState.done
+                      ? const Padding(
+                          padding: EdgeInsets.all(20),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CircularProgressIndicator(),
+                              SizedBox(width: 12),
+                              Text('正在检查 HTTPS 更新清单…'),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          Snap.hasError || Data == null
+                              ? '检查失败：${Snap.error ?? '网络不可用'}'
+                              : Data['ok'] != true
+                              ? '当前版本：${Data['currentVersion']}\n${Data['error'] ?? '暂时无法获取更新清单。'}'
+                              : Data['updateAvailable'] == true
+                              ? '发现新版本 ${Data['latestVersion']}（当前 ${Data['currentVersion']}）\nSHA-256：${Data['sha256']}\n${Data['notes'] ?? ''}'
+                              : '已是最新版本（${Data['currentVersion']}）。',
+                        ),
+                  actions: [
+                    WinUiButton(
+                      Label: '关闭',
+                      OnPressed: () => Navigator.pop(Panel),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
         ),
         if (View.SupportsConnectionHistory) ...[
           WinUiSettingsRow(

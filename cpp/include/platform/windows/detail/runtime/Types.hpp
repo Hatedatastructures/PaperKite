@@ -10,6 +10,7 @@
 #include <media/FastInputChannel.hpp>
 #include <media/MobileDirectHost.hpp>
 #include <platform/windows/Runtime.hpp>
+#include <platform/windows/System.hpp>
 #include <platform/windows/VoiceChannel.hpp>
 #include <network/signaling/Control.hpp>
 #include <network/signaling/Hub.hpp>
@@ -163,10 +164,12 @@ namespace lr::windows::runtime
         IPv4 TailnetHint{};
         bool DirectVideo = false;
         bool RichClipboardSupported = false;
+        bool ClipboardPushPending = false;
         std::uint32_t LastClipboardSeq = 0;
         std::optional<Digest> LastSyncedClipboardHash;
         std::optional<ClipboardSnapshot> PendingHostRichClipboard;
         Clock::time_point NextRichClipboardPoll{};
+        Clock::time_point LastForegroundAt{};
         // 显式复制的短暂回读窗口。只在本地剪贴板未变化时接受本次新文本。
         Clock::time_point CopyUntil{};
         std::uint32_t CopySequence = 0;
@@ -199,7 +202,15 @@ namespace lr::windows::runtime
         std::unique_ptr<VoiceOutputRouter> VoiceRouter;
         std::unique_ptr<media::FastInputReceiver> FastInputRecv;
         std::shared_ptr<media::FastInputSender> FastInputSend;
+        std::mutex HostMediaMutex;
+        media::Endpoint* HostMedia = nullptr;
+        auto SetHostMedia(media::Endpoint* Endpoint) noexcept -> void
+        {
+            std::scoped_lock Guard(HostMediaMutex);
+            HostMedia = Endpoint;
+        }
         bool FastInputNegotiated = false;
+        bool ZoomOneToOne = false;
         Clock::time_point SuppressDisplayChangeUntil{};
     };
 
@@ -395,6 +406,8 @@ namespace lr::windows::runtime
         bool& AllowRetry;
         bool& Restart;
         bool& SwitchOnWire;
+        bool CanHideHostCursor = false;
+        ScopedHostCursorHider& CursorHider;
     };
 
     /** @brief 观看端切换画质或显示器前的回滚快照。 */

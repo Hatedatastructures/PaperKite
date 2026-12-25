@@ -12,32 +12,16 @@ import '../core/mobile_pairing.dart';
 import '../core/native_bridges.dart';
 import '../core/task_center.dart';
 import 'terminal_client.dart';
-import 'terminal_projects.dart';
 import 'terminal_page.dart';
+import 'terminal_projects.dart';
+import 'terminal_settings.dart';
+import 'terminal_settings_page.dart';
+import 'terminal_workspace.dart';
 
 part 'terminal_session_list.dart';
 part 'terminal_workspace_bar.dart';
 
-class _OpenTerminalTab {
-  _OpenTerminalTab({
-    required this.Label,
-    this.Bookmark,
-    this.Project,
-    this.ReadOnlySpectator = false,
-    this.TakeoverWriter = false,
-  }) : StateKey = GlobalKey<TerminalPageState>();
-
-  final String Label;
-  final TerminalBookmark? Bookmark;
-  final TerminalProject? Project;
-  final bool ReadOnlySpectator;
-  final bool TakeoverWriter;
-  final GlobalKey<TerminalPageState> StateKey;
-}
-
-/// ColorOS 17 × Termius 风格移动端终端工作台：
-/// - 目录页：ColorOS 17 天光底布 + 暗色终端启动英雄卡 + 在线会话/项目/可续接分组卡片
-/// - 终端页：单顶栏全屏沉浸工作区（绝无双层 AppBar 堆叠），集约化标签切换 + 搜索 + 抽屉选项
+/// VS Code 级移动端多标签终端工作台（解耦 `TerminalWorkspaceController` + 分屏 + 持久化）。
 class TerminalsPage extends StatefulWidget {
   const TerminalsPage(
     this.Peer,
@@ -57,12 +41,14 @@ class TerminalsPage extends StatefulWidget {
 }
 
 class _TerminalsPageState extends State<TerminalsPage> {
+  static const String WorkspaceKey = 'terminalWorkspaceV2';
   final _Store = MobileStore();
+  final _Controller = TerminalWorkspaceController();
+  final _SettingsStore = TerminalSettingsStore();
+  final Map<String, GlobalKey<TerminalPageState>> _TabKeys = {};
   Map<String, dynamic>? _Saved;
   List<HostTerminalEntry> _HostDirectory = const [];
-  final _OpenTabs = <_OpenTerminalTab>[];
-  int _ActiveTab = -1; // -1 表示显示终端目录与项目启动页
-  int _TabSeq = 0;
+  bool _ShowHub = true;
   bool _LoadingHost = false;
   bool _TerminalDark = true;
   String? _Issue;
@@ -74,11 +60,38 @@ class _TerminalsPageState extends State<TerminalsPage> {
   @override
   void initState() {
     super.initState();
+    _Controller.addListener(_OnWorkspaceChanged);
+    _SettingsStore.addListener(_OnSettingsChanged);
+    unawaited(_SettingsStore.Load());
     unawaited(_Load());
     if (widget.Identity.Certificate != 'fixture') {
       unawaited(_RefreshHostDirectory());
     }
   }
+
+  @override
+  void dispose() {
+    _Controller.removeListener(_OnWorkspaceChanged);
+    _SettingsStore.removeListener(_OnSettingsChanged);
+    _Controller.dispose();
+    _SettingsStore.dispose();
+    super.dispose();
+  }
+
+  void _OnSettingsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _OnWorkspaceChanged() {
+    // 清理已关闭标签对应的 GlobalKey
+    final LiveIds = _Controller.Tabs.map((T) => T.Id).toSet();
+    _TabKeys.removeWhere((K, _) => !LiveIds.contains(K));
+    unawaited(_PersistWorkspace());
+    if (mounted) setState(() {});
+  }
+
+  GlobalKey<TerminalPageState> _KeyFor(String TabId) =>
+      _TabKeys.putIfAbsent(TabId, () => GlobalKey<TerminalPageState>());
 
   List<TerminalBookmark> get _Items =>
       ((_Saved?[widget.Peer.Fingerprint] as List?) ?? [])
@@ -96,6 +109,15 @@ class _TerminalsPageState extends State<TerminalsPage> {
       for (final Row in Rows) {
         TerminalBookmark.FromJson(Row as Map<String, dynamic>);
       }
+      final WsRaw = await _Store.Read(WorkspaceKey);
+      if (WsRaw != null && WsRaw.isNotEmpty) {
+        final All = jsonDecode(WsRaw);
+        if (All is Map && All[widget.Peer.Fingerprint] is Map) {
+          _Controller.RestoreFromJson(
+            (All[widget.Peer.Fingerprint] as Map).cast<String, dynamic>(),
+          );
+        }
+      }
       if (mounted) {
         setState(() {
           _Saved = Saved;
@@ -105,6 +127,16 @@ class _TerminalsPageState extends State<TerminalsPage> {
     } catch (_) {
       if (mounted) setState(() => _Issue = '无法读取安全存储中的终端记录。');
     }
+  }
+
+  Future<void> _PersistWorkspace() async {
+    try {
+      await _Store.UpdateMap(WorkspaceKey, (All) {
+        All[widget.Peer.Fingerprint] = _Controller.ToJson(
+          IncludeBookmarks: true,
+        );
+      });
+    } catch (_) {}
   }
 
   Future<void> _RefreshHostDirectory() async {
@@ -133,6 +165,16 @@ class _TerminalsPageState extends State<TerminalsPage> {
     if (mounted) setState(() => _Saved = Next);
   }
 
+  void _ShowLimitBanner() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('已达主机上限 3，可关闭一个'),
+        duration: Duration(seconds: 3),
+      ),
+    );
+  }
+
   void _OpenInTab({
     TerminalBookmark? Resume,
     TerminalProject? Project,
@@ -141,44 +183,37 @@ class _TerminalsPageState extends State<TerminalsPage> {
     String? CustomLabel,
   }) {
     HapticCue.Confirm();
-    final Id = ++_TabSeq;
-    final Label =
-        CustomLabel ??
-        Project?.Name ??
-        (Resume != null ? '${Resume.Shell} #${Resume.Pid}' : '终端 $Id');
-    setState(() {
-      _OpenTabs.add(
-        _OpenTerminalTab(
-          Label: ReadOnlySpectator ? '$Label · 旁观' : Label,
-          Bookmark: Resume,
-          Project: Project,
-          ReadOnlySpectator: ReadOnlySpectator,
-          TakeoverWriter: TakeoverWriter,
-        ),
-      );
-      _ActiveTab = _OpenTabs.length - 1;
-    });
+    final Tab = _Controller.AddTab(
+      Title: CustomLabel,
+      Bookmark: Resume,
+      Project: Project,
+      ReadOnly: ReadOnlySpectator,
+      TakeoverWriter: TakeoverWriter,
+    );
+    if (Tab == null) {
+      _ShowLimitBanner();
+      return;
+    }
+    setState(() => _ShowHub = false);
   }
 
-  void _CloseTab(int Index) {
-    if (Index < 0 || Index >= _OpenTabs.length) return;
+  void _CloseTab(String TabId) {
     HapticCue.Detent();
-    setState(() {
-      _OpenTabs.removeAt(Index);
-      if (_ActiveTab >= _OpenTabs.length) {
-        _ActiveTab = _OpenTabs.length - 1;
-      }
-    });
+    _Controller.CloseTab(TabId);
+    if (_Controller.Tabs.isEmpty) {
+      setState(() => _ShowHub = true);
+    }
   }
 
-  TerminalPageState? get _CurrentTerminalState =>
-      (_ActiveTab >= 0 && _ActiveTab < _OpenTabs.length)
-      ? _OpenTabs[_ActiveTab].StateKey.currentState
-      : null;
+  TerminalPageState? get _CurrentTerminalState {
+    final ActiveId = _Controller.ActiveTabId;
+    if (ActiveId == null) return null;
+    return _TabKeys[ActiveId]?.currentState;
+  }
 
   @override
   Widget build(BuildContext Context) {
-    final InTerminal = _ActiveTab >= 0 && _ActiveTab < _OpenTabs.length;
+    final InTerminal = !_ShowHub && _Controller.Tabs.isNotEmpty;
     final Dark = InTerminal
         ? _TerminalDark
         : Theme.of(Context).brightness == Brightness.dark;
@@ -187,7 +222,7 @@ class _TerminalsPageState extends State<TerminalsPage> {
       canPop: !InTerminal,
       onPopInvokedWithResult: (DidPop, _) {
         if (!DidPop && InTerminal) {
-          setState(() => _ActiveTab = -1);
+          setState(() => _ShowHub = true);
         }
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(

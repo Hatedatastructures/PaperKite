@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "ruleId": "legacy-nvidia-no-hevc-444",
+      "gpuRegex": "(GTX\\s*[6789]\\d\\d|QUADRO\\s*(K|M)\\d+)",
+      "role": "any",
+      "platform": "windows",
+      "disableCodec": "hevc",
+      "disable444": true,
+      "maxFps": 60,
+      "reason": "老代 NVIDIA GPU (GTX 600–900 / Quadro K/M) 存在 HEVC/4:4:4 硬件限制，已回退 H.264 4:2:0。"
+    },
+    {
+      "ruleId": "legacy-nvidia-no-av1",
+      "gpuRegex": "(GTX\\s*1[06]\\d\\d|RTX\\s*20\\d\\d)",
+      "role": "host",
+      "platform": "windows",
+      "disableCodec": "av1",
+      "reason": "该代 GPU 不支持 AV1 硬件编码，已自动切至 H.265 或 H.264。"
+    },
+    {
+      "ruleId": "old-intel-uhd-no-av1-enc",
+      "gpuRegex": "Intel\\(R\\)\\s*(HD|UHD)\\s*Graphics\\s*[4567]\\d\\d",
+      "role": "host",
+      "platform": "windows",
+      "disableCodec": "av1",
+      "disable444": true,
+      "reason": "Intel HD/UHD 核显不支持 AV1 硬件编码与 4:4:4 直通，已自动降级。"
+    },
+    {
+      "ruleId": "android-tb371fc-cap",
+      "role": "controller",
+      "platform": "android",
+      "deviceModelRegex": "TB371FC",
+      "disableCodec": "av1",
+      "disable444": true,
+      "maxWidth": 2560,
+      "maxHeight": 1600,
+      "maxFps": 120,
+      "reason": "Lenovo TB371FC 解码上限已限制至 2560x1600@120Hz (H.265/H.264)。"
+    }
+  ]
+}

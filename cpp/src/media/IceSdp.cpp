@@ -1,3 +1,4 @@
+#include <media/detail/EncoderControl.hpp>
 #include <media/detail/EndpointState.hpp>
 #include <media/detail/GstHelpers.hpp>
 
@@ -563,19 +564,66 @@ namespace lr::media
         const auto CurLost = RawLost > 0 ? static_cast<std::uint64_t>(RawLost) : 0ull;
         const auto DeltaLost = CurLost >= LastSampledLost ? CurLost - LastSampledLost : 0ull;
         LastSampledLost = CurLost;
+        const auto CurBytes = RtpBytes.load(std::memory_order_relaxed);
+        const auto DeltaBytes = CurBytes >= LastSampledBytes ? CurBytes - LastSampledBytes : 0ull;
+        LastSampledBytes = CurBytes;
+        const auto ActualSendKbps = static_cast<unsigned>(DeltaBytes * 8ull / 1000ull);
+        const auto RttMs = NetworkStats->Rtt.load(std::memory_order_relaxed);
+        const auto JitterMs = NetworkStats->Jitter.load(std::memory_order_relaxed);
+        if (RttMs > 0.5 && RttMs < WebRtcMinRttMs)
+        {
+            WebRtcMinRttMs = RttMs;
+        }
+        if (!Options.Sending)
+        {
+            const bool IsLan = Options.Ice.Route == MediaRoute::Lan;
+            const auto NextJitter = detail::ComputeAdaptiveJitterMs(
+                JitterLatencyMs, IsLan, DeltaLost, JitterMs, JitterCleanStreak);
+            if (NextJitter != JitterLatencyMs)
+            {
+                JitterLatencyMs = NextJitter;
+                std::scoped_lock Guard(JitterMutex);
+                if (JitterBuffer)
+                {
+                    g_object_set(JitterBuffer, "latency", static_cast<guint>(NextJitter), nullptr);
+                }
+            }
+        }
         if (!Options.Sending || !Options.Video.NetworkKbps)
         {
             return;
         }
         // 估计可用带宽和硬件能力都不能抬高当前画质档位。上调档位由主控明确协商。
         const auto Limit = std::min(Options.Video.Kbps, Options.EncoderLimitKbps);
+        const auto Current = TargetKbps.load(std::memory_order_relaxed);
+        const double QueueDelayMs = (WebRtcMinRttMs < 500.0 && RttMs > WebRtcMinRttMs)
+            ? (RttMs - WebRtcMinRttMs)
+            : 0.0;
+        // L1.6 低延迟拥塞约束：排队超过 50ms 优先降码率 20%，绝不拉长缓冲区。
+        if (QueueDelayMs > 50.0 && Current > 500u)
+        {
+            const auto Cut = std::max(500u, (Current * 4u) / 5u);
+            SetBitrate(Cut);
+            return;
+        }
         // 局域网当前统计窗口零丢包时，VBR 空闲桌面码率低于上限不代表拥塞，保持用户目标码率上限。
         if (Options.Ice.Route == MediaRoute::Lan && DeltaLost == 0)
         {
             SetBitrate(Limit);
             return;
         }
-        SetBitrate(AdaptiveTargetKbps(TargetKbps.load(std::memory_order_relaxed), AvailableBps, Limit));
+        // 公网/中继 WebRTC 下的 VFR + QVBR 远程桌面在办公静止时处于 Application-Limited 状态：
+        // 若零丢包且无 RTT 膨胀，且实际发送码率远低于当前目标上限，不能被 GCC 偏低的空闲带宽估计误杀拖糊。
+        const bool RttClean = WebRtcMinRttMs >= 500.0 || RttMs <= 0.5 ||
+            RttMs <= std::max(WebRtcMinRttMs + 45.0, WebRtcMinRttMs * 1.6);
+        const bool AppLimited = Current > 0 && ActualSendKbps * 4u < Current * 3u;
+        if (DeltaLost == 0 && RttClean && AppLimited)
+        {
+            const auto Restored = std::min(Limit, Current + std::max(1000u, Current / 4u));
+            SetBitrate(Restored);
+            return;
+        }
+        SetBitrate(AdaptiveTargetKbps(Current, AvailableBps, Limit));
     }
 
     auto Endpoint::EndpointState::PollSignaling()

@@ -104,7 +104,7 @@ namespace lr::windows
             if (TransitionStill)
             {
                 const auto& Still = *TransitionStill;
-                const auto Target = FitVideo({0, 0, W, H}, Still.Width, Still.Height);
+                const auto Target = ActiveVideoViewport({0, 0, W, H}, Still.Width, Still.Height);
                 BITMAPINFO Bitmap{};
                 Bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                 Bitmap.bmiHeader.biWidth = static_cast<LONG>(Still.Width);

@@ -110,7 +110,7 @@ namespace lr::windows
         const Accepted Reply{Capture.MaxWidth, Capture.MaxHeight, Capture.Fps, Capture.Kbps,
             runtime::RandomDigest(), Stream.Endpoint->ReadStats().Backend, Limit, Capture.Color,
             Display->Hdr && Capture.Color == VideoColor::Sdr, false, false, Display->Id,
-            {Display->Mode()}, false};
+            {Display->Mode()}, false, Capture.Chroma};
         co_await Wire->Write(Kind::AcceptedWorkspace,
             MakeAdvancedAccepted(Reply, Capture.Codec, true), runtime::WireWait);
         co_await Wire->Write(Kind::Offer, ToBytes(Offer), runtime::WireWait);
@@ -185,11 +185,16 @@ namespace lr::windows
         if (Current->UpdatingDisplay && !Options.TestPattern)
         {
             // 若当前观看的扩展虚拟屏刚被移除或主屏接管刚切回，刷新 Screen 到物理主屏，避免误判“显示器变化”而断开会话
+            const auto PrevBounds = Screen.Bounds;
             if (!runtime::RefreshCaptureDisplay(Screen, Options.TestHdr))
             {
                 Screen = ReadDisplayInfo();
             }
             Current->Display = Screen;
+            if (Screen.Bounds != PrevBounds && Current->Permit && !Current->Info.InputCovered)
+            {
+                Current->Permit->Enable(Screen.Bounds);
+            }
             if (!UserDesktopActive() || !Screen.Id)
             {
                 Ctx.AllowRetry = false;
@@ -203,6 +208,7 @@ namespace lr::windows
             // 并行挂载/卸载扩展虚拟屏后，Windows 会重新分配物理屏 HMONITOR 句柄；
             // 立即刷新 Screen 句柄并同步给采集端与 Current->Display，防止异步 WM_DISPLAYCHANGE 误判主屏变化而拆断会话！
             const auto PrevMonitor = Screen.Monitor;
+            const auto PrevBounds = Screen.Bounds;
             if (!runtime::RefreshCaptureDisplay(Screen, Options.TestHdr))
             {
                 const auto FreshList = SessionDisplays(Lease);
@@ -213,6 +219,10 @@ namespace lr::windows
                 }
             }
             Current->Display = Screen;
+            if (Screen.Bounds != PrevBounds && Current->Permit && !Current->Info.InputCovered)
+            {
+                Current->Permit->Enable(Screen.Bounds);
+            }
             if (Ctx.Endpoint && Screen.Monitor && Screen.Monitor != PrevMonitor)
             {
                 (void)Ctx.Endpoint->SwitchMonitor(Screen.Monitor,
@@ -448,6 +458,7 @@ namespace lr::windows
                     co_await runtime::CloseEndpoint(Stream.Endpoint, static_cast<bool>(Ctx.Bridge));
                 }
                 Ctx.Streams.clear();
+                Current->SetHostMedia(nullptr);
                 co_await runtime::CloseMedia(Ctx.Endpoint, Ctx.Bridge);
                 if (!Ctx.Wire->Open() || Current->Stopped || Closing)
                 {
@@ -539,6 +550,7 @@ namespace lr::windows
             if (!Options.TestPattern)
             {
                 const auto PrevMon = Screen.Monitor;
+                const auto PrevBounds = Screen.Bounds;
                 if (!runtime::RefreshCaptureDisplay(Screen, Options.TestHdr))
                 {
                     const auto Fresh = SessionDisplays(Lease);
@@ -549,6 +561,10 @@ namespace lr::windows
                     }
                 }
                 Current->Display = Screen;
+                if (Screen.Bounds != PrevBounds && Current->Permit && !Current->Info.InputCovered)
+                {
+                    Current->Permit->Enable(Screen.Bounds);
+                }
                 if (Ctx.Endpoint && Screen.Monitor && Screen.Monitor != PrevMon)
                 {
                     (void)Ctx.Endpoint->SwitchMonitor(Screen.Monitor,
@@ -598,6 +614,7 @@ namespace lr::windows
             co_await runtime::CloseEndpoint(Stream.Endpoint, static_cast<bool>(Ctx.Bridge));
         }
         Ctx.Streams.clear();
+        Current->SetHostMedia(nullptr);
         co_await runtime::CloseMedia(Ctx.Endpoint, Ctx.Bridge);
         if (!Ctx.Wire->Open() || Current->Stopped || Closing)
         {

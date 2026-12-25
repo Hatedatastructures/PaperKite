@@ -5,6 +5,7 @@ param(
     [string]$ApplicationDirectory,
     [string]$FlutterSdk,
     [string]$VirtualDriverDirectory,
+    [string]$GamepadDriverDirectory,
     [switch]$ReleasePackage
 )
 
@@ -17,7 +18,7 @@ $Layout = Join-Path $Repo 'packaging\Windows'
 $Manifest = Get-Content (Join-Path $Layout 'runtime-manifest.json') -Raw | ConvertFrom-Json
 $App = (Resolve-Path -LiteralPath $ApplicationDirectory).Path
 $Gst = $env:LR_GST_ROOT
-$Executables = 'PaperKite.exe', 'PaperKiteReceiverService.exe', 'PaperKiteReceiverAgent.exe'
+$Executables = 'PaperKite.exe', 'PaperKiteReceiverService.exe', 'PaperKiteReceiverAgent.exe', 'paperkite-cli.exe'
 foreach ($Executable in $Executables) {
     if (!(Test-Path -LiteralPath (Join-Path $App $Executable) -PathType Leaf)) {
         throw "Missing $Executable. Build the Release Flutter desktop application before packaging."
@@ -180,6 +181,10 @@ try {
         Set-Content -LiteralPath (Join-Path $PackageRoot 'runtime-manifest.json') -Encoding utf8
     Copy-File (Join-Path $Layout 'THIRD-PARTY-NOTICES.md') 'THIRD-PARTY-NOTICES.md'
     Copy-File (Join-Path $Repo 'QuickStart.md') '快速开始.md'
+    $QuirksFile = Join-Path $Layout 'codec_quirks.json'
+    if (Test-Path -LiteralPath $QuirksFile -PathType Leaf) {
+        Copy-File $QuirksFile 'codec_quirks.json'
+    }
     # 现有自动化仍可使用仓库中的脚本入口，交付包内使用产品名。
     Copy-File (Join-Path $Repo 'scripts\Deploy\Set-LanRemoteFirewall.ps1') 'Set-PaperKiteFirewall.ps1'
     Copy-File (Join-Path $Repo 'scripts\Deploy\Install-LanRemoteService.ps1') 'Install-PaperKiteService.ps1'
@@ -209,6 +214,25 @@ try {
     if ($VirtualDriverDirectory) {
         $Dependencies['virtualDisplayDriver'] = Copy-SudoVdaPackage (Resolve-Path -LiteralPath $VirtualDriverDirectory).Path
         Copy-File (Join-Path $Repo 'scripts\Deploy\Install-VirtualDisplayDriver.ps1') 'Install-VirtualDisplayDriver.ps1'
+    }
+    if ($GamepadDriverDirectory) {
+        $GpSource = (Resolve-Path -LiteralPath $GamepadDriverDirectory).Path
+        $GpDest = 'drivers\ViGEmBus'
+        foreach ($Name in 'vigembus.inf', 'ViGEmBus.sys', 'ViGEmBus.cat') {
+            Copy-File (Join-Path $GpSource $Name) (Join-Path $GpDest $Name)
+        }
+        $GpCat = Join-Path $PackageRoot (Join-Path $GpDest 'ViGEmBus.cat')
+        $GpSig = Get-AuthenticodeSignature -LiteralPath $GpCat
+        if ($GpSig.Status -ne 'Valid') {
+            throw "Windows cannot trust the ViGEmBus catalog: $($GpSig.StatusMessage)"
+        }
+        $SignTool = (Get-Command signtool.exe -ErrorAction Stop).Source
+        foreach ($Name in 'vigembus.inf', 'ViGEmBus.sys') {
+            $Report = & $SignTool verify /kp /c $GpCat (Join-Path $PackageRoot (Join-Path $GpDest $Name)) 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "ViGEmBus signing validation failed for ${Name}. $Report" }
+        }
+        Copy-File (Join-Path $Repo 'scripts\Deploy\Install-GamepadDriver.ps1') 'Install-GamepadDriver.ps1'
+        $Dependencies['gamepadDriver'] = [ordered]@{ path = 'drivers/ViGEmBus'; catalogSigner = $GpSig.SignerCertificate.Subject }
     }
     $Dependencies | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PackageRoot 'dependencies.json') -Encoding utf8
     $Inventory = foreach ($File in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | Sort-Object FullName) {

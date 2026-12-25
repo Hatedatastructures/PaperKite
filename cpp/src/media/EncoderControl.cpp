@@ -95,18 +95,20 @@ namespace lr::media::detail
         {
             return false;
         }
+        const unsigned PeakKbps = std::min(500000u, NextKbps + NextKbps / 4u);
         const guint Scaled = static_cast<guint>(NextKbps * (BitrateInBps ? 1000u : 1u));
+        const guint ScaledPeak = static_cast<guint>(PeakKbps * (BitrateInBps ? 1000u : 1u));
         // 升码率时先升 max-bitrate 再升 bitrate，降码率时先降 bitrate 再降 max-bitrate，
-        // 且不再动态改写 vbv-buffer-size，彻底杜绝 NvEncReconfigureEncoder 参数错序触发 40~150ms 会话重建！
+        // 保留 25% VBR 瞬态爆发余量，且不再动态改写 vbv-buffer-size，避免 NvEncReconfigureEncoder 重建卡顿。
         if (HasProperty(Encoder, "max-bitrate"))
         {
             if (NextKbps >= CurrentKbps)
             {
-                g_object_set(Encoder, "max-bitrate", Scaled, "bitrate", Scaled, nullptr);
+                g_object_set(Encoder, "max-bitrate", ScaledPeak, "bitrate", Scaled, nullptr);
             }
             else
             {
-                g_object_set(Encoder, "bitrate", Scaled, "max-bitrate", Scaled, nullptr);
+                g_object_set(Encoder, "bitrate", Scaled, "max-bitrate", ScaledPeak, nullptr);
             }
         }
         else
@@ -119,12 +121,107 @@ namespace lr::media::detail
     auto ComputeNvencVbvKbits(unsigned BitrateKbps, unsigned Fps, bool MobileLowLatency) noexcept
         -> unsigned
     {
-        // 2 帧紧致弹性 VBV：既吸收拖拽瞬时熵增不糊块，又防止单帧暴吐灌爆路由器缓冲导致高延迟。
+        // <=60Hz 桌面保留 3 帧弹性缓冲（下限 4000 kbits）吸收滚屏熵增；
+        // >60Hz 高刷游戏流按 <=120Hz 窗口分配 4 帧紧致 VBV，压平 IDR/复杂场景瞬态突发避免卡顿。
         if (MobileLowLatency)
         {
-            return std::clamp((BitrateKbps * 2u) / std::max(1u, std::min(Fps, 60u)), 1024u, 16000u);
+            const unsigned EffectiveFps = std::clamp(Fps, 1u, 60u);
+            return std::clamp((BitrateKbps * 2u) / EffectiveFps, 1500u, 16000u);
         }
-        return std::clamp((BitrateKbps * 2u) / std::max(1u, Fps), 1500u, 16000u);
+        if (Fps > 60u)
+        {
+            const unsigned EffectiveFps = std::clamp(Fps, 61u, 120u);
+            return std::clamp((BitrateKbps * 4u) / EffectiveFps, 2500u, 16000u);
+        }
+        const unsigned EffectiveFps = std::clamp(Fps, 1u, 60u);
+        return std::clamp((BitrateKbps * 3u) / EffectiveFps, 4000u, 24000u);
+    }
+
+    auto ComputeNvencTuning(const VideoConfig& Video, bool HighClarityPath) noexcept
+        -> NvencTuning
+    {
+        NvencTuning Out{};
+        const bool Av1 = Video.Codec == VideoCodec::Av1;
+        const bool TrueColor = Video.Chroma == VideoChroma::Yuv444;
+        const std::uint64_t PixelsPerSec = static_cast<std::uint64_t>(std::max(1u, Video.MaxWidth)) *
+            static_cast<std::uint64_t>(std::max(1u, Video.MaxHeight)) *
+            static_cast<std::uint64_t>(std::max(1u, Video.Fps));
+
+        Out.Tune = "low-latency";
+        Out.TemporalAq = true;
+        Out.SpatialAq = false;
+        Out.StrictGop = false;
+
+        if (Av1)
+        {
+            Out.Preset = (PixelsPerSec > 650'000'000ull || Video.Fps > 120u) ? "p3" : "p4";
+            Out.MultiPass = PixelsPerSec <= 1'050'000'000ull ? "two-pass-quarter" : "disabled";
+            Out.QpMinI = HighClarityPath ? 45u : 55u;
+            Out.QpMinP = HighClarityPath ? 50u : 60u;
+            if (!(HighClarityPath && Video.Kbps > 30000u))
+            {
+                Out.ConstQuality = Video.Kbps <= 5000u ? 26u : (Video.Kbps <= 16000u ? 24u : 22u);
+            }
+            return Out;
+        }
+
+        Out.QpMinI = HighClarityPath ? 12u : 14u;
+        Out.QpMinP = HighClarityPath ? 14u : 16u;
+        if (TrueColor)
+        {
+            Out.Preset = Video.Fps > 90u ? "p2" : (Video.Fps > 60u ? "p3" : "p4");
+            Out.MultiPass =
+                (Video.Fps <= 60u && PixelsPerSec <= 520'000'000ull) ? "two-pass-quarter" : "disabled";
+            Out.ConstQuality = 0u;
+            return Out;
+        }
+
+        if (PixelsPerSec > 650'000'000ull)
+        {
+            Out.Preset = "p3";
+            Out.MultiPass = "disabled";
+        }
+        else
+        {
+            Out.Preset = Video.Fps > 90u ? "p3" : "p4";
+            Out.MultiPass = "two-pass-quarter";
+        }
+        if (!(HighClarityPath && Video.Kbps > 30000u))
+        {
+            Out.ConstQuality = Video.Kbps <= 5000u ? 22u : (Video.Kbps <= 16000u ? 20u : 19u);
+        }
+        return Out;
+    }
+
+    auto ComputeAdaptiveJitterMs(unsigned CurrentMs, bool IsLan, std::uint64_t DeltaLost,
+        double JitterMs, unsigned& CleanStreak) noexcept
+        -> unsigned
+    {
+        if (DeltaLost > 0 || JitterMs > 8.0)
+        {
+            CleanStreak = 0;
+            const unsigned Floor = IsLan ? 20u : 25u;
+            const unsigned Ceiling = IsLan ? 40u : 80u;
+            const unsigned Bump = DeltaLost > 4 ? 12u : 6u;
+            return std::clamp(std::max(CurrentMs + Bump, Floor), Floor, Ceiling);
+        }
+        if (!IsLan)
+        {
+            ++CleanStreak;
+            if (CleanStreak >= 4 && CurrentMs > 20u)
+            {
+                CleanStreak = 0;
+                return std::max(20u, CurrentMs - 5u);
+            }
+            return CurrentMs;
+        }
+        ++CleanStreak;
+        if (CleanStreak >= 4 && CurrentMs > 5u)
+        {
+            CleanStreak = 0;
+            return std::max(5u, CurrentMs > 12u ? CurrentMs - 4u : CurrentMs - 1u);
+        }
+        return std::clamp(CurrentMs, 5u, 40u);
     }
 
     auto QueryAdapterLuid(GstElement* Codec) noexcept
@@ -184,7 +281,7 @@ namespace lr::media::detail
             "/1,pixel-aspect-ratio=1/1";
     }
 
-    auto RawD3d11VideoCaps(const VideoConfig& Config)
+    auto RawD3d11VideoCaps(const VideoConfig& Config, bool FullRange)
         -> std::string
     {
         const bool TrueColor = Config.Chroma == VideoChroma::Yuv444;
@@ -194,7 +291,11 @@ namespace lr::media::detail
                   (Config.Codec == VideoCodec::Hevc && Config.Color == VideoColor::Hdr10))
             ? "P010_10LE"
             : "NV12";
-        const auto* Color = Config.Color == VideoColor::Hdr10 ? "bt2100-pq" : "bt709";
+        // 全范围 BT.709 (1:3:5:1 = Range 0-255, Matrix BT709, Transfer BT709, Primaries BT709)
+        // 避免 SDR 桌面 RGB 0-255 经 16-235 往返压缩损失 ~14% 灰阶，显著提升 ClearType 小字清晰度。
+        const auto* Color = Config.Color == VideoColor::Hdr10 ? "bt2100-pq"
+            : FullRange                                       ? "1:3:5:1"
+                                                              : "bt709";
         return std::string("video/x-raw(memory:D3D11Memory),format=") + Format + ",colorimetry=" +
             Color + SizeCaps(Config);
     }
@@ -272,6 +373,27 @@ namespace lr::media::detail
             const bool Repeat = Config.Video.Codec != VideoCodec::H264 ||
                 (Plan.Nvenc && Config.DirectLanKey.has_value());
             g_object_set(Encoder, "repeat-sequence-header", Repeat ? TRUE : FALSE, nullptr);
+        }
+        // AMF/QSV 低延迟矩阵统一无 B 帧、无 lookahead、单 slice、重复 SPS/PPS（仅在元素支持属性时写入）。
+        if (HasProperty(Encoder, "usage"))
+        {
+            gst_util_set_object_arg(G_OBJECT(Encoder), "usage", "ultra-low-latency");
+        }
+        if (HasProperty(Encoder, "rc-lookahead"))
+        {
+            g_object_set(Encoder, "rc-lookahead", 0u, nullptr);
+        }
+        if (HasProperty(Encoder, "ref-frames"))
+        {
+            g_object_set(Encoder, "ref-frames", 1u, nullptr);
+        }
+        if (HasProperty(Encoder, "header-insertion-mode"))
+        {
+            gst_util_set_object_arg(G_OBJECT(Encoder), "header-insertion-mode", "idr");
+        }
+        if (HasProperty(Encoder, "slices"))
+        {
+            g_object_set(Encoder, "slices", 1u, nullptr);
         }
 #ifdef _WIN32
         if (Plan.Nvenc && HasProperty(Encoder, "gop-size"))
@@ -354,12 +476,12 @@ namespace lr::media::detail
         }
 
         Plan.Chain =
-            Source + " ! d3d11convert gamma-mode=none primaries-mode=none ! capsfilter name=video_format";
+            Source + " ! d3d11convert add-borders=false gamma-mode=none primaries-mode=none ! capsfilter name=video_format";
         if (Config.NativeWgc)
         {
             Plan.Chain += " caps-change-mode=delayed";
         }
-        Plan.Chain += " caps=\"" + RawD3d11VideoCaps(Config.Video) +
+        Plan.Chain += " caps=\"" + RawD3d11VideoCaps(Config.Video, Plan.Nvenc) +
             "\" ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
 
         Plan.Factory = SelectSenderVideoFactory(Config.Video, Config.NvencH264, Plan.Hardware);
@@ -368,14 +490,27 @@ namespace lr::media::detail
         {
             const unsigned VbvKbits = ComputeNvencVbvKbits(
                 Config.Video.Kbps, Config.Video.Fps, Config.PeerPorts == LanPorts::SystemAssigned);
-            // 极限低开销零延迟硬编：gop-size=600（后由属性覆盖为 -1 无限 GOP），按需 force_key_unit 瞬时补帧；
-            // 不硬锁 qp-max，让 NVENC 原生 VBR 在静止复推帧保持 <1Mbps 极省流、动态拖拽按需分配且绝不超额爆包引发排队延迟。
+            const unsigned PeakKbps = std::min(500000u, Config.Video.Kbps + Config.Video.Kbps / 4u);
+            const bool HighClarityPath = Config.Ice.Route == MediaRoute::Lan || TrueColor;
+            // 仅锁紧 qp-min、严禁设死 qp-max：
+            // 实测 2560x1600@120fps 下任何偏低 qp-max 都会覆盖 VBR/VBV 导致高动态爆冲；
+            // 启用 tune=low-latency、two-pass-quarter（<=650M px/s）、temporal-aq 与 QVBR const-quality，
+            // 并保持 spatial-aq=false（实测桌面清晰度更高且 3D 负载更低）。
+            const auto Tuning = ComputeNvencTuning(Config.Video, HighClarityPath);
             Plan.Chain += std::string(Plan.Factory) +
-                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr multi-pass=disabled "
-                "spatial-aq=false temporal-aq=false strict-gop=true zerolatency=true gop-size=600" +
+                " name=encoder preset=" + Tuning.Preset +
+                " tune=" + Tuning.Tune +
+                " multi-pass=" + Tuning.MultiPass +
+                " rc-mode=vbr const-quality=" + std::to_string(Tuning.ConstQuality) +
+                " qp-min-i=" + std::to_string(Tuning.QpMinI) +
+                " qp-min-p=" + std::to_string(Tuning.QpMinP) +
+                " spatial-aq=" + (Tuning.SpatialAq ? "true" : "false") +
+                " temporal-aq=" + (Tuning.TemporalAq ? "true" : "false") +
+                " strict-gop=" + (Tuning.StrictGop ? "true" : "false") +
+                " zerolatency=true bframes=0 gop-size=-1" +
                 (Av1 ? "" : " aud=false") +
                 " bitrate=" + std::to_string(Config.Video.Kbps) +
-                " max-bitrate=" + std::to_string(Config.Video.Kbps) +
+                " max-bitrate=" + std::to_string(PeakKbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
             if (!DirectVideo)
             {
@@ -645,8 +780,9 @@ namespace lr::media
         -> void
     {
         const guint EffectiveLatencyMs = Options.Ice.Route == MediaRoute::Lan
-            ? 8u
+            ? 5u
             : static_cast<guint>(std::clamp(Options.Video.JitterMs, 10u, 200u));
+        JitterLatencyMs = EffectiveLatencyMs;
         g_object_set(Rtc, "bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE, "latency",
             EffectiveLatencyMs, nullptr);
         // 仅实时视频入口可省去额外的时钟等待，保留传输层节奏控制和接收端抖动缓冲。
@@ -669,9 +805,17 @@ namespace lr::media
                     }
                     else if (g_str_equal(Name, "rtpjitterbuffer"))
                     {
+                        {
+                            std::scoped_lock Guard(Self.JitterMutex);
+                            if (Self.JitterBuffer)
+                            {
+                                gst_object_unref(Self.JitterBuffer);
+                            }
+                            Self.JitterBuffer = static_cast<GstElement*>(gst_object_ref(Child));
+                        }
                         if (Self.Options.Ice.Route == MediaRoute::Lan)
                         {
-                            g_object_set(Child, "latency", 6u, "mode", 0, "drop-on-latency", FALSE,
+                            g_object_set(Child, "latency", 5u, "mode", 0, "drop-on-latency", FALSE,
                                 "faststart-min-packets", 1u, "do-retransmission", TRUE,
                                 "rtx-delay", 3, "rtx-min-delay", 1, "rtx-retry-timeout", 8,
                                 "max-misorder-time", 40u, nullptr);

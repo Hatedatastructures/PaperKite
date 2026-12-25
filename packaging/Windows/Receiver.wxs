@@ -68,6 +68,9 @@
           <ServiceControl Id="ControlReceiverService" Name="LanRemoteReceiver" Start="install" Stop="both"
               Remove="uninstall" Wait="yes" />
         </Component>
+        <Component Id="PaperKiteCli" Guid="*">
+          <File Id="PaperKiteCliExecutable" Source="$(var.PayloadDir)\paperkite-cli.exe" KeyPath="yes" />
+        </Component>
         <Component Id="ReceiverAgent" Guid="*">
           <File Id="ReceiverAgentExecutable" Source="$(var.PayloadDir)\PaperKiteReceiverAgent.exe" KeyPath="yes">
             <firewall:FirewallException Id="ReceiverControlLan" Name="PaperKite receiver control (local subnet)"
@@ -105,6 +108,7 @@
       <ComponentRef Id="DesktopApplication" />
       <ComponentRef Id="ReceiverService" />
       <ComponentRef Id="ReceiverAgent" />
+      <ComponentRef Id="PaperKiteCli" />
       <ComponentRef Id="LanRemoteShortcut" />
       <ComponentRef Id="LanRemoteDesktopShortcut" />
       <ComponentGroupRef Id="Payload" />
@@ -125,12 +129,24 @@
         Execute="deferred" Impersonate="no" Return="ignore" />
     <?endif?>
 
+    <?if $(var.BundleGamepadDriver) = 1 ?>
+    <SetProperty Id="InstallGamepadDriver"
+        Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[LanRemoteInstall]Install-GamepadDriver.ps1&quot; -DriverDir &quot;[LanRemoteInstall]drivers\ViGEmBus&quot;"
+        Before="InstallGamepadDriver" Sequence="execute" />
+    <CustomAction Id="InstallGamepadDriver" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec64"
+        Execute="deferred" Impersonate="no" Return="ignore" />
+    <?endif?>
+
     <InstallExecuteSequence>
       <!-- InstallValidate 前仍是当前用户的未提权客户端上下文：请旧版主窗正常退出，未退则阻断安装。 -->
       <Custom Action="StopInstalledPaperKite" Before="InstallValidate"
           Condition="NOT REMOVE AND UILevel &gt;= 3" />
       <?if $(var.BundleVirtualDriver) = 1 ?>
       <Custom Action="InstallVirtualDisplayDriver" After="InstallFiles"
+          Condition="NOT REMOVE" />
+      <?endif?>
+      <?if $(var.BundleGamepadDriver) = 1 ?>
+      <Custom Action="InstallGamepadDriver" After="InstallFiles"
           Condition="NOT REMOVE" />
       <?endif?>
       <Custom Action="EnsureReceiverServiceRunning" After="StartServices"

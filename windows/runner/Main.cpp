@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 
+#include <platform/windows/CrashHandler.hpp>
 #include <platform/windows/InstalledReceiver.hpp>
 #include <platform/windows/System.hpp>
 #include "FlutterWindow.hpp"
@@ -306,6 +307,13 @@ namespace
 int APIENTRY wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE Prev, _In_ wchar_t* CommandLine,
     _In_ int ShowCommand)
 {
+    {
+        PROCESS_POWER_THROTTLING_STATE PowerState{};
+        PowerState.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        PowerState.ControlMask = 0x1u | 0x4u; // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION
+        PowerState.StateMask = 0;
+        ::SetProcessInformation(::GetCurrentProcess(), ProcessPowerThrottling, &PowerState, sizeof(PowerState));
+    }
     struct ScopedTimerResolution
     {
         bool Active = false;
@@ -344,6 +352,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE Prev, _In_ wch
         return ERROR_ACCESS_DENIED;
 
     TraceStartup("main.enter");
+    try
+    {
+        win::InstallCrashHandler(win::AppDataDirectory() / L"crashes", "0.6.65+7");
+    }
+    catch (...)
+    {
+    }
     // Attach to console when present (e.g., 'flutter run') or create a
     // new console when running with a debugger.
     if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent())

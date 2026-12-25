@@ -5,6 +5,7 @@
 #include <media/detail/Damage.hpp>
 #include <media/detail/DirectBuffer.hpp>
 #include <media/detail/DxgiSurface.hpp>
+#include <platform/windows/detail/desktop/Pointer.hpp>
 #include <media/detail/ScreenDelta.hpp>
 #include <media/detail/EncoderControl.hpp>
 #include <media/detail/GstHelpers.hpp>
@@ -92,7 +93,6 @@ namespace
         auto* Context = gst_d3d11_device_get_device_context_handle(Device);
         std::vector<std::uint32_t> Pixels(W * H);
         PixelTracker Tracker;
-        std::vector<ChangedPixel> Sparse;
         ScreenDelta Update{23, 1, W, H};
         const auto Paint = [&]
         {
@@ -103,7 +103,7 @@ namespace
         for (unsigned Y = 0; Y < H; ++Y)
             std::fill_n(Pixels.begin() + Y * W, W, 0xff000000u | (Y * 0x010101u));
         Paint();
-        if (Tracker.Compare(Frame.get(), W, H, Sparse, {}, &Update.Tile))
+        if (Tracker.Compare(Frame.get(), Update, DeltaMode::Tiles))
             throw std::runtime_error("first texture did not establish a video base");
         auto Rebuilt = Pixels;
         std::copy(Pixels.begin() + W * Scroll, Pixels.end(), Rebuilt.begin());
@@ -111,7 +111,7 @@ namespace
         std::fill(Pixels.end() - W * Scroll, Pixels.end(), 0xff3ab8e1u);
         Paint();
         Update.Move = {{0, Scroll, W, H - Scroll}, 0, 0};
-        if (!Tracker.Compare(Frame.get(), W, H, Sparse, Update.Move, &Update.Tile))
+        if (!Tracker.Compare(Frame.get(), Update, DeltaMode::Tiles))
             throw std::runtime_error("valid scroll metadata rejected");
         const auto Packet = Update.Pack(ScreenDelta::Update);
         ScreenDelta Read;
@@ -121,7 +121,7 @@ namespace
         for (unsigned Y = 0; Y < B.H; ++Y)
             std::copy_n(Read.Tile.Colors.begin() + Y * B.W, B.W, Rebuilt.begin() + (B.Y + Y) * W + B.X);
         if (Rebuilt != Pixels) throw std::runtime_error("scroll residual did not restore the image");
-        if (Tracker.Compare(Frame.get(), W, H, Sparse, Update.Move, &Update.Tile))
+        if (Tracker.Compare(Frame.get(), Update, DeltaMode::Tiles))
             throw std::runtime_error("stale hint reused pixels without validating the frame");
         std::cout << "PASS 317x193 GPU scroll with exact residual, bytes=" << Packet.size() << "\n";
     }
@@ -157,6 +157,66 @@ namespace
                 ((Local || (Mask & 16)) && Result.Message.find("test-only") != std::string::npos))
                 throw std::runtime_error("wrong error classification for case " + std::to_string(Mask));
         }
+    }
+
+    auto CheckPresentRects() -> void
+    {
+        struct Case
+        {
+            int ClientW;
+            int ClientH;
+            int SrcW;
+            int SrcH;
+            bool ZoomOneToOne;
+        };
+        constexpr std::array Cases{
+            Case{1920, 1080, 3840, 2160, false},
+            Case{3840, 2160, 2560, 1600, false},
+            Case{1280, 1024, 1920, 1080, false},
+            Case{1920, 1080, 3840, 2160, true},
+            Case{3840, 2160, 2560, 1600, true},
+            Case{1920, 1080, 2560, 1600, true},
+            Case{1920, 1080, 1280, 720, true},
+        };
+        for (const auto& C : Cases)
+        {
+            const auto Got = ComputePresentRects(
+                SurfaceMode::Desktop, C.ClientW, C.ClientH, C.SrcW, C.SrcH, C.ZoomOneToOne);
+            const lr::Rect Client{0, 0, C.ClientW, C.ClientH};
+            if (!C.ZoomOneToOne)
+            {
+                const auto Fit = lr::FitVideo(Client, static_cast<unsigned>(C.SrcW),
+                    static_cast<unsigned>(C.SrcH));
+                if (Got.Src.left != 0 || Got.Src.top != 0 || Got.Src.right != C.SrcW ||
+                    Got.Src.bottom != C.SrcH || Got.Dst.left != Fit.X || Got.Dst.top != Fit.Y ||
+                    Got.Dst.right - Got.Dst.left != Fit.Width ||
+                    Got.Dst.bottom - Got.Dst.top != Fit.Height)
+                {
+                    throw std::runtime_error("ComputePresentRects fit mismatch");
+                }
+            }
+            else
+            {
+                const auto Doc = lr::windows::detail::ComputeDocumentViewport(Client,
+                    static_cast<unsigned>(C.SrcW), static_cast<unsigned>(C.SrcH), true, 32767, 32767);
+                const int ExpectSrcX = std::max(0, -Doc.X);
+                const int ExpectSrcY = std::max(0, -Doc.Y);
+                const int ExpectDstX = std::max(0, Doc.X);
+                const int ExpectDstY = std::max(0, Doc.Y);
+                const int ExpectW = std::min(C.ClientW - ExpectDstX, C.SrcW - ExpectSrcX);
+                const int ExpectH = std::min(C.ClientH - ExpectDstY, C.SrcH - ExpectSrcY);
+                if (Got.Src.left != ExpectSrcX || Got.Src.top != ExpectSrcY ||
+                    Got.Dst.left != ExpectDstX || Got.Dst.top != ExpectDstY ||
+                    Got.Src.right - Got.Src.left != ExpectW ||
+                    Got.Src.bottom - Got.Src.top != ExpectH ||
+                    Got.Dst.right - Got.Dst.left != ExpectW ||
+                    Got.Dst.bottom - Got.Dst.top != ExpectH)
+                {
+                    throw std::runtime_error("ComputePresentRects 1:1 mismatch");
+                }
+            }
+        }
+        std::cout << "7 ComputePresentRects fit and 1:1 parity cases passed\n";
     }
 
     auto CheckVideoClock()
@@ -298,6 +358,7 @@ try
 {
     using namespace lr::media::detail;
     gst_init(nullptr, nullptr);
+    CheckPresentRects();
     CheckVideoClock();
     CheckDirectBuffer();
     std::cout << "255 direct video buffer layouts passed\n";

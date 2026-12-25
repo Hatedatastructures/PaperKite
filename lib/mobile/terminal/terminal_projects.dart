@@ -226,7 +226,14 @@ class _ProjectShelfState extends State<ProjectShelf> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontFamily: 'monospace',
+                                        fontFamily: 'Cascadia Code',
+                                        fontFamilyFallback: const [
+                                          'Microsoft YaHei UI',
+                                          'OPPO Sans',
+                                          'PingFang SC',
+                                          'Noto Sans CJK SC',
+                                          'Segoe UI',
+                                        ],
                                         fontSize: 12,
                                         color: Muted,
                                       ),

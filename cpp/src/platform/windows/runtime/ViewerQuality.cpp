@@ -27,18 +27,35 @@ namespace lr::windows
             return false;
         }
         const bool Advanced = Loop.Quality.VirtualDisplay ||
-            Loop.Quality.Codec != VideoCodec::H264 || Loop.Quality.Color != VideoColor::Sdr;
+            Loop.Quality.Codec != VideoCodec::H264 || Loop.Quality.Color != VideoColor::Sdr ||
+            Loop.Quality.Chroma == VideoChroma::Yuv444;
         const auto Budget = Loop.Quality.NetworkKbps;
         const auto Bitrate = Loop.Quality.Kbps;
+        // 真彩 4:4:4 协商失败时先仅回退为 4:2:0，保留原 H.265/原生分辨率/高刷新率，不误退回 1080p H.264。
+        if (Loop.Quality.Chroma == VideoChroma::Yuv444)
+        {
+            Loop.Quality.Chroma = VideoChroma::Yuv420;
+            Loop.Quality.NetworkKbps = Budget;
+            Loop.Quality.Kbps = std::min(Loop.Quality.Kbps, Bitrate);
+            Current->Info.QualityFallback = Reason;
+            if (!Loop.Rebuilding && !Loop.FollowSource)
+            {
+                Current->Info.ConfiguredVideo = Loop.Quality;
+            }
+            Loop.Adaptation.reset();
+            Loop.Budget.reset();
+            return true;
+        }
         const bool NativeH264 = Loop.Quality.Codec == VideoCodec::H264 &&
             std::uint64_t{Loop.Quality.MaxWidth} * Loop.Quality.MaxHeight > 1920u * 1080u;
+        const bool FailedHevc = Loop.Quality.Codec == VideoCodec::Hevc;
         if (Loop.FollowSource && Loop.StartupSource && (Advanced || NativeH264))
         {
             auto Source = *Loop.StartupSource;
             Source.Av1 = false;
             Source.NativeH264 = Source.NativeH264 && !NativeH264;
             Loop.Quality = runtime::ResolveSourceQuality(Current->Info.ConfiguredVideo,
-                Current->QualityPolicy, Source, Current->Info.LocalQualityPath);
+                Current->QualityPolicy, Source, Current->Info.LocalQualityPath, 0, 0, !FailedHevc);
         }
         else
         {
@@ -87,7 +104,8 @@ namespace lr::windows
         Initial.Kbps = std::min(Loop.Quality.Kbps, Selected.Kbps);
         Loop.Adaptation.emplace(Initial, Current->QualityPolicy);
         Loop.Budget.reset();
-        if (runtime::AutoBudgetEligible(Current->QualityPolicy))
+        // 局域网带宽充裕，省流由 QVBR + VFR 自主控制，不再用低活动预算压低局域网峰值上限。
+        if (!Current->Info.LocalQualityPath && runtime::AutoBudgetEligible(Current->QualityPolicy))
         {
             Loop.Budget.emplace(Initial.Kbps, Clock::now());
         }
@@ -573,12 +591,18 @@ namespace lr::windows
                     Current->Info.AutomaticAdjustment = BudgetStep->Restored
                         ? "画面活动恢复，已提高自动码率预算"
                         : "画面活动较低，已降低自动码率预算";
+                    const auto BaselineKbps = Loop.Budget->FullKbps();
                     if ((co_await ApplyViewerLiveFormat(
                             Loop, Attempt, Next, Current->QualityPolicy.AdaptBitrate)) !=
                         runtime::LiveFormatResult::Applied)
                     {
                         Loop.Budget.reset();
                         Current->Info.AutomaticAdjustment = "已保留当前画面，继续调整码率。";
+                    }
+                    else
+                    {
+                        // 保持 Loop.Quality.Kbps 为满额基准，避免中途重连时把临时降档值当成新的 100% 再次缩减。
+                        Loop.Quality.Kbps = BaselineKbps;
                     }
                 }
             }

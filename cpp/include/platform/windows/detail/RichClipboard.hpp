@@ -47,6 +47,8 @@ namespace lr::windows
         std::vector<std::filesystem::path> SourcePaths;
         /** @brief 本次采集因系统剪贴板短暂被占用未能打开时为真（调用方应稍后重试而不推进序列号）。 */
         bool Busy = false;
+        /** @brief 本次剪贴板内容超出安全同步上限（如文件超过 256 MiB 或 256 项）时为真。 */
+        bool TooLarge = false;
     };
 
     /**

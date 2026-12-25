@@ -64,17 +64,13 @@ namespace lr::windows
         {
             return;
         }
-        // 仅初次打开时为工具栏适当增加横向空间，视频等比适配；不改变远端显示模式。
-        const auto Extra = std::min(InitialSourceWidth / 20, static_cast<unsigned>(Scaled(60)));
-        const int LimitWidth = static_cast<int>(std::min(InitialSourceWidth + Extra,
-            static_cast<unsigned>(WorkWidth - FrameWidth)));
-        const int LimitHeight = static_cast<int>(std::min(InitialSourceHeight +
-            MulDiv(Extra, InitialSourceHeight, InitialSourceWidth), static_cast<unsigned>(WorkHeight - FrameHeight)));
-        const auto Video = FitVideo({0, 0, LimitWidth, LimitHeight}, InitialSourceWidth, InitialSourceHeight);
-        const int Width =
-            std::clamp(Video.Width + FrameWidth, std::min(Scaled(400), WorkWidth), WorkWidth);
-        const int Height =
-            std::clamp(Video.Height + FrameHeight, std::min(Scaled(410), WorkHeight), WorkHeight);
+        const auto [Width, Height] = detail::ComputeInitialWindowSize(
+            InitialSourceWidth, InitialSourceHeight, FrameWidth, FrameHeight,
+            WorkWidth, WorkHeight, Scaled(400), Scaled(410));
+        if (Width <= 0 || Height <= 0)
+        {
+            return;
+        }
         const auto Left = std::clamp(Current.left, Work.left, Work.right - Width);
         const auto Top = std::clamp(Current.top, Work.top, Work.bottom - Height);
         InitialFitPending = false;
@@ -461,6 +457,7 @@ namespace lr::windows
             break;
         case detail::PanelPage::Window:
             PlaceRow(detail::FitId);
+            PlaceRow(detail::ZoomOneToOneId);
             PlaceRow(detail::MaximizeId);
             break;
         case detail::PanelPage::Peripherals:

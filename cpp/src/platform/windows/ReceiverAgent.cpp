@@ -3,6 +3,7 @@
 #include <iphlpapi.h>
 #include <objbase.h>
 
+#include <platform/windows/CrashHandler.hpp>
 #include <platform/windows/Credentials.hpp>
 #include <platform/windows/detail/ReceiverPreferences.hpp>
 #include <platform/windows/detail/ReceiverProfile.hpp>
@@ -148,23 +149,13 @@ namespace
             }
 
             const bool KeepAwake = CanListen && State.Accepting && State.UnattendedAccessEnabled;
-            if (KeepAwake != KeepAwake_)
+            if (KeepAwake != KeepAwake_.Active())
             {
-                const auto Flags = KeepAwake ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
-                if (SetThreadExecutionState(Flags))
-                {
-                    KeepAwake_ = KeepAwake;
-                }
+                KeepAwake_ = Win::ScopedSleepInhibitor(KeepAwake, false);
             }
         }
 
-        ~Agent()
-        {
-            if (KeepAwake_)
-            {
-                SetThreadExecutionState(ES_CONTINUOUS);
-            }
-        }
+        ~Agent() = default;
 
         auto Dispatch(Win::ReceiverCaller Caller, std::string_view Command) -> std::string
         {
@@ -524,7 +515,7 @@ namespace
         std::optional<lr::IPv4> Advertised_;
         std::optional<Win::AccountTagDigest> AdvertisedAccountTag_;
         bool AdvertisedTrustedLanDirect_ = false;
-        bool KeepAwake_ = false;
+        Win::ScopedSleepInhibitor KeepAwake_{false, false};
     };
 
     auto Run(const std::filesystem::path& Directory, const std::wstring& Event) -> DWORD
@@ -540,6 +531,7 @@ namespace
             return ERROR_ACCESS_DENIED;
         }
         const auto Profile = Win::PrepareReceiverProfile(Directory / L"ReceiverData");
+        Win::RecoverHiddenHostCursors(Profile / L"cursor-hidden.flag");
         if (!SetEnvironmentVariableW(L"GST_REGISTRY", (Profile / L"gst-registry.bin").c_str()))
         {
             return GetLastError();
@@ -621,6 +613,13 @@ namespace
 
 int wmain(int Count, wchar_t** Values)
 {
+    {
+        PROCESS_POWER_THROTTLING_STATE PowerState{};
+        PowerState.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        PowerState.ControlMask = 0x1u | 0x4u; // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION
+        PowerState.StateMask = 0;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &PowerState, sizeof(PowerState));
+    }
     // 必须声明每监视器 DPI 感知 v2：否则 GetMonitorInfoW 在 125%/150%/200% 缩放下返回逻辑像素，
     // 会导致虚拟屏（如 2772×1240 / 2880×1800）的 MatchesMode 永不匹配、6 秒超时并回退到 16:9 物理屏。
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -648,6 +647,7 @@ int wmain(int Count, wchar_t** Values)
     DWORD Result = ERROR_GEN_FAILURE;
     try
     {
+        Win::InstallCrashHandler(Directory / L"ReceiverData" / L"crashes", "0.6.65+7");
         Result = Run(Directory, std::wstring(Event));
     }
     catch (const std::exception&)

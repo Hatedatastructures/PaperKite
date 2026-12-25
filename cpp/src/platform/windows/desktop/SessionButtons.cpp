@@ -334,6 +334,7 @@ namespace lr::windows
         case detail::ScreenSizesId:
         case detail::MoreScalesId:
         case detail::FitId:
+        case detail::ZoomOneToOneId:
         case detail::DetachId:
             return Icon::Resize;
         case detail::MaximizeId:
@@ -393,7 +394,7 @@ namespace lr::windows
         case detail::TouchId:
             return Trackpad ? L"触控板" : L"直接触控";
         case detail::TouchDirectId:
-            return L"点按与拖动";
+            return L"多点触控+鼠标并行";
         case detail::TouchpadId:
             return RelativePointer ? L"双指滚动" : L"对端不支持";
         case detail::WindowId:
@@ -459,7 +460,8 @@ namespace lr::windows
                 (Flags.Dock || Flags.Id == detail::MenuAction(Page) ||
                     Flags.Id == detail::LeafAction(LeafPage))) ||
             (Flags.Id == detail::TouchDirectId && !Trackpad) ||
-            (Flags.Id == detail::TouchpadId && Trackpad) || Flags.ActiveTab ||
+            (Flags.Id == detail::TouchpadId && Trackpad) ||
+            Flags.ActiveTab ||
             (Flags.Id == detail::PrivacyBlankId && PrivacyBlank) ||
             (Flags.Id == detail::RecordId && Recording) || (Flags.Id == detail::TrueColorId && TrueColor) ||
             (Flags.Id == detail::VoiceMicId && VoiceUplinkActive) ||

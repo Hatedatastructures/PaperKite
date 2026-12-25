@@ -1,5 +1,6 @@
 #include <media/detail/Damage.hpp>
 #include <media/detail/D3d11Memory.hpp>
+#include <media/detail/ShaderDelta.hpp>
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -46,7 +47,7 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     {
         uint i = 5 + 2 * (Offset + slot);
         uint3 c = (uint3)round(saturate(rgb) * 255);
-        Changes[i] = id.y * w + id.x;
+        Changes[i] = (id.y << 16) | id.x;
         Changes[i + 1] = 0xff000000 | (c.r << 16) | (c.g << 8) | c.b;
     }
 }
@@ -73,15 +74,18 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         ComPtr<ID3D11ComputeShader> Shader;
         ComPtr<ID3D11Texture2D> Frames[2];
         ComPtr<ID3D11Texture2D> TileReadback;
+        ComPtr<ID3D11Texture2D> DirtyReadback;
         ComPtr<ID3D11ShaderResourceView> Views[2];
         ComPtr<ID3D11Buffer> Changes, Staging;
         ComPtr<ID3D11UnorderedAccessView> Output;
+        std::array<ShaderPixel, ScreenDelta::MaxPixels> Pixels;
+        std::array<ChangedPixel, ScreenDelta::MaxPixels> Scratch;
         unsigned Current = 0;
         bool Valid = false;
 
         auto Prepare(ID3D11Device* Adapter, D3D11_TEXTURE2D_DESC Desc) -> bool
         {
-            static_assert(ScreenDelta::MaxPixels == 2048 && sizeof(ChangedPixel) == 8);
+            static_assert(ScreenDelta::MaxPixels == 2048 && sizeof(ShaderPixel) == 8);
             auto* Blob = ShaderCode();
             if (!Blob || FAILED(Adapter->CreateDeferredContext(0, &Commands)) ||
                 FAILED(Adapter->CreateComputeShader(Blob->GetBufferPointer(), Blob->GetBufferSize(), nullptr, &Shader)))
@@ -150,9 +154,101 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             return true;
         }
 
-        auto Compare(ID3D11DeviceContext* Context, ID3D11Texture2D* Source, UINT Subresource,
-            std::vector<ChangedPixel>& Result, ScreenMove Move, ScreenTile* Tile) -> bool
+        /** @brief 直接在有序的读回行上生成像素段。跳过 alpha，保留字形内部未变的孔洞。 */
+        static auto BuildRows(ScreenDelta& Update, ScreenBox Box, const std::uint32_t* Before,
+            const std::uint32_t* After, std::size_t Stride) -> bool
         {
+            unsigned Remaining = ScreenDelta::MaxPixels;
+            for (unsigned Y = 0; Y < Box.H; ++Y)
+            {
+                const auto* Old = Before + Y * Stride;
+                const auto* Row = After + Y * Stride;
+                for (unsigned X = 0; X < Box.W;)
+                {
+                    const unsigned Start = X++;
+                    const auto Color = Row[Start] | 0xff000000u;
+                    if ((Old[Start] | 0xff000000u) == Color) continue;
+                    while (X < Box.W && (Row[X] | 0xff000000u) == Color &&
+                        (Old[X] | 0xff000000u) != Color) ++X;
+                    const auto Run = X - Start;
+                    if (Run > Remaining || !Update.AppendRun(Box.X + Start, Box.Y + Y, Run, Color))
+                    {
+                        Update.Rects.clear();
+                        return false;
+                    }
+                    Remaining -= Run;
+                }
+            }
+            return true;
+        }
+
+        /** @brief 同一显存参考上更新小块。两次小复制共用一次 Map，避免复制并扫描整张桌面。 */
+        auto CompareDirty(ID3D11DeviceContext* Context, ID3D11Texture2D* Source, UINT Subresource,
+            ScreenDelta& Update, ScreenBox Box) -> bool
+        {
+            D3D11_TEXTURE2D_DESC Desc{};
+            if (DirtyReadback) DirtyReadback->GetDesc(&Desc);
+            if (!DirtyReadback || Desc.Width < Box.W || Desc.Height < Box.H * 2)
+            {
+                const auto Width = std::max({64u, Desc.Width, Box.W});
+                const auto Height = std::max({64u, Desc.Height, 2 * Box.H});
+                Desc = Format;
+                Desc.Width = Width;
+                Desc.Height = Height;
+                Desc.BindFlags = 0;
+                Desc.Usage = D3D11_USAGE_STAGING;
+                Desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                DirtyReadback.Reset();
+                if (FAILED(Device->CreateTexture2D(&Desc, nullptr, &DirtyReadback)))
+                {
+                    Valid = false;
+                    return false;
+                }
+            }
+            const D3D11_BOX Area{Box.X, Box.Y, 0, Box.X + Box.W, Box.Y + Box.H, 1};
+            auto* Reference = Frames[Current].Get();
+            auto* Readback = DirtyReadback.Get();
+            Context->CopySubresourceRegion(Readback, 0, 0, 0, 0, Reference, 0, &Area);
+            Context->CopySubresourceRegion(Readback, 0, 0, Box.H, 0, Source, Subresource, &Area);
+            // 保持当前参考完整，下一帧可能移动、丢失元数据或切回全屏比较。
+            Context->CopySubresourceRegion(Reference, 0, Box.X, Box.Y, 0, Source, Subresource, &Area);
+            D3D11_MAPPED_SUBRESOURCE Map{};
+            if (FAILED(Context->Map(Readback, 0, D3D11_MAP_READ, 0, &Map)))
+            {
+                Valid = false;
+                return false;
+            }
+            struct ReleaseMap
+            {
+                ID3D11DeviceContext* Context;
+                ID3D11Texture2D* Texture;
+                ~ReleaseMap() { Context->Unmap(Texture, 0); }
+            } Release{Context, Readback};
+            const auto* Before = static_cast<const std::uint32_t*>(Map.pData);
+            const auto Stride = Map.RowPitch / sizeof(std::uint32_t);
+            const auto* After = Before + Stride * Box.H;
+            if (BuildRows(Update, Box, Before, After, Stride)) return true;
+            auto& Tile = Update.Tile;
+            Tile.Box = Box;
+            Tile.Colors.resize(Box.W * Box.H);
+            for (unsigned Y = 0; Y < Box.H; ++Y)
+            {
+                std::memcpy(Tile.Colors.data() + Y * Box.W, After + Y * Stride, Box.W * 4);
+            }
+            for (auto& Color : Tile.Colors) Color |= 0xff000000u;
+            return true;
+        }
+
+        auto Compare(ID3D11DeviceContext* Context, ID3D11Texture2D* Source, UINT Subresource,
+            ScreenDelta& Update, DeltaMode Mode, ScreenBox Dirty) -> bool
+        {
+            const auto& Move = Update.Move;
+            if (Valid && Mode == DeltaMode::Tiles && !Move.From.W && Dirty.Fits(Format.Width, Format.Height) &&
+                Dirty.W <= 512 && Dirty.H <= 512 && Dirty.W * Dirty.H <= ScreenTile::MaxPixels &&
+                (Format.Format == DXGI_FORMAT_B8G8R8A8_UNORM || Format.Format == DXGI_FORMAT_B8G8R8X8_UNORM))
+            {
+                return CompareDirty(Context, Source, Subresource, Update, Dirty);
+            }
             Current ^= 1;
             if (Valid && Move.Fits(Format.Width, Format.Height))
             {
@@ -185,23 +281,18 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             const auto X = Format.Width - Words[1], Y = Format.Height - Words[2];
             const ScreenBox Box{X, Y, std::min(Format.Width, Words[3]) - X,
                 std::min(Format.Height, Words[4]) - Y};
-            Result.clear();
-            if (N <= ScreenDelta::MaxPixels)
+            const bool Sparse = Mode != DeltaMode::Deduplicate && !Move.From.W && N && N <= ScreenDelta::MaxPixels;
+            if (Sparse)
             {
-                Result.resize(N);
-                if (N) std::memcpy(Result.data(), Words + 5, N * sizeof(ChangedPixel));
+                std::memcpy(Pixels.data(), Words + 5, N * sizeof(ShaderPixel));
             }
             Context->Unmap(Staging.Get(), 0);
             if (!N) return true;
-            if (Tile && (Move.From.W || N > ScreenDelta::MaxRects))
-            {
-                // 普通光标仍走小矩形，只有原格式无法合并的细节才需要额外的显存回读。
-                ScreenDelta Probe{0, 0, Format.Width, Format.Height};
-                if (!Move.From.W && !Result.empty() && Probe.Build(Result)) return true;
-                Tile->Box = Box;
-                return ReadTile(Context, *Tile);
-            }
-            return !Result.empty();
+            if (Sparse && BuildShaderDelta(Update, std::span(Pixels).first(N), Scratch)) return true;
+            Update.Rects.clear();
+            if (Mode != DeltaMode::Tiles) return false;
+            Update.Tile.Box = Box;
+            return ReadTile(Context, Update.Tile);
         }
     };
 
@@ -213,10 +304,12 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         if (Gpu_) Gpu_->Valid = false;
     }
 
-    auto PixelTracker::Compare(GstBuffer* Buffer, unsigned Width, unsigned Height,
-        std::vector<ChangedPixel>& Changes, ScreenMove Move, ScreenTile* Tile) -> bool
+    auto PixelTracker::Compare(GstBuffer* Buffer, ScreenDelta& Update, DeltaMode Mode, ScreenBox Dirty) -> bool
     {
-        Changes.reserve(ScreenDelta::MaxPixels);
+        const auto Width = Update.Width, Height = Update.Height;
+        Update.Rects.clear();
+        Update.Tile = {};
+        if (Mode != DeltaMode::Tiles || !Update.Move.Fits(Width, Height)) Update.Move = {};
         auto* Memory = gst_buffer_peek_memory(Buffer, 0);
         if (!Memory || !gst_is_d3d11_memory(Memory)) { Reset(); return false; }
         auto* Native = GST_D3D11_MEMORY_CAST(Memory);
@@ -254,6 +347,6 @@ void Main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             Gpu_ = std::move(Candidate);
         }
         return Gpu_->Compare(gst_d3d11_device_get_device_context_handle(Native->device), Texture,
-            gst_d3d11_memory_get_subresource_index(Native), Changes, Move, Tile);
+            gst_d3d11_memory_get_subresource_index(Native), Update, Mode, Dirty);
     }
 } // namespace lr::media::detail

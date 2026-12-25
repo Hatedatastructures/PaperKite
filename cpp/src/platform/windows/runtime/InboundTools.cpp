@@ -34,27 +34,22 @@ namespace lr::windows
             Bytes Capabilities{LegacyMask};
             if (!First.Body.empty())
             {
-                using Cap = CapabilityFlag;
-                CapabilityFlag Extended = Cap::DesktopControl | Cap::ViewOnly |
-                    Cap::MultiDisplay | Cap::PrivacyScreen | Cap::WakeOnLan | Cap::Gamepad |
-                    Cap::GameLibrary | Cap::PreviewWall | Cap::DevPreview;
-                if (Files)
-                {
-                    Extended = Extended | Cap::Files;
-                    if (!Options.ManagedReceiver) Extended = Extended | Cap::FileResume;
-                }
-                if (Shell)
-                {
-                    Extended = Extended | Cap::Terminal | Cap::TerminalSpectator;
-                }
-                if (Clipboard)
-                {
-                    Extended = Extended | Cap::RichClipboard;
-                }
-                if (Options.AllowVirtualDisplay)
-                {
-                    Extended = Extended | Cap::VirtualDisplay;
-                }
+                HostCapabilityInputs CapIn{};
+                CapIn.Files = Files;
+                CapIn.FileResume = Files && !Options.ManagedReceiver;
+                CapIn.Terminal = Shell;
+                CapIn.TerminalSpectator = Shell;
+                CapIn.RichClipboard = Clipboard;
+                CapIn.MultiDisplay = Options.ListDisplays;
+                CapIn.VirtualDisplay = Options.AllowVirtualDisplay &&
+                    (Options.TestPattern || ProbeVirtualDisplay() == DisplayStatus::Available);
+                CapIn.PrivacyScreen = !Options.ManagedReceiver;
+                CapIn.Gamepad = GamepadHost::ProbeDriverPresent();
+                CapIn.GameLibrary = !Options.ManagedReceiver;
+                CapIn.PreviewWall = !Options.ManagedReceiver;
+                CapIn.DevPreview = !Options.ManagedReceiver;
+                CapIn.AudioUplink = !Options.ManagedReceiver && Options.ShareAudio;
+                const auto Extended = BuildHostCapabilities(CapIn);
                 const auto Bits = static_cast<std::uint64_t>(Extended);
                 for (int Shift = 56; Shift >= 0; Shift -= 8)
                 {

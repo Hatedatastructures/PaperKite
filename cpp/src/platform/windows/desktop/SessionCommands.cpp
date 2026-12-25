@@ -386,6 +386,9 @@ namespace lr::windows
         EnableWindow(Control(detail::SecurityId), Ready);
         EnableWindow(Control(detail::PeripheralsId), Ready && Callbacks.Input);
         EnableWindow(Control(detail::FitId), Ready && !Fullscreen);
+        EnableWindow(Control(detail::ZoomOneToOneId), Ready);
+        SetWindowTextW(Control(detail::ZoomOneToOneId),
+            Preferences.ZoomOneToOne ? L"退出 1:1 原始像素" : L"1:1 原始像素");
         EnableWindow(Control(detail::MaximizeId), !Fullscreen);
         EnableWindow(Control(detail::DetachId),
             Ready && DisplayStreams && Displays.size() > 1 && Callbacks.DetachDisplay);
@@ -413,8 +416,8 @@ namespace lr::windows
         EnableWindow(Control(detail::ClipboardReadId), ClipboardReady && Callbacks.Clipboard);
         EnableWindow(Control(detail::ClipboardSyncId), ClipboardReady && Callbacks.ClipboardSync);
         SetWindowTextW(Control(detail::ChoiceNoteId),
-            ClipboardReady ? L"共享文本需由对方在本次会话授权。" : L"剪贴板当前不可用。");
-        SetWindowTextW(Control(detail::ClipboardSyncId), ClipboardSync ? L"关闭自动同步" : L"自动同步文本");
+            ClipboardReady ? L"支持文本、图片与文件双向秒传及 Win+V 同步。" : L"剪贴板当前不可用。");
+        SetWindowTextW(Control(detail::ClipboardSyncId), ClipboardSync ? L"关闭自动同步" : L"自动同步剪贴板");
     }
 
     auto SessionWindow::State::OpenDialog(const std::function<void()>& Callback)
@@ -751,19 +754,56 @@ namespace lr::windows
                 Callbacks.StreamPerformance(FullFps, false);
             }
             break;
+        case detail::ZoomOneToOneId:
+            Preferences.ZoomOneToOne = !Preferences.ZoomOneToOne;
+            UpdatePanelButtons();
+            DismissPanel();
+            if (Callbacks.ZoomOneToOneChanged)
+            {
+                Callbacks.ZoomOneToOneChanged(Preferences.ZoomOneToOne);
+            }
+            RequestVideoExpose();
+            if (Surface)
+            {
+                InvalidateRect(Surface, nullptr, FALSE);
+            }
+            break;
         case detail::FitId:
             DismissPanel();
             if (IsZoomed(Window))
             {
                 ShowWindow(Window, SW_RESTORE);
             }
-            InitialFitPending = true;
             {
-                const auto [ActiveW, ActiveH] = ActiveVideoSize();
+                auto [ActiveW, ActiveH] = ActiveVideoSize();
+                if ((!ActiveW || !ActiveH) && SourceSize.Width && SourceSize.Height)
+                {
+                    ActiveW = SourceSize.Width;
+                    ActiveH = SourceSize.Height;
+                }
+                InitialFitPending = true;
                 InitialSourceWidth = ActiveW;
                 InitialSourceHeight = ActiveH;
+                FitInitialWindow();
+                Layout();
+                const int StageW = StageBounds.right - StageBounds.left;
+                const int StageH = StageBounds.bottom - StageBounds.top;
+                if (Preferences.ZoomOneToOne && ActiveW && ActiveH &&
+                    (StageW < static_cast<int>(ActiveW) || StageH < static_cast<int>(ActiveH)))
+                {
+                    Preferences.ZoomOneToOne = false;
+                    UpdatePanelButtons();
+                    if (Callbacks.ZoomOneToOneChanged)
+                    {
+                        Callbacks.ZoomOneToOneChanged(false);
+                    }
+                }
+                RequestVideoExpose();
+                if (Surface)
+                {
+                    InvalidateRect(Surface, nullptr, FALSE);
+                }
             }
-            FitInitialWindow();
             break;
         case detail::MaximizeId:
             DismissPanel();

@@ -143,7 +143,8 @@ namespace lr::media
             std::vector<std::uint8_t> WireSlab;
         };
 
-        std::array<NackCacheSlot, 8> SendNackRing_{};
+        // 64 槽位覆盖 4K/8K 4:4:4 超大关键帧（35~60 个 32KB 分块），防止单帧未发完就自覆盖前序分块的 NACK 缓存。
+        std::array<NackCacheSlot, 64> SendNackRing_{};
         std::size_t SendNackCursor_ = 0;
         std::vector<DirectNackRequest> NackScratch_;
         DirectVideoReassembler Reassembler_;

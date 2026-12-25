@@ -2,7 +2,9 @@
 
 #include <platform/windows/Desktop.hpp>
 #include <platform/windows/Display.hpp>
+#include <platform/windows/HostAudioControl.hpp>
 #include <platform/windows/ReceiverFiles.hpp>
+#include <platform/windows/detail/GamepadHost.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -105,6 +107,24 @@ namespace lr::windows
         -> asio::awaitable<runtime::HostResult>
     {
         auto& ScreenMode = ControlSession.ScreenMode;
+        const ScopedSleepInhibitor KeepAwake(!Options.TestPattern);
+        const bool CanHideHostCursor = !Options.TestPattern && Tool == SessionTool::Desktop &&
+            Local != Remote && (Remote.Value >> 24) != 127u;
+        ScopedHostCursorHider HostCursorHider(DiagnosticPath.parent_path() / "cursor-hidden.flag");
+        const ScopedPhysicalSpeakerMute HostSpeakerMute(
+            Options.ShareAudio && Options.MuteHostAudio && !Options.TestPattern);
+        std::optional<AudioDeviceWatcher> AudioWatcher;
+        GamepadHost Gamepad;
+        Gamepad.SetDeadzone(Options.GamepadDeadzone);
+        struct GamepadGuard
+        {
+            GamepadHost& Target;
+            ~GamepadGuard()
+            {
+                Target.SetRumbleCallback({});
+                Target.ReleaseAll();
+            }
+        } PadsCleanup{Gamepad};
         const auto* Saved = Trust.Find(Fingerprint);
         const bool SameAccount = (Grant && Grant->Origin == ConnectionOrigin::Account) ||
             ControlSession.LanAccountAuthorized;
@@ -173,6 +193,34 @@ namespace lr::windows
         }
         auto Current = std::make_shared<runtime::Session>();
         Current->Info.Hosting = true;
+        Current->Info.HostAudioIsolation = EvaluateHostMuteIsolation(Options.MuteHostAudio);
+        Current->Info.GamepadMask = Gamepad.ConnectedMask();
+        if (Options.ShareAudio && !Options.TestPattern)
+        {
+            AudioWatcher.emplace(
+                [this, Weak = std::weak_ptr<runtime::Session>(Current)]()
+                {
+                    Post([this, Weak]
+                    {
+                        if (auto Alive = Weak.lock())
+                        {
+                            ++Alive->Info.AudioHotplugCount;
+                            Update();
+                        }
+                    });
+                });
+        }
+        Gamepad.SetRumbleCallback(
+            [this, Weak = std::weak_ptr<runtime::Session>(Current)](const GamepadRumble&)
+            {
+                Post([this, Weak]
+                {
+                    if (auto Alive = Weak.lock())
+                    {
+                        Update();
+                    }
+                });
+            });
         Current->Info.ScreenModeChanged = ScreenMode.Changed();
         Current->Info.SignalingViaHub = Wire->ViaHub();
         Current->Info.Proxied = Wire->ViaHub() && UsingProxy();
@@ -294,7 +342,8 @@ namespace lr::windows
                     Capture.Color, Plan.ToneMapped,
                     Workspace && Request.Clipboard && HasClipboard(), Plan.ShareAudio,
                     Plan.Modes.empty() ? 0 : Screen.Id, std::move(Plan.Modes),
-                    Workspace && Request.Files && Options.FileTransfer && (!Options.ManagedReceiver || Options.FileRelay)};
+                    Workspace && Request.Files && Options.FileTransfer && (!Options.ManagedReceiver || Options.FileRelay),
+                    Capture.Chroma};
                 Current->MediaResume = AcceptedInfo.Resume;
                 Current->Info.Encoder = Backend;
                 Current->Info.TargetKbps = AcceptedInfo.Kbps;
@@ -433,11 +482,19 @@ namespace lr::windows
                     PaceFiles(*Current);
                 }
                 SetPhase(Current, Phase::Streaming);
+                if (CanHideHostCursor && PeerPorts != media::LanPorts::SystemAssigned)
+                {
+                    const auto InitialStats = Endpoint->ReadStats();
+                    if (!InitialStats.CaptureCursor.value_or(false))
+                    {
+                        (void)HostCursorHider.SetHidden(true);
+                    }
+                }
                 runtime::HostControlContext Ctx{Current, Wire, Local, Remote, Request, Extended,
                     Workspace, PeerPorts, ControlSession, Capture, Ice, Endpoint, Bridge, Streams,
                     Plan.EncoderLimit, LiveVideo, ScreenModesSupported, CaptureStats, InputStatus,
                     DisplayRestart, InputPermission, TotalCount, AcceptedInfo.Files, AllowRetry,
-                    Restart, SwitchOnWire};
+                    Restart, SwitchOnWire, CanHideHostCursor, HostCursorHider};
                 co_await RunHostControlLoop(Ctx);
             }
         }
@@ -494,6 +551,7 @@ namespace lr::windows
             }
         }
         Current->Permit->Disable();
+        HostCursorHider.SetHidden(false);
         Privacy_.EndSession();
         if (SetupFailure && Active == Current && !Current->Stopped)
         {
@@ -529,6 +587,7 @@ namespace lr::windows
             DirectHost->Close();
             DirectHost.reset();
         }
+        Current->SetHostMedia(nullptr);
         co_await runtime::CloseMedia(Endpoint, Bridge);
         VirtualScreen.reset();
         if (!Current->Ready && SetupFailure && ControlSession.ChangingScreen)

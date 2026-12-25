@@ -132,10 +132,25 @@ namespace lr::windows
         const auto Saved = LoadUserSettings(Path);
         if (Saved.empty())
             return {};
-        if (Saved.size() != 6 || Saved[0] != 1 || Saved[1] > static_cast<unsigned>(SessionLaunch::Remember) ||
-            !std::ranges::all_of(std::span(Saved).subspan(2), [](auto Byte) { return Byte < 2; }))
-            throw ProtocolError("invalid session preferences");
-        return {static_cast<SessionLaunch>(Saved[1]), Saved[2] != 0, Saved[3] != 0, Saved[4] != 0, Saved[5] != 0};
+        if (Saved.size() == 6 && Saved[0] == 1 && Saved[1] <= static_cast<unsigned>(SessionLaunch::Remember) &&
+            std::ranges::all_of(std::span(Saved).subspan(2), [](auto Byte) { return Byte < 2; }))
+        {
+            return {static_cast<SessionLaunch>(Saved[1]), Saved[2] != 0, Saved[3] != 0, Saved[4] != 0, Saved[5] != 0};
+        }
+        if (Saved.size() == 10 && Saved[0] == 2 && Saved[1] <= static_cast<unsigned>(SessionLaunch::Remember) &&
+            std::ranges::all_of(std::span(Saved).subspan(2, 6), [](auto Byte) { return Byte < 2; }))
+        {
+            const unsigned Fps = static_cast<unsigned>(Saved[8]) | (static_cast<unsigned>(Saved[9]) << 8u);
+            if (Fps != 60 && Fps != 90 && Fps != 120 && Fps != 144)
+                throw ProtocolError("invalid session preferences fps");
+            SessionPreferences Out{static_cast<SessionLaunch>(Saved[1]), Saved[2] != 0, Saved[3] != 0,
+                Saved[4] != 0, Saved[5] != 0};
+            Out.ZoomOneToOne = Saved[6] != 0;
+            Out.FollowCursorPan = Saved[7] != 0;
+            Out.TouchTargetFps = Fps;
+            return Out;
+        }
+        throw ProtocolError("invalid session preferences");
     }
 
     [[nodiscard]] inline auto ReadAppearance(const std::filesystem::path& Path) -> std::string

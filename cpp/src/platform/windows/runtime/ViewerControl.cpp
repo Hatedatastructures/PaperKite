@@ -669,7 +669,7 @@ namespace lr::windows
                 Current->NextScreenSize.has_value() || Current->NextScreenScale.has_value() ||
                 Current->NextScreenOptionsDisplay.has_value() ||
                 Current->NextPrivacyBlank.has_value() || Current->NextStreamPerf.has_value() ||
-                Current->ClipboardRequest.has_value() ||
+                Current->ClipboardRequest.has_value() || Current->ClipboardPushPending ||
                 ((Current->ResumePaste || Clock::now() < Current->CopyUntil) &&
                     Clock::now() >= Current->NextClipboardWake) ||
                 Current->SasPending || (Attempt.OffersFastInput && !Current->FastInputNegotiated);
@@ -684,7 +684,8 @@ namespace lr::windows
                     asio::redirect_error(asio::use_awaitable, Cancelled));
                 continue;
             }
-            NextPeriodicTick = LoopNow + std::chrono::milliseconds(250);
+            NextPeriodicTick = LoopNow + std::chrono::milliseconds(
+                (Current->Info.ClipboardSync && Current->RichClipboardSupported) ? 100 : 250);
             bool RestartVideo = false;
             co_await HandleViewerScreenOptionsAndSize(Loop, Attempt, Recovering, RestartVideo);
             if (auto Command = Recovering || RestartVideo
@@ -757,10 +758,12 @@ namespace lr::windows
                 }
             }
             if (Current->InputRecoverySince ||
-                (!Current->NextQuality && !Current->NextDisplay && !Current->NextDisplayCommand))
+                (!Current->NextQuality && !Current->NextDisplay && !Current->NextDisplayCommand &&
+                    !Current->ClipboardPushPending))
             {
                 const bool Urgent = !Recovering && (Current->ResumePaste || Clock::now() < Current->CopyUntil);
-                const auto Next = Clock::now() + std::chrono::milliseconds(Current->Info.ClipboardSync ? 250 : 500);
+                const auto Next = Clock::now() + std::chrono::milliseconds(
+                    Current->Info.ClipboardSync ? (Current->RichClipboardSupported ? 100 : 250) : 500);
                 QualityWake.expires_at(Urgent ? std::min(Current->NextClipboardWake, Next) : Next);
                 boost::system::error_code Cancelled;
                 co_await QualityWake.async_wait(

@@ -194,7 +194,7 @@ namespace lr::windows::runtime
 
     auto ResolveSourceQuality(VideoConfig Video, QualityPolicy Policy,
         const SourceCapabilities& Source, bool Local, unsigned LocalRefresh,
-        unsigned LocalLinkKbps)
+        unsigned LocalLinkKbps, bool AllowHevc)
         -> VideoConfig
     {
         if (Policy.FollowRefresh)
@@ -225,8 +225,18 @@ namespace lr::windows::runtime
             }
             return Result;
         };
+        // 公网低中码率（<=20 Mbps）且两端均支持硬件 AV1 时自动优选 10-bit AV1（同清省流 45%~64%）。
+        if (!Local && AllowHevc && Source.Av1 && Video.Chroma == VideoChroma::Yuv420 &&
+            Policy.Mode != QualityMode::Custom)
+        {
+            const auto Av1 = Fit(Video, VideoCodec::Av1);
+            if (Av1.Kbps <= 20000u && media::SupportsAv1Video(false, Av1.MaxWidth, Av1.MaxHeight))
+            {
+                return Av1;
+            }
+        }
         // 默认优先硬解/硬编 H.265（HEVC）：延迟更低、GPU 占用远低于 AV1，且 60/120/144/165Hz 与 2K/4K 统一不跳编码器。
-        if (Source.NativeH264 || Source.Av1)
+        if (AllowHevc && (Source.NativeH264 || Source.Av1))
         {
             auto Hevc = Fit(Video, VideoCodec::Hevc);
             const bool Want444 = Hevc.Chroma == VideoChroma::Yuv444;

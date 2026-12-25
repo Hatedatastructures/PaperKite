@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <media/detail/DirectBuffer.hpp>
+#include <media/detail/DirectPacer.hpp>
 #include <media/detail/DirectSenderBbr.hpp>
 #include <media/detail/EncoderControl.hpp>
 #include <media/detail/GstHelpers.hpp>
@@ -48,7 +49,7 @@ namespace lr::media
             std::bitset<256> PartPresent;
         };
 
-        auto FindOrAllocateSlot(std::array<AuSlot, 4>& AuSlots, std::uint32_t AuId, bool IsKeyframe,
+        auto FindOrAllocateSlot(std::array<AuSlot, 8>& AuSlots, std::uint32_t AuId, bool IsKeyframe,
             std::size_t ChunkCount, std::atomic<std::uint64_t>& Dropped)
             -> AuSlot*
         {
@@ -174,6 +175,7 @@ namespace lr::media
                 std::vector<std::uint8_t> ChunkScratch;
                 ChunkScratch.reserve(DirectChunkHeaderSize + DirectMaxChunkPayload);
                 detail::DirectSenderBbr Bbr(DesiredKbps.load(std::memory_order_acquire));
+                detail::DirectFecPolicy FecPolicy;
                 Clock::time_point LastSenderKeyframe{};
 
                 const auto ServiceControl = [&]()
@@ -199,6 +201,9 @@ namespace lr::media
                     }
                     if (const auto Fb = DirectTransport->ConsumeFeedback())
                     {
+                        const auto ApproxFrames = std::max<std::uint32_t>(
+                            1u, Options.Video.Fps / 5u);
+                        FecPolicy.ObserveFeedback(Fb->DeltaDropped, ApproxFrames);
                         if (const auto NextRate = Bbr.OnFeedback(*Fb,
                                 DesiredKbps.load(std::memory_order_acquire),
                                 TargetKbps.load(std::memory_order_relaxed), NowCtrl,
@@ -251,7 +256,8 @@ namespace lr::media
                                 if (ChunkCount <= 255 && TotalBytes > 0)
                                 {
                                     ++AuId;
-                                    const unsigned FecPct = IsKeyframe ? 20u : 12u;
+                                    const unsigned FecPct = FecPolicy.RecommendPercent(IsKeyframe);
+                                    ActiveFecPercent.store(FecPct, std::memory_order_relaxed);
                                     // 单块普通 P 帧 0µs 零等待直发；多块超大拖拽/IDR 帧按链路实测速率微整形发包，
                                     // 防止单帧 200~400 KiB 在 0.2ms 内灌爆百兆/Wi-Fi 路由器队列导致 50ms 缓冲膨胀与尾包连丢。
                                     const unsigned ActiveRateKbps = std::max(
@@ -263,16 +269,10 @@ namespace lr::media
                                     auto NextChunkDue = Clock::now();
                                     for (std::size_t Idx = 0; Idx < ChunkCount; ++Idx)
                                     {
-                                        if (Idx > 0 && ChunkCount >= 2)
+                                        if (Idx > 0)
                                         {
-                                            DirectTransport->PollControl(8);
-                                            while (Clock::now() < NextChunkDue &&
-                                                !Stop.stop_requested() &&
-                                                !Stopping.load(std::memory_order_acquire))
-                                            {
-                                                DirectTransport->PollControl(4);
-                                                SwitchToThread();
-                                            }
+                                            detail::PaceDirectChunk(NextChunkDue, Stop, Stopping,
+                                                [&](unsigned Count) { DirectTransport->PollControl(Count); });
                                         }
                                         if (Stop.stop_requested() || Stopping.load(std::memory_order_acquire))
                                         {
@@ -296,10 +296,13 @@ namespace lr::media
                                             const auto WireBits =
                                                 static_cast<std::uint64_t>(Len + 2048u) * 8ull * (100u + FecPct) /
                                                 100u;
+                                            const std::int64_t MaxPaceUs =
+                                                Options.Video.Fps >= 120u ? 120
+                                                                          : (ActiveRateKbps >= 80000u ? 180 : 280);
                                             const auto PaceUs = std::clamp<std::int64_t>(
                                                 static_cast<std::int64_t>(
                                                     (WireBits * 1000ull) / ActiveRateKbps),
-                                                0, 400);
+                                                0, MaxPaceUs);
                                             NextChunkDue = Clock::now() + std::chrono::microseconds(PaceUs);
                                         }
                                     }
@@ -338,7 +341,7 @@ namespace lr::media
             [this](std::stop_token Stop)
             {
                 BoostGamingThreadPriority();
-                std::array<AuSlot, 4> AuSlots{};
+                std::array<AuSlot, 8> AuSlots{};
                 AssembledVideoFrame Chunk;
                 detail::DirectVideoOrder Order;
                 std::uint64_t LastTransportDrops = 0;
@@ -442,8 +445,13 @@ namespace lr::media
                         {
                             continue;
                         }
+                        // 超大多块 4K 4:4:4 关键帧分块发射与 NACK 补片耗时更长，放宽其超时窗口避免误判丢帧触发 IDR 风暴。
+                        const auto EffectiveTimeoutMs =
+                            (Slot.IsKeyframe && Slot.ExpectedChunks >= 12u)
+                                ? std::max<std::int64_t>(SlotTimeoutMs, 75)
+                                : SlotTimeoutMs;
                         if (std::chrono::duration_cast<std::chrono::milliseconds>(Now - Slot.FirstSeen)
-                                .count() >= SlotTimeoutMs)
+                                .count() >= EffectiveTimeoutMs)
                         {
                             Slot.Active = false;
                             Order.Lost();

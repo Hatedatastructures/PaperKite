@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
-#include <vector>
 
 namespace lr::media::detail
 {
@@ -32,11 +31,6 @@ namespace lr::media::detail
             Clock::time_point Next = Clock::time_point::max();
         };
 
-        InputRetries()
-        {
-            Pending_.reserve(Capacity);
-        }
-
         /** @brief Write 必须是非阻塞发送，不得重入队列。失败时保留原有待确认项。 */
         [[nodiscard]] auto Send(std::uint32_t Seq, const Packet& Bytes, auto&& Write) -> Submission
         {
@@ -45,12 +39,13 @@ namespace lr::media::detail
             {
                 return {};
             }
-            if (Pending_.size() == Capacity)
+            if (Count_ == Capacity)
             {
-                Pending_.erase(Pending_.begin());
+                PopFront();
             }
             const auto Deadline = Clock::now() + std::chrono::milliseconds(15);
-            Pending_.push_back({Seq, Bytes, Deadline, 0});
+            Contiguous_ = !Count_ || (Contiguous_ && Seq == At(Count_ - 1).Seq + 1u);
+            At(Count_++) = {Seq, Bytes, Deadline, 0};
             const bool Earlier = Deadline < Wake_;
             Wake_ = std::min(Wake_, Deadline);
             return {true, Earlier};
@@ -59,14 +54,27 @@ namespace lr::media::detail
         auto Clear() -> void
         {
             std::scoped_lock Guard(Mutex_);
-            Pending_.clear();
+            Count_ = 0;
             Wake_ = Clock::time_point::max();
         }
 
-        auto Acknowledge(std::uint32_t Seq) -> void
+        /** @brief 连续序号的队首确认只前移游标，乱序或重复序号仍按原发送顺序删除所有匹配项。 */
+        auto Acknowledge(std::uint32_t Seq)
+            -> void
         {
             std::scoped_lock Guard(Mutex_);
-            std::erase_if(Pending_, [Seq](const Entry& Item) { return Item.Seq == Seq; });
+            if (!Count_) return;
+            if (Contiguous_)
+            {
+                const std::uint32_t Offset = Seq - At(0).Seq;
+                if (Offset >= Count_) return;
+                if (!Offset)
+                {
+                    PopFront();
+                    return;
+                }
+            }
+            Compact([Seq](const Entry& Item) { return Item.Seq == Seq; });
         }
 
         auto Collect(Clock::time_point Now, bool Ready, Batch& Due) -> void
@@ -76,22 +84,22 @@ namespace lr::media::detail
             Wake_ = Clock::time_point::max();
             if (!Ready)
             {
-                Pending_.clear();
+                Count_ = 0;
             }
-            for (auto& Item : Pending_)
+            Compact([&](Entry& Item)
             {
                 if (Now >= Item.Deadline)
                 {
                     if (Item.Retries == 12)
                     {
-                        continue;
+                        return true;
                     }
                     Due.Packets[Due.Count++] = Item.Bytes;
                     Item.Deadline = Now + std::chrono::milliseconds(++Item.Retries <= 4 ? 15 : 25);
                 }
                 Wake_ = std::min(Wake_, Item.Deadline);
-            }
-            std::erase_if(Pending_, [Now](const Entry& Item) { return Item.Deadline <= Now; });
+                return false;
+            });
             Due.Next = Wake_;
         }
 
@@ -104,8 +112,41 @@ namespace lr::media::detail
             unsigned Retries;
         };
 
+        [[nodiscard]] auto At(std::size_t I) noexcept
+            -> Entry&
+        {
+            return Pending_[(First_ + I) % Capacity];
+        }
+
+        auto PopFront() noexcept
+            -> void
+        {
+            First_ = (First_ + 1) % Capacity;
+            --Count_;
+        }
+
+        /** @brief 仅在出现空洞后移动后续条目，同时恢复连续序号标记。 */
+        auto Compact(auto Remove)
+            -> void
+        {
+            std::size_t Kept = 0;
+            Contiguous_ = true;
+            for (std::size_t I = 0; I < Count_; ++I)
+            {
+                auto& Item = At(I);
+                if (Remove(Item)) continue;
+                if (Kept && At(Kept - 1).Seq + 1u != Item.Seq) Contiguous_ = false;
+                if (Kept != I) At(Kept) = Item;
+                ++Kept;
+            }
+            Count_ = Kept;
+        }
+
         std::mutex Mutex_;
-        std::vector<Entry> Pending_;
+        std::array<Entry, Capacity> Pending_;
+        std::size_t First_ = 0;
+        std::size_t Count_ = 0;
+        bool Contiguous_ = true;
         Clock::time_point Wake_ = Clock::time_point::max();
     };
 } // namespace lr::media::detail

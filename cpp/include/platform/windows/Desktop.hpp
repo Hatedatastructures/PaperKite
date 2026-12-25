@@ -84,6 +84,12 @@ namespace lr::windows
         bool PanelWithF8 = false;
         bool CloseWithF9 = false;
         bool ExitWithF10 = false;
+        /** @brief 文档模式 1:1 原始像素缩放（V3.7）。 */
+        bool ZoomOneToOne = false;
+        /** @brief 1:1 缩放大于视口时是否平滑跟随光标平移（V3.7）。 */
+        bool FollowCursorPan = true;
+        /** @brief 触控/触控板高刷档位（60 / 90 / 120 / 144 fps，V3.7）。 */
+        unsigned TouchTargetFps = 120;
     };
 
     struct SessionCallbacks
@@ -99,7 +105,9 @@ namespace lr::windows
         std::function<void(unsigned)> SelectDisplay;
         std::function<void()> Files;
         std::function<void(bool)> ClipboardSync;
-        /** @brief 复制后通知同步，粘贴时传入回调，在文本同步完成后恢复按键。 */
+        /** @brief 本地剪贴板变更或窗口切回前台时立即唤醒同步（支持 Win+V 与文件/图片/文本后台秒传）。 */
+        std::function<void()> ClipboardChanged;
+        /** @brief 复制后通知同步，粘贴时传入回调，在剪贴板同步完成后恢复按键。 */
         std::function<void(std::function<void(bool)>)> ClipboardShortcut;
         std::function<void()> OpenDisplays;
         std::function<void()> CreateExtendedDisplay;
@@ -122,6 +130,8 @@ namespace lr::windows
         std::function<void(bool, bool)> StreamPerformance;
         /** @brief 请求立即重绘指定显示器（0 表示主屏）的最近一帧以消除缩放黑边。 */
         std::function<void(unsigned)> ExposeVideo;
+        /** @brief 文档模式 1:1 原始像素缩放开关变更时同步至 DXGI 呈现器。 */
+        std::function<void(bool)> ZoomOneToOneChanged;
     };
 
     struct SessionMetrics

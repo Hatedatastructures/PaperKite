@@ -151,8 +151,14 @@ int? ParseOsc133ExitCode(Uint8List Chunk) {
 }
 
 /// A single writer with no retry of unacknowledged input. Each new link replays output from its own cursor.
+/// 字节级流控（不同于 VS Code 按字符 100k/5k）：高水位 512 KiB 暂停继续拉取，回落至 64 KiB 恢复；
+/// 保持 TerminalPoll 12..4108 字节与最多 4096 字节输入批的既有线缆协议不变。
 class TerminalClient {
   TerminalClient(this.Peer, this.Identity);
+
+  static const int HighWatermarkBytes = 512 * 1024;
+  static const int LowWatermarkBytes = 64 * 1024;
+
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   LanLink? _Link;
@@ -161,20 +167,47 @@ class TerminalClient {
   int Columns = 80, Rows = 24;
   final _Input = Queue<Uint8List>();
   int _PendingBytes = 0;
+  int _UnackedOutputBytes = 0;
+  int MaxOutputBacklogBytes = 0;
   Completer<void>? _Wake;
+  Completer<void>? _CreditWake;
+
+  int get UnackedOutputBytes => _UnackedOutputBytes;
 
   void _Notify() {
     _Wake?.complete();
     _Wake = null;
   }
 
+  /// WebView xterm `write(bytes, cb)` 确认完成时释放对应输出字节信用。
+  void AcknowledgeOutput(int ByteCount) {
+    if (ByteCount <= 0) return;
+    _UnackedOutputBytes -= ByteCount;
+    if (_UnackedOutputBytes < 0) _UnackedOutputBytes = 0;
+    if (_UnackedOutputBytes <= LowWatermarkBytes) {
+      _CreditWake?.complete();
+      _CreditWake = null;
+    }
+  }
+
   void Input(String Value) {
     if (!Ready || _Closed || _End || Value.isEmpty) return;
     final Bytes = utf8.encode(Value);
-    if (_PendingBytes + Bytes.length > 65536)
+    if (_PendingBytes + Bytes.length > 65536) {
       throw const MobileIssue('待发送输入超过限额，请分段粘贴。');
+    }
     _Input.addLast(Bytes);
     _PendingBytes += Bytes.length;
+    _Notify();
+  }
+
+  void InputBytes(List<int> RawBytes) {
+    if (!Ready || _Closed || _End || RawBytes.isEmpty) return;
+    if (_PendingBytes + RawBytes.length > 65536) {
+      throw const MobileIssue('待发送输入超过限额，请分段粘贴。');
+    }
+    _Input.addLast(Uint8List.fromList(RawBytes));
+    _PendingBytes += RawBytes.length;
     _Notify();
   }
 
@@ -188,6 +221,8 @@ class TerminalClient {
     _End = true;
     _Input.clear();
     _PendingBytes = 0;
+    _CreditWake?.complete();
+    _CreditWake = null;
     _Notify();
   }
 
@@ -196,6 +231,9 @@ class TerminalClient {
     Ready = false;
     _Input.clear();
     _PendingBytes = 0;
+    _UnackedOutputBytes = 0;
+    _CreditWake?.complete();
+    _CreditWake = null;
     _Notify();
     _Link?.Close();
   }
@@ -286,8 +324,25 @@ class TerminalClient {
         final Start = ByteData.sublistView(Frame.Body).getUint64(0);
         if (Start < Offset) throw const MobileIssue('终端输出顺序无效。');
         final Bytes = Uint8List.sublistView(Frame.Body, 9);
-        if (!_Closed && (Bytes.isNotEmpty || Start != Offset))
+        if (!_Closed && (Bytes.isNotEmpty || Start != Offset)) {
+          _UnackedOutputBytes += Bytes.length;
+          if (_UnackedOutputBytes > MaxOutputBacklogBytes) {
+            MaxOutputBacklogBytes = _UnackedOutputBytes;
+          }
           await Output(Bytes, Start != Offset);
+          // 同步 Output 回调返回后立即释放已渲染字节信用，防止未调用 AcknowledgeOutput 的测试/旧调用方死锁。
+          AcknowledgeOutput(Bytes.length);
+        }
+        if (!_Closed && _UnackedOutputBytes > HighWatermarkBytes) {
+          final Credit = _CreditWake = Completer<void>();
+          await Credit.future.timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {
+              _UnackedOutputBytes = 0;
+            },
+          );
+          _CreditWake = null;
+        }
         if (Frame.Body[8] == 1) return true;
         final Progress = Start != Offset || Bytes.isNotEmpty;
         Offset = Start + Bytes.length;

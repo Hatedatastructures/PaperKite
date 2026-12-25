@@ -40,21 +40,76 @@ cbuffer DisplayParameters : register(b0) { float scRgbPerWhite; }
 float4 sdr(Vertex input) : SV_TARGET {
     float3 rgb = max(0.0, screen.Sample(bilinear, input.uv).rgb) / scRgbPerWhite;
     float luminance = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-    float mapped = luminance <= 0.75 ? luminance : 0.75 + 0.25 * (1.0 - exp(-4.0 * (luminance - 0.75)));
+    // 保留 0..0.99 标准 SDR 桌面亮度线性直通（#FFFFFF/#FAFAFA/#F3F3F3/#D6D6D6 误差 ≤1 级），仅对超白 HDR 高光做平滑压缩。
+    float mapped = luminance <= 0.99 ? luminance : 0.99 + 0.01 * (1.0 - exp(-100.0 * (luminance - 0.99)));
     rgb = saturate(rgb * (mapped / max(luminance, 0.00001)));
     float3 srgb = lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308, rgb));
     return float4(srgb, 1);
 }
 )HLSL";
 
-        [[nodiscard]] auto CompileShader(const char* Entry, const char* Profile)
+        constexpr char CursorOverlayShader[] = R"HLSL(
+cbuffer CursorRect : register(b0) {
+    float4 DstRectPx; // x0, y0, x1, y1 in destination pixels
+    float4 FrameAndCursor; // frameW, frameH, cursorW, cursorH
+};
+struct CursorVertex {
+    float4 Pos : SV_POSITION;
+    float2 CurPx : TEXCOORD0;
+};
+CursorVertex cursor_vs(uint Id : SV_VertexID) {
+    float2 Corner = float2(Id & 1u, (Id >> 1u) & 1u);
+    float2 Px = lerp(DstRectPx.xy, DstRectPx.zw, Corner);
+    float2 Ndc = float2((Px.x / FrameAndCursor.x) * 2.0 - 1.0,
+                        1.0 - (Px.y / FrameAndCursor.y) * 2.0);
+    CursorVertex Out;
+    Out.Pos = float4(Ndc, 0.0, 1.0);
+    Out.CurPx = Corner * FrameAndCursor.zw;
+    return Out;
+}
+Texture2D DesktopTex : register(t0);
+Texture2D CursorColorTex : register(t1);
+Texture2D<float> CursorModeTex : register(t2);
+float4 cursor_ps(CursorVertex Input) : SV_TARGET {
+    int2 FrameMax = int2(FrameAndCursor.xy) - int2(1, 1);
+    int2 CurMax = int2(FrameAndCursor.zw) - int2(1, 1);
+    int2 DstCoord = clamp(int2(floor(Input.Pos.xy)), int2(0, 0), FrameMax);
+    int2 CurCoord = clamp(int2(floor(Input.CurPx)), int2(0, 0), CurMax);
+    float Mode = CursorModeTex.Load(int3(CurCoord, 0));
+    if (Mode > 0.125 && Mode < 0.375) {
+        discard;
+    }
+    float4 Bg = DesktopTex.Load(int3(DstCoord, 0));
+    float4 Cur = CursorColorTex.Load(int3(CurCoord, 0));
+    if (Mode <= 0.125) {
+        return float4(Cur.rgb, 1.0);
+    }
+    if (Mode < 0.625) {
+        return float4(1.0 - Bg.rgb, 1.0);
+    }
+    if (Mode < 0.875) {
+        return float4(lerp(Bg.rgb, Cur.rgb, Cur.a), 1.0);
+    }
+    uint3 BgU = uint3(round(saturate(Bg.rgb) * 255.0));
+    uint3 CurU = uint3(round(saturate(Cur.rgb) * 255.0));
+    return float4(float3(BgU ^ CurU) / 255.0, 1.0);
+}
+)HLSL";
+
+        [[nodiscard]] auto CompileShaderSource(const char* Source, std::size_t Length,
+            const char* Entry, const char* Profile)
             -> ComPtr<ID3DBlob>
         {
             ComPtr<ID3DBlob> Result;
-            detail::RequireHresult(D3DCompile(CaptureShader, sizeof(CaptureShader) - 1, nullptr, nullptr,
-                nullptr, Entry, Profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, Result.GetAddressOf(),
-                nullptr));
+            detail::RequireHresult(D3DCompile(Source, Length, nullptr, nullptr, nullptr, Entry, Profile,
+                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, Result.GetAddressOf(), nullptr));
             return Result;
+        }
+
+        [[nodiscard]] auto CompileShader(const char* Entry, const char* Profile)
+            -> ComPtr<ID3DBlob>
+        {
+            return CompileShaderSource(CaptureShader, sizeof(CaptureShader) - 1, Entry, Profile);
         }
     } // namespace
 
@@ -223,6 +278,10 @@ float4 sdr(Vertex input) : SV_TARGET {
             {
                 Tex.Reset();
             }
+            for (auto& Srv : SharedDstSrv)
+            {
+                Srv.Reset();
+            }
         };
 
         D3D11_TEXTURE2D_DESC CanvasDesc{};
@@ -313,6 +372,14 @@ float4 sdr(Vertex input) : SV_TARGET {
         const bool SharedReady = TryOpenLegacySharedRing() || TryOpenNtSharedRing();
         if (SharedReady)
         {
+            for (std::size_t Slot = 0; Slot < SharedDstRing.size(); ++Slot)
+            {
+                if (SharedDstRing[Slot])
+                {
+                    (void)NvencNative->CreateShaderResourceView(
+                        SharedDstRing[Slot].Get(), nullptr, SharedDstSrv[Slot].ReleaseAndGetAddressOf());
+                }
+            }
             // 建立跨设备 GPU-to-GPU 异步围栏（无 CPU 等待），确保 NvencCtx 严格在 CapCtx CopyResource 完成后读取同一槽位。
             ComPtr<ID3D11Device5> CapDev5;
             ComPtr<ID3D11Device5> NvencDev5;
@@ -364,7 +431,141 @@ float4 sdr(Vertex input) : SV_TARGET {
             return false;
         }
         DxgiUseStagingBridge = true;
+        if (SharedDstRing[0])
+        {
+            (void)NvencNative->CreateShaderResourceView(
+                SharedDstRing[0].Get(), nullptr, SharedDstSrv[0].ReleaseAndGetAddressOf());
+        }
         return true;
+    }
+
+    auto WgcCapture::CaptureState::DrawDxgiCursorLocked(ID3D11RenderTargetView* TargetRtv,
+        ID3D11ShaderResourceView* CleanDesktopSrv)
+        -> void
+    {
+        if (!TargetRtv || !CleanDesktopSrv || !DxgiCursor.Visible || DxgiCursor.Width == 0 ||
+            DxgiCursor.Height == 0 || DxgiCursor.ShaderFailed || Dimensions.Width <= 0 ||
+            Dimensions.Height <= 0)
+        {
+            return;
+        }
+        auto* Native = gst_d3d11_device_get_device_handle(Device.get());
+        if (!Native || !Context)
+        {
+            return;
+        }
+        if (!DxgiCursor.Vs || !DxgiCursor.Ps || !DxgiCursor.RectCb)
+        {
+            try
+            {
+                const auto VsBlob = CompileShaderSource(
+                    CursorOverlayShader, sizeof(CursorOverlayShader) - 1, "cursor_vs", "vs_5_0");
+                const auto PsBlob = CompileShaderSource(
+                    CursorOverlayShader, sizeof(CursorOverlayShader) - 1, "cursor_ps", "ps_5_0");
+                detail::RequireHresult(Native->CreateVertexShader(
+                    VsBlob->GetBufferPointer(), VsBlob->GetBufferSize(), nullptr,
+                    DxgiCursor.Vs.ReleaseAndGetAddressOf()));
+                detail::RequireHresult(Native->CreatePixelShader(
+                    PsBlob->GetBufferPointer(), PsBlob->GetBufferSize(), nullptr,
+                    DxgiCursor.Ps.ReleaseAndGetAddressOf()));
+                D3D11_BUFFER_DESC CbDesc{};
+                CbDesc.ByteWidth = 32;
+                CbDesc.Usage = D3D11_USAGE_DEFAULT;
+                CbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                detail::RequireHresult(
+                    Native->CreateBuffer(&CbDesc, nullptr, DxgiCursor.RectCb.ReleaseAndGetAddressOf()));
+            }
+            catch (...)
+            {
+                DxgiCursor.ShaderFailed = true;
+                return;
+            }
+        }
+        if (DxgiCursor.TextureDirty || DxgiCursor.TexW != DxgiCursor.Width ||
+            DxgiCursor.TexH != DxgiCursor.Height || !DxgiCursor.ColorTex || !DxgiCursor.ModeTex)
+        {
+            const UINT W = DxgiCursor.Width;
+            const UINT H = DxgiCursor.Height;
+            if (DxgiCursor.BgraPixels.size() != static_cast<std::size_t>(W) * H ||
+                DxgiCursor.ModePixels.size() != static_cast<std::size_t>(W) * H)
+            {
+                return;
+            }
+            if (!DxgiCursor.ColorTex || DxgiCursor.TexW != W || DxgiCursor.TexH != H)
+            {
+                D3D11_TEXTURE2D_DESC ColorDesc{};
+                ColorDesc.Width = W;
+                ColorDesc.Height = H;
+                ColorDesc.MipLevels = 1;
+                ColorDesc.ArraySize = 1;
+                ColorDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                ColorDesc.SampleDesc.Count = 1;
+                ColorDesc.Usage = D3D11_USAGE_DEFAULT;
+                ColorDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                if (FAILED(Native->CreateTexture2D(
+                        &ColorDesc, nullptr, DxgiCursor.ColorTex.ReleaseAndGetAddressOf())) ||
+                    FAILED(Native->CreateShaderResourceView(
+                        DxgiCursor.ColorTex.Get(), nullptr, DxgiCursor.ColorSrv.ReleaseAndGetAddressOf())))
+                {
+                    return;
+                }
+                D3D11_TEXTURE2D_DESC ModeDesc = ColorDesc;
+                ModeDesc.Format = DXGI_FORMAT_R8_UNORM;
+                if (FAILED(Native->CreateTexture2D(
+                        &ModeDesc, nullptr, DxgiCursor.ModeTex.ReleaseAndGetAddressOf())) ||
+                    FAILED(Native->CreateShaderResourceView(
+                        DxgiCursor.ModeTex.Get(), nullptr, DxgiCursor.ModeSrv.ReleaseAndGetAddressOf())))
+                {
+                    return;
+                }
+                DxgiCursor.TexW = W;
+                DxgiCursor.TexH = H;
+            }
+            Context->UpdateSubresource(DxgiCursor.ColorTex.Get(), 0, nullptr,
+                DxgiCursor.BgraPixels.data(), W * 4u, 0);
+            Context->UpdateSubresource(DxgiCursor.ModeTex.Get(), 0, nullptr,
+                DxgiCursor.ModePixels.data(), W, 0);
+            DxgiCursor.TextureDirty = false;
+        }
+        const float X0 = static_cast<float>(DxgiCursor.Pos.x);
+        const float Y0 = static_cast<float>(DxgiCursor.Pos.y);
+        const float X1 = X0 + static_cast<float>(DxgiCursor.Width);
+        const float Y1 = Y0 + static_cast<float>(DxgiCursor.Height);
+        if (X1 <= 0.0f || Y1 <= 0.0f || X0 >= static_cast<float>(Dimensions.Width) ||
+            Y0 >= static_cast<float>(Dimensions.Height))
+        {
+            return;
+        }
+        const float CbData[8] = {
+            X0, Y0, X1, Y1,
+            static_cast<float>(Dimensions.Width), static_cast<float>(Dimensions.Height),
+            static_cast<float>(DxgiCursor.Width), static_cast<float>(DxgiCursor.Height)
+        };
+        Context->UpdateSubresource(DxgiCursor.RectCb.Get(), 0, nullptr, CbData, 0, 0);
+
+        D3D11_VIEWPORT Viewport{0.0f, 0.0f, static_cast<float>(Dimensions.Width),
+            static_cast<float>(Dimensions.Height), 0.0f, 1.0f};
+        Context->RSSetViewports(1, &Viewport);
+        Context->RSSetState(nullptr);
+        Context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        Context->OMSetDepthStencilState(nullptr, 0);
+        Context->IASetInputLayout(nullptr);
+        Context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        auto* Cb = DxgiCursor.RectCb.Get();
+        Context->VSSetShader(DxgiCursor.Vs.Get(), nullptr, 0);
+        Context->VSSetConstantBuffers(0, 1, &Cb);
+        Context->GSSetShader(nullptr, nullptr, 0);
+        Context->PSSetShader(DxgiCursor.Ps.Get(), nullptr, 0);
+        Context->PSSetConstantBuffers(0, 1, &Cb);
+        ID3D11ShaderResourceView* Srvs[3] = {
+            CleanDesktopSrv, DxgiCursor.ColorSrv.Get(), DxgiCursor.ModeSrv.Get()
+        };
+        Context->PSSetShaderResources(0, 3, Srvs);
+        Context->OMSetRenderTargets(1, &TargetRtv, nullptr);
+        Context->Draw(4, 0);
+        ID3D11ShaderResourceView* NullSrvs[3] = {nullptr, nullptr, nullptr};
+        Context->PSSetShaderResources(0, 3, NullSrvs);
+        Context->OMSetRenderTargets(0, nullptr, nullptr);
     }
 
     auto WgcCapture::CaptureState::TransferDxgiStagingBridgeLocked(bool FullCopy,
@@ -474,10 +675,32 @@ float4 sdr(Vertex input) : SV_TARGET {
 
         GstBuffer* Result = nullptr;
         auto Output = AcquireBuffer();
-        if (Output && detail::WriteTexture(gst_buffer_peek_memory(Output.get(), 0),
+        GstMemory* OutMem = Output ? gst_buffer_peek_memory(Output.get(), 0) : nullptr;
+        if (Output && detail::WriteTexture(OutMem,
                 [&](ID3D11Texture2D* Target, UINT Index) noexcept
                 {
+                    if (UsesDxgi && SharedDstRing[0])
+                    {
+                        Context->UpdateSubresource(
+                            SharedDstRing[0].Get(), 0, nullptr, PixelSrc, static_cast<UINT>(W * 4), 0);
+                        LastSubmittedSlot = 0;
+                    }
                     Context->UpdateSubresource(Target, Index, nullptr, PixelSrc, static_cast<UINT>(W * 4), 0);
+                    if (UsesDxgi && CursorVisible.load(std::memory_order_acquire) && SharedDstSrv[0])
+                    {
+                        (void)UpdateDxgiCursorLocked(nullptr, true);
+                        if (DxgiCursor.Visible && DxgiCursor.Width > 0 && DxgiCursor.Height > 0)
+                        {
+                            if (auto* TargetRtv =
+                                    gst_d3d11_memory_get_render_target_view(GST_D3D11_MEMORY_CAST(OutMem), 0))
+                            {
+                                DrawDxgiCursorLocked(TargetRtv, SharedDstSrv[0].Get());
+                                DxgiCursor.LastRenderedVisible = true;
+                                DxgiCursor.LastRenderedPos = DxgiCursor.Pos;
+                                DxgiCursor.LastRenderedRevision = DxgiCursor.ShapeRevision;
+                            }
+                        }
+                    }
                 }))
         {
             const auto Now = Clock::now();

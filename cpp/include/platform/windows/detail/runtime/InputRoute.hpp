@@ -37,6 +37,21 @@ namespace lr::windows::runtime
             case InputKind::RawRelativeMove:
                 Position_.reset();
                 return {Fast.TrySend(Event, Target)};
+            case InputKind::PenPressure:
+                return {Fast.TrySend(Event, Target)};
+            case InputKind::Touch:
+                // 连续触控滑动走无阻塞极速直发，按下/抬起/取消走可靠确认通道，防止触点粘连且不阻塞多指缩放。
+                if (((Event.A >> 12) & 0xFu) == 2u)
+                {
+                    return {Fast.TrySend(Event, Target)};
+                }
+                break;
+            case InputKind::Pen:
+                if (const unsigned Phase = (Event.A >> 12) & 0xFu; Phase == 2u || Phase == 4u)
+                {
+                    return {Fast.TrySend(Event, Target)};
+                }
+                break;
             case InputKind::Release:
                 Position_.reset();
                 break;

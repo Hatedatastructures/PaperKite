@@ -83,6 +83,108 @@ namespace
         Check(Lifetime.expired(), "stopped sender retained a new cursor handler");
     }
 
+    auto CheckMoveEpochOrdering() -> void
+    {
+        const auto Addr = boost::asio::ip::address_v4::loopback();
+        const lr::IPv4 Local{Addr.to_uint()};
+        boost::asio::io_context Io;
+        std::mutex Mu;
+        std::vector<lr::Input> Received;
+        lr::media::FastInputReceiver Host(Io, Local,
+            [&](lr::Input Evt, std::uint16_t)
+            {
+                std::scoped_lock Guard(Mu);
+                Received.push_back(Evt);
+            });
+        const auto Offer = Host.OfferInfo();
+        const Udp::endpoint Target{Addr, Offer.LocalPort};
+        Udp::socket Raw(Io, {Addr, 0});
+        Raw.non_blocking(true);
+
+        const auto WaitCount = [&](std::size_t Expected)
+        {
+            const auto Limit = lr::Clock::now() + 2s;
+            while (lr::Clock::now() < Limit)
+            {
+                {
+                    std::scoped_lock Guard(Mu);
+                    if (Received.size() >= Expected)
+                    {
+                        return true;
+                    }
+                }
+                std::this_thread::sleep_for(1ms);
+            }
+            return false;
+        };
+        const auto CountNow = [&]
+        {
+            std::scoped_lock Guard(Mu);
+            return Received.size();
+        };
+        const auto SendMove = [&](std::uint32_t Seq, std::uint16_t X, std::uint16_t Y,
+            std::optional<std::uint32_t> Epoch)
+        {
+            const auto Enc = lr::EncodeInput({lr::InputKind::Move, X, Y});
+            std::array<std::uint8_t, 10> Payload{};
+            std::copy_n(Enc.begin(), Enc.size(), Payload.begin());
+            if (Epoch)
+            {
+                Payload[5] = 0xEEu;
+                lr::detail::WriteBe32(Payload.data() + 6, *Epoch);
+            }
+            const auto Pkt = Codec::BuildFastPacket(Codec::FastKindInput, Seq, 0, 0, Payload,
+                Offer.Key0, Offer.Key1);
+            Raw.send_to(boost::asio::buffer(Pkt), Target);
+        };
+        const auto SendReliable = [&](std::uint32_t Seq, lr::Input Evt)
+        {
+            const auto Enc = lr::EncodeInput(Evt);
+            std::array<std::uint8_t, 10> Payload{};
+            std::copy_n(Enc.begin(), Enc.size(), Payload.begin());
+            const auto Pkt = Codec::BuildFastPacket(Codec::FastKindReliableInput, Seq, 0, 0, Payload,
+                Offer.Key0, Offer.Key1);
+            Raw.send_to(boost::asio::buffer(Pkt), Target);
+        };
+
+        // (a) Button Down (Seq=1) & Button Up (Seq=2) establish HighestReliableSeq_ = 2.
+        SendReliable(1, {lr::InputKind::Button, 1, 1});
+        SendReliable(2, {lr::InputKind::Button, 1, 0});
+        Check(WaitCount(2), "epoch test missing initial button down/up");
+
+        // (b) Delayed Move with older epoch (1 < 2) must be dropped.
+        SendMove(1, 1111, 2222, 1u);
+        std::this_thread::sleep_for(25ms);
+        Check(CountNow() == 2, "stale move with older 0xEE epoch was not dropped");
+
+        // (c) Early Move with newer epoch (3 > 2) must be held until Reliable Seq=3 arrives.
+        SendMove(2, 3333, 4444, 3u);
+        std::this_thread::sleep_for(25ms);
+        Check(CountNow() == 2, "early move with newer 0xEE epoch was dispatched before button");
+        SendReliable(3, {lr::InputKind::Button, 1, 1});
+        Check(WaitCount(4), "epoch test did not release held move after reliable seq=3");
+        {
+            std::scoped_lock Guard(Mu);
+            Check(Received[2].Kind == lr::InputKind::Button && Received[2].B == 1,
+                "reliable seq=3 must dispatch before held move");
+            Check(Received[3].Kind == lr::InputKind::Move && Received[3].A == 3333 &&
+                    Received[3].B == 4444,
+                "held move did not dispatch immediately after reliable seq=3");
+        }
+
+        // (d) Legacy Move without 0xEE marker must still be accepted immediately.
+        SendMove(3, 5555, 6666, std::nullopt);
+        Check(WaitCount(5), "legacy move without 0xEE marker was not accepted");
+        {
+            std::scoped_lock Guard(Mu);
+            Check(Received[4].Kind == lr::InputKind::Move && Received[4].A == 5555 &&
+                    Received[4].B == 6666,
+                "legacy move payload mismatch");
+        }
+        Host.Close();
+        std::cout << "Move 0xEE epoch drop/hold/legacy tests passed\n";
+    }
+
     struct Loopback
     {
         const boost::asio::ip::address_v4 Local = boost::asio::ip::address_v4::loopback();
@@ -217,6 +319,61 @@ try
 
     for (unsigned Scenario = 0; Scenario < 6; ++Scenario)
         CloseDuringInput(Scenario);
+
+    // L1.3: 验证断开释放时无残留按键状态
+    {
+        boost::asio::io_context RelIo;
+        std::vector<lr::Input> Events;
+        std::mutex RelMutex;
+        lr::media::FastInputReceiver RelHost(RelIo, Local,
+            [&](lr::Input Evt, std::uint16_t)
+            {
+                std::scoped_lock Guard(RelMutex);
+                Events.push_back(Evt);
+            });
+        const auto RelOffer = RelHost.OfferInfo();
+        lr::media::FastInputSender RelClient(RelIo, RelOffer, {{Local, RelOffer.LocalPort}}, Local);
+        const auto WaitReady = [&]
+        {
+            const auto Limit = lr::Clock::now() + 2s;
+            while (!RelClient.Ready() && lr::Clock::now() < Limit)
+            {
+                std::this_thread::sleep_for(1ms);
+            }
+            return RelClient.Ready();
+        };
+        Check(WaitReady(), "L1.3 release fixture not ready");
+        Check(RelClient.TrySendReliable({lr::InputKind::Button, 1, 1}, 0), "L1.3 button down send failed");
+        Check(RelClient.TrySendReliable({lr::InputKind::Key, 0x1E, 1}, 0), "L1.3 key down send failed");
+        Check(RelClient.TrySendReliable({lr::InputKind::Release, 0, 0}, 0), "L1.3 release send failed");
+        const auto WaitEvents = [&]
+        {
+            const auto Limit = lr::Clock::now() + 2s;
+            while (lr::Clock::now() < Limit)
+            {
+                {
+                    std::scoped_lock Guard(RelMutex);
+                    if (Events.size() >= 3)
+                    {
+                        return true;
+                    }
+                }
+                std::this_thread::sleep_for(1ms);
+            }
+            return false;
+        };
+        Check(WaitEvents(), "L1.3 missing button/key/release sequence");
+        {
+            std::scoped_lock Guard(RelMutex);
+            Check(Events[0].Kind == lr::InputKind::Button && Events[0].B == 1 &&
+                    Events[1].Kind == lr::InputKind::Key && Events[1].B == 1 &&
+                    Events[2].Kind == lr::InputKind::Release,
+                "L1.3 ordered discrete input violated");
+        }
+        RelClient.Close();
+        RelHost.Close();
+    }
+    CheckMoveEpochOrdering();
     std::cout << "6 callback close sequences passed\n";
     std::cout << "24 loopback edges under 12 loss patterns, fallback, recovery and peer departure passed\n";
     std::cout << "750 ms fast input expiration and recovery passed\n";

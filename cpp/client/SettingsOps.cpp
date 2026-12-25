@@ -208,13 +208,9 @@ auto WorkspaceBridge::State::UpdateKeepAwake(const win::DesktopState& Current)
 {
     const bool ShouldKeepAwake =
         Receiver_ && ReceptionPreference_.has_value() && Current.UnattendedAccessEnabled;
-    if (ShouldKeepAwake != KeepAwake_)
+    if (ShouldKeepAwake != KeepAwake_.Active())
     {
-        const auto Flags = ShouldKeepAwake ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
-        if (SetThreadExecutionState(Flags))
-        {
-            KeepAwake_ = ShouldKeepAwake;
-        }
+        KeepAwake_ = win::ScopedSleepInhibitor(ShouldKeepAwake, false);
     }
 }
 
@@ -599,9 +595,11 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
     {
         if (Mode == "performance" || Mode == "compatibility")
         {
+            auto Video = lr::AutomaticVideo;
+            Video.Chroma = Base.Chroma;
             auto Preset = Mode == "performance" ? lr::AutomaticQuality : lr::CompatibilityQuality;
             Preset.DataSaver = Policy.DataSaver;
-            return std::pair{lr::AutomaticVideo, Preset};
+            return std::pair{Video, Preset};
         }
         if (!Mode.empty())
         {
@@ -651,6 +649,17 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
             throw std::runtime_error("请等当前画面切换完成。");
         }
         const auto [Replacement, Policy] = ResolveSettings(Info.ConfiguredVideo, Info.ConfiguredPolicy);
+        if (workspace::Provided(Args, "chroma") && DefaultQuality_.Chroma != Replacement.Chroma)
+        {
+            try
+            {
+                DefaultQuality_.Chroma = Replacement.Chroma;
+                win::SaveQuality(Profile_ / L"video-settings.txt", DefaultQuality_, &DefaultPolicy_);
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
         Service_->ChangeQuality(Replacement, Selected, Policy);
     }
     else
@@ -666,11 +675,27 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
 auto WorkspaceBridge::State::SaveSessionUi(const win::SessionPreferences& NextPreferences) const
     -> void
 {
-    const lr::Bytes Settings{1, static_cast<std::uint8_t>(NextPreferences.Launch),
+    if (!NextPreferences.ZoomOneToOne && NextPreferences.FollowCursorPan &&
+        NextPreferences.TouchTargetFps == 120)
+    {
+        const lr::Bytes Settings{1, static_cast<std::uint8_t>(NextPreferences.Launch),
+            static_cast<std::uint8_t>(NextPreferences.LastFullscreen),
+            static_cast<std::uint8_t>(NextPreferences.PanelWithF8),
+            static_cast<std::uint8_t>(NextPreferences.CloseWithF9),
+            static_cast<std::uint8_t>(NextPreferences.ExitWithF10)};
+        lr::SaveUserSettings(SessionFile_.ForSave(), Settings);
+        return;
+    }
+    const auto Fps = static_cast<std::uint16_t>(NextPreferences.TouchTargetFps);
+    const lr::Bytes Settings{2, static_cast<std::uint8_t>(NextPreferences.Launch),
         static_cast<std::uint8_t>(NextPreferences.LastFullscreen),
         static_cast<std::uint8_t>(NextPreferences.PanelWithF8),
         static_cast<std::uint8_t>(NextPreferences.CloseWithF9),
-        static_cast<std::uint8_t>(NextPreferences.ExitWithF10)};
+        static_cast<std::uint8_t>(NextPreferences.ExitWithF10),
+        static_cast<std::uint8_t>(NextPreferences.ZoomOneToOne),
+        static_cast<std::uint8_t>(NextPreferences.FollowCursorPan),
+        static_cast<std::uint8_t>(Fps & 0xFFu),
+        static_cast<std::uint8_t>((Fps >> 8u) & 0xFFu)};
     lr::SaveUserSettings(SessionFile_.ForSave(), Settings);
 }
 
@@ -699,11 +724,32 @@ auto WorkspaceBridge::State::ApplySessionPreferences(const workspace::Map& Args)
     {
         Updated.ExitWithF10 = workspace::Toggle(Args, "exitF10");
     }
+    if (workspace::Provided(Args, "zoomOneToOne"))
+    {
+        Updated.ZoomOneToOne = workspace::Toggle(Args, "zoomOneToOne");
+    }
+    if (workspace::Provided(Args, "followCursorPan"))
+    {
+        Updated.FollowCursorPan = workspace::Toggle(Args, "followCursorPan");
+    }
+    if (workspace::Provided(Args, "touchTargetFps"))
+    {
+        const auto Fps = workspace::Integer(Args, "touchTargetFps");
+        if (Fps != 60 && Fps != 90 && Fps != 120 && Fps != 144)
+        {
+            throw std::runtime_error("触控目标帧率仅支持 60 / 90 / 120 / 144 fps。");
+        }
+        Updated.TouchTargetFps = static_cast<unsigned>(Fps);
+    }
     SaveSessionUi(Updated);
     SessionUi_ = Updated;
     if (Viewer_)
     {
         Viewer_->SetPreferences(SessionUi_);
+    }
+    if (Service_)
+    {
+        Service_->SetZoomOneToOne(SessionUi_.ZoomOneToOne, Generation_.load(std::memory_order_acquire));
     }
 }
 

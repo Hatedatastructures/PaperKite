@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '0 18 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -298,14 +300,33 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cmake --preset windows-x64-shell -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_receiver_view_tests PaperKiteReceiverService PaperKiteReceiverAgent
+          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_color_accuracy_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_isolated_tests lr_receiver_view_tests PaperKiteReceiverService PaperKiteReceiverAgent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "C:\deps\openssl-msvc\bin;C:\deps\gst-msvc\bin;$env:PATH"
-          foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_regression_tests.exe', 'lr_win_input_tests.exe', 'lr_fast_input_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
+          foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_regression_tests.exe', 'lr_color_accuracy_tests.exe', 'lr_win_input_tests.exe', 'lr_fast_input_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
             Write-Host "=== Running $test ==="
             & "out\windows-x64-nmake\$test"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+      - name: Run LatencyLab regression gate (L2.6)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          OPENSSL_ROOT_DIR: C:\deps\openssl-msvc
+          LR_GST_ROOT: C:\deps\gst-msvc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Measure/Check-LatencyRegression.ps1 `
+            -ProbeExe out\windows-x64-nmake\lr_isolated_tests.exe `
+            -OutputDir out\latency-gate
+
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        with:
+          name: paperkite-latency-gate
+          path: out/latency-gate/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Build and package Windows Flutter Release ZIP
         env:

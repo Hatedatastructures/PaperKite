@@ -61,80 +61,13 @@ namespace lr::windows
         RECT Area{};
         GetClientRect(Surface, &Area);
         const auto [ActiveW, ActiveH] = ActiveVideoSize();
-        const auto Viewport = FitVideo({0, 0, Area.right, Area.bottom}, ActiveW, ActiveH);
+        const auto Viewport = ActiveVideoViewport(Area, ActiveW, ActiveH);
         const auto Point = ClampToVideo ? Viewport.MapClamped(X, Y) : Viewport.Map(X, Y);
         if (Point)
         {
             return Input{InputKind::Move, (*Point)[0], (*Point)[1]};
         }
         return {};
-    }
-
-    auto SessionWindow::State::HandleRawMouseInput(LPARAM LParam)
-        -> void
-    {
-        if (!GameMouseLocked || !VideoInputAllowed())
-        {
-            return;
-        }
-        auto EmitDelta = [this](LONG Dx, LONG Dy)
-        {
-            int RemainingX = static_cast<int>(Dx);
-            int RemainingY = static_cast<int>(Dy);
-            while (RemainingX != 0 || RemainingY != 0)
-            {
-                const int StepX = std::clamp(RemainingX, -4096, 4096);
-                const int StepY = std::clamp(RemainingY, -4096, 4096);
-                RemainingX -= StepX;
-                RemainingY -= StepY;
-                Emit({InputKind::RawRelativeMove,
-                    static_cast<std::uint16_t>(static_cast<std::int16_t>(StepX)),
-                    static_cast<std::uint16_t>(static_cast<std::int16_t>(StepY))});
-            }
-        };
-        // 先读取当前消息，再一次性批量抽干内核高回报率鼠标队列（适配 1000Hz~8000Hz 电竞鼠标）。
-        LONG TotalX = 0;
-        LONG TotalY = 0;
-        RAWINPUT Single{};
-        UINT SingleSize = sizeof(Single);
-        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(LParam), RID_INPUT, &Single, &SingleSize,
-                sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
-            Single.header.dwType == RIM_TYPEMOUSE &&
-            (Single.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0)
-        {
-            TotalX += Single.data.mouse.lLastX;
-            TotalY += Single.data.mouse.lLastY;
-        }
-        alignas(8) std::array<BYTE, 4096> Buffer{};
-        for (int Batch = 0; Batch < 4; ++Batch)
-        {
-            UINT Bytes = static_cast<UINT>(Buffer.size());
-            const UINT Count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(Buffer.data()), &Bytes,
-                sizeof(RAWINPUTHEADER));
-            if (Count == 0 || Count == static_cast<UINT>(-1))
-            {
-                break;
-            }
-            auto* Entry = reinterpret_cast<PRAWINPUT>(Buffer.data());
-            for (UINT Index = 0; Index < Count; ++Index)
-            {
-                if (Entry->header.dwType == RIM_TYPEMOUSE &&
-                    (Entry->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0)
-                {
-                    TotalX += Entry->data.mouse.lLastX;
-                    TotalY += Entry->data.mouse.lLastY;
-                }
-                // 手动按 8 字节对齐步进，避免 Windows SDK NEXTRAWINPUTBLOCK 宏在 WIN32_LEAN_AND_MEAN 下依赖 QWORD。
-                const auto NextAddress =
-                    (reinterpret_cast<std::uintptr_t>(Entry) + Entry->header.dwSize + 7u) &
-                    ~std::uintptr_t{7};
-                Entry = reinterpret_cast<PRAWINPUT>(NextAddress);
-            }
-        }
-        if (TotalX != 0 || TotalY != 0)
-        {
-            EmitDelta(TotalX, TotalY);
-        }
     }
 
     auto SessionWindow::State::HandleWheel(UINT Message, WPARAM WParam, LPARAM LParam)
@@ -146,13 +79,6 @@ namespace lr::windows
         }
         if (IgnoreMouseMessage())
         {
-            return true;
-        }
-        if (GameMouseLocked)
-        {
-            // 游戏锁鼠模式下滚轮直接发送，禁止附带绝对坐标防止镜头瞬移。
-            Emit({InputKind::Wheel, static_cast<std::uint16_t>(GET_WHEEL_DELTA_WPARAM(WParam)),
-                static_cast<std::uint16_t>(Message == WM_MOUSEHWHEEL)});
             return true;
         }
         POINT Point{GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam)};
@@ -176,17 +102,31 @@ namespace lr::windows
         -> bool
     {
         const auto Id = GET_POINTERID_WPARAM(Param);
-        const bool Tracked = Touch.Contains(Id);
+        const bool TrackedGesture = Touch.Contains(Id);
+        auto FindNativeSlot = [&](UINT32 Pid) -> std::optional<std::size_t>
+        {
+            for (std::size_t I = 0; I < NativeTouchSlots.size(); ++I)
+            {
+                if (NativeTouchSlots[I] && *NativeTouchSlots[I] == Pid)
+                {
+                    return I;
+                }
+            }
+            return std::nullopt;
+        };
+        const auto ExistingSlot = FindNativeSlot(Id);
+        const bool Tracked = TrackedGesture || ExistingSlot.has_value();
+
         POINTER_INFO Info{};
         if (!GetPointerInfo(Id, &Info))
         {
             if (Tracked && (Message == WM_POINTERUP || !IS_POINTER_INCONTACT_WPARAM(Param)))
             {
-                Release();
+                ReleaseTouchOnly(Id);
             }
             return Tracked;
         }
-        if (Info.pointerType != PT_TOUCH)
+        if (Info.pointerType != PT_TOUCH && Info.pointerType != PT_PEN)
         {
             return false;
         }
@@ -194,15 +134,19 @@ namespace lr::windows
         {
             if (Tracked)
             {
-                Release();
+                ReleaseTouchOnly(Id);
+            }
+            else if (Info.pointerType == PT_PEN && NativePenActive)
+            {
+                NativePenActive = false;
+                if (VideoInputAllowed())
+                {
+                    Emit({InputKind::Pen, static_cast<std::uint16_t>(3u << 12), 0u});
+                }
             }
             return true;
         }
         const bool Down = Message == WM_POINTERDOWN;
-        if (Down && Captured.any())
-        {
-            return true;
-        }
         if (Down && PanelOpen)
         {
             DismissPanel();
@@ -212,11 +156,11 @@ namespace lr::windows
         {
             FocusLocal(Surface);
         }
-        if (!SurfaceFocused())
+        if (!VideoInputAllowed())
         {
             if (Tracked)
             {
-                Release();
+                ReleaseTouchOnly(Id);
             }
             return true;
         }
@@ -226,22 +170,123 @@ namespace lr::windows
         {
             if (Tracked)
             {
-                Release();
+                ReleaseTouchOnly(Id);
             }
             return true;
         }
-        if (Down && !Touch.Active() && Fullscreen && !DockVisible && Point.y >= 0 && Point.y < Scaled(8) &&
-            std::abs(Point.x - Bounds.right / 2) < Scaled(86))
+        const auto [ActiveW, ActiveH] = ActiveVideoSize();
+        const auto Viewport = ActiveVideoViewport(Bounds, ActiveW, ActiveH);
+
+        // 原生手写笔/数位板（PT_PEN）透传压感与倾角，与键盘快捷键和实体鼠标完全并行互不干扰。
+        if (Info.pointerType == PT_PEN)
+        {
+            const auto Mapped = Viewport.MapClamped(static_cast<int>(Point.x), static_cast<int>(Point.y));
+            if (!Mapped)
+            {
+                return true;
+            }
+            const std::uint16_t X12 = static_cast<std::uint16_t>((std::uint32_t{(*Mapped)[0]} * 4095u + 32767u) / 65535u);
+            const std::uint16_t Y12 = static_cast<std::uint16_t>((std::uint32_t{(*Mapped)[1]} * 4095u + 32767u) / 65535u);
+            const bool InContact = (Info.pointerFlags & POINTER_FLAG_INCONTACT) != 0;
+            unsigned Phase = 4u; // Hover
+            if (Down)
+            {
+                Phase = 1u;
+                NativePenActive = true;
+            }
+            else if (Message == WM_POINTERUP)
+            {
+                Phase = 3u;
+                NativePenActive = false;
+            }
+            else if (InContact)
+            {
+                Phase = NativePenActive ? 2u : 1u;
+                NativePenActive = true;
+            }
+            else if (NativePenActive)
+            {
+                Phase = 3u;
+                NativePenActive = false;
+            }
+            unsigned PenFlags = 0u;
+            POINTER_PEN_INFO PenInfo{};
+            if (GetPointerPenInfo(Id, &PenInfo))
+            {
+                if (PenInfo.penFlags & PEN_FLAG_BARREL) PenFlags |= 1u;
+                if (PenInfo.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED)) PenFlags |= 2u;
+                const std::uint16_t Pressure = (PenInfo.penMask & PEN_MASK_PRESSURE)
+                    ? static_cast<std::uint16_t>(std::min<UINT32>(PenInfo.pressure, 1024u))
+                    : static_cast<std::uint16_t>(InContact ? 512u : 0u);
+                const int TiltX = (PenInfo.penMask & PEN_MASK_TILT_X) ? std::clamp(PenInfo.tiltX, -90, 90) : 0;
+                const int TiltY = (PenInfo.penMask & PEN_MASK_TILT_Y) ? std::clamp(PenInfo.tiltY, -90, 90) : 0;
+                const std::uint16_t TiltPacked = static_cast<std::uint16_t>(
+                    (static_cast<unsigned>(TiltX + 90) << 8) | static_cast<unsigned>(TiltY + 90));
+                Emit({InputKind::PenPressure, Pressure, TiltPacked});
+            }
+            Emit({InputKind::Pen, static_cast<std::uint16_t>((Phase << 12) | X12),
+                static_cast<std::uint16_t>((PenFlags << 12) | Y12)});
+            return true;
+        }
+
+        if (Down && !Touch.Active() && !HasActiveNativeTouch() && Fullscreen && !DockVisible &&
+            Point.y >= 0 && Point.y < Scaled(8) && std::abs(Point.x - Bounds.right / 2) < Scaled(86))
         {
             ShowPanel(detail::PanelPage::Menu);
+            return true;
+        }
+
+        // 直接触控模式下优先透传 Windows 原生 10 点触控（InputKind::Touch）：
+        // 真正实现触控缩放/滑动与实体鼠标/键盘同时并行，互不抢占左键与光标！
+        if (!Trackpad)
+        {
+            const auto Mapped = Down ? Viewport.Map(static_cast<int>(Point.x), static_cast<int>(Point.y))
+                                     : Viewport.MapClamped(static_cast<int>(Point.x), static_cast<int>(Point.y));
+            if (!Mapped)
+            {
+                if (ExistingSlot && Message == WM_POINTERUP)
+                {
+                    ReleaseTouchOnly(Id);
+                }
+                return true;
+            }
+            std::optional<std::size_t> Slot = ExistingSlot;
+            if (Down && !Slot)
+            {
+                for (std::size_t I = 0; I < NativeTouchSlots.size(); ++I)
+                {
+                    if (!NativeTouchSlots[I])
+                    {
+                        NativeTouchSlots[I] = Id;
+                        Slot = I;
+                        break;
+                    }
+                }
+            }
+            if (!Slot)
+            {
+                return true;
+            }
+            const unsigned Phase = Down ? 1u : (Message == WM_POINTERUP ? 3u : 2u);
+            if (Phase == 3u)
+            {
+                NativeTouchSlots[*Slot].reset();
+            }
+            const std::uint16_t X12 = static_cast<std::uint16_t>((std::uint32_t{(*Mapped)[0]} * 4095u + 32767u) / 65535u);
+            const std::uint16_t Y12 = static_cast<std::uint16_t>((std::uint32_t{(*Mapped)[1]} * 4095u + 32767u) / 65535u);
+            Emit({InputKind::Touch, static_cast<std::uint16_t>((Phase << 12) | X12),
+                static_cast<std::uint16_t>((static_cast<unsigned>(*Slot) << 12) | Y12)});
+            return true;
+        }
+
+        // 触控板模式沿用相对指针与双指滚轮手势。
+        if (Down && Captured.any())
+        {
             return true;
         }
         const auto Phase = Down       ? TouchPhase::Down
             : Message == WM_POINTERUP ? TouchPhase::Up
                                       : TouchPhase::Move;
-        const auto [ActiveW, ActiveH] = ActiveVideoSize();
-        const auto Viewport = FitVideo({0, 0, static_cast<int>(Bounds.right), static_cast<int>(Bounds.bottom)},
-            ActiveW, ActiveH);
         if (Down && Viewport.Map(Point.x, Point.y))
         {
             SetPointerMode(true);
@@ -298,10 +343,9 @@ namespace lr::windows
             LocalKeys.set(Key);
             return true;
         }
-        const bool GameMouseKey = CtrlAlt && Key == 'M';
         const bool ScreenKey = CtrlAlt && Displays.size() > 1 && (Key == VK_LEFT || Key == VK_RIGHT);
         const bool FullscreenKey = Key == VK_F11 || (CtrlAlt && Key == 'F');
-        if (!FullscreenKey && !ScreenKey && !OpenPanel && !ClosePanel && !ExitFullscreen && !GameMouseKey)
+        if (!FullscreenKey && !ScreenKey && !OpenPanel && !ClosePanel && !ExitFullscreen)
         {
             return false;
         }
@@ -310,11 +354,7 @@ namespace lr::windows
             return true;
         }
         LocalKeys.set(Key);
-        if (GameMouseKey)
-        {
-            SetGameMouseLock(!GameMouseLocked);
-        }
-        else if (ScreenKey)
+        if (ScreenKey)
         {
             StepDisplay(Key == VK_LEFT ? -1 : 1);
         }
@@ -340,7 +380,7 @@ namespace lr::windows
     auto SessionWindow::State::HandleScreenMouseMove(WPARAM WParam, LPARAM LParam)
         -> void
     {
-        if (GameMouseLocked || IgnoreMouseMessage() || RevealAtTop(WParam, LParam))
+        if (IgnoreMouseMessage() || RevealAtTop(WParam, LParam))
         {
             return;
         }
@@ -389,25 +429,6 @@ namespace lr::windows
         }
         if (VideoInputAllowed())
         {
-            if (GameMouseLocked)
-            {
-                if (Down && !Captured.test(Button))
-                {
-                    SetFocus(Hwnd);
-                    if (!VideoInputAllowed())
-                    {
-                        return 0;
-                    }
-                    Captured.set(Button);
-                    Emit({InputKind::Button, static_cast<std::uint16_t>(Button), 1});
-                }
-                else if (!Down && Captured.test(Button))
-                {
-                    Captured.reset(Button);
-                    Emit({InputKind::Button, static_cast<std::uint16_t>(Button), 0});
-                }
-                return Extra ? TRUE : 0;
-            }
             SetPointerMode(false);
             const auto Point = Position(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam),
                 !Down && Captured.test(Button));
@@ -479,14 +500,17 @@ namespace lr::windows
                 return;
             }
 
-            // 只使用当前画面收到的修饰键，避免把 AltGr 或本机的组合键识别为剪贴板操作。
+            // 只使用当前画面收到的修饰键，避免把 AltGr 或本机的组合键识别为剪贴板操作；
+            // 同时对 Win+V 施加前置剪贴板同步屏障，确保远端打开 Win+V 历史时最新主控剪贴板已就位！
             const bool Ctrl = PressedKeys.test(0x1D) || PressedKeys.test(0x9D);
             const bool Shift = PressedKeys.test(0x2A) || PressedKeys.test(0x36);
-            const bool Clip = First && ClipboardReady && ClipboardSync && Callbacks.ClipboardShortcut &&
-                !PressedKeys.test(0x38) && !PressedKeys.test(0xB8) &&
-                !PressedKeys.test(0xDB) && !PressedKeys.test(0xDC);
-            const bool Paste = (Ctrl && WParam == 'V') || (!Ctrl && Shift && WParam == VK_INSERT);
-            if (Clip && Paste)
+            const bool Alt = PressedKeys.test(0x38) || PressedKeys.test(0xB8);
+            const bool Win = PressedKeys.test(0xDB) || PressedKeys.test(0xDC);
+            const bool ClipBase = First && ClipboardReady && ClipboardSync && Callbacks.ClipboardShortcut && !Alt;
+            const bool Clip = ClipBase && !Win;
+            const bool Paste = (Clip && ((Ctrl && WParam == 'V') || (!Ctrl && Shift && WParam == VK_INSERT))) ||
+                (ClipBase && Win && !Ctrl && WParam == 'V');
+            if (Paste)
             {
                 PasteKeys.push_back(Event);
                 Callbacks.ClipboardShortcut([Weak = weak_from_this(), Epoch = InputEpoch](bool Ok)

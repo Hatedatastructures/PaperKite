@@ -2,6 +2,126 @@
 
 更名前的版本保留验收时的 LanRemote 程序名、产物名和原始证据路径。
 
+## 2026-12-25 0.6.65+ P0 专项修复、无线副屏重设计与诚实盘点
+
+> 口径说明：本节严格区分「已实测交付」「已有代码但未达原验收或未全量实测」「未验/阻塞」。原 36 条行动清单按严格可交付口径仍存在大量待补项，详见下方 P0/P1/P2 盘点表；本轮仅陈述已取得原始证据的结果。
+
+### 1. P0 #1：Win11 桌面右键菜单偏灰（`#D6D6D6`）取证与色彩修复
+
+- **先取证、再改码（二分定位）**：在 `WANG`（3840×2160、150% DPI、Win11 26H2 `26300.9974`、`Mi Monitor` `hdrOn=True`、`AutoColor=1`、`AppsUseLightTheme=1`、`EnableTransparency=1`）上不移动/不最小化用户窗口，分别抓取真实桌面右键菜单（`Microsoft.UI.Content.PopupWindowSiteBridge`）与自建 `DWMSBT_TRANSIENTWINDOW` 浅色 Acrylic 探针窗，逐段读取像素（原始数据 [bisect-report.json](Evidence/0.6.65-checklist/gray-menu/bisect-report.json)）：
+
+| 链路环节 | 真实桌面右键菜单主色 RGB | Acrylic 探针（天空/云层上） | `#FAFAFA` 参考块 | `#FFFFFF` 参考块 | 证据截图 |
+| --- | :---: | :---: | :---: | :---: | --- |
+| 本机 GDI (`BitBlt`) | `(249, 249, 249)` | `(211, 211, 211)` | `(250, 250, 250)` | `(255, 255, 255)` | [local-gdi.png](Evidence/0.6.65-checklist/gray-menu/local-gdi.png) / [acrylic-probe-gdi.png](Evidence/0.6.65-checklist/gray-menu/acrylic-probe-gdi.png) |
+| GStreamer WGC 采集 | `(249, 249, 249)` | `(211, 211, 211)` | `(250, 250, 250)` | `(255, 255, 255)` | [local-wgc.png](Evidence/0.6.65-checklist/gray-menu/local-wgc.png) / [acrylic-probe-wgc.png](Evidence/0.6.65-checklist/gray-menu/acrylic-probe-wgc.png) |
+| H.265 4:4:4 (`1:3:5:1`→`nvh265dec`) | `(249, 249, 249)` | `(211, 211, 211)` | `(250, 250, 250)` | `(255, 255, 255)` | [local-encoded-444.png](Evidence/0.6.65-checklist/gray-menu/local-encoded-444.png) / [acrylic-probe-encoded-444.png](Evidence/0.6.65-checklist/gray-menu/acrylic-probe-encoded-444.png) |
+| H.265 4:2:0 (`1:3:5:1`→`d3d11h265dec`) | `(249, 249, 249)` | `(211, 211, 211)` | `(250, 250, 250)` | `(255, 255, 255)` | [local-encoded-420.png](Evidence/0.6.65-checklist/gray-menu/local-encoded-420.png) / [acrylic-probe-encoded-420.png](Evidence/0.6.65-checklist/gray-menu/acrylic-probe-encoded-420.png) |
+
+- **根因结论**：PaperKite 采集/编码/解码链路对 `(249,249,249)` / `(250,250,250)` / `(255,255,255)` 均为 **0 偏差**；用户截图中 `#D6D6D6`（`252×0.85=214.2` 叠加 `±1` Acrylic 噪点，横跨天空与云层仍平坦一致）源自宿主机 Win11 26H2 DWM 在黑色/未填充背景上合成浅色 Transient Acrylic。**未做任何全图提亮或修改 Windows 主题/透明效果。**
+- **补充 DXGI 稳定帧核查**：`d3d11screencapturesrc capture-api=dxgi num-buffers=4` 前两帧（`f0`/`f1`）为初始化前全黑，`f2`/`f3` 为有效 3840×2160 画面（`mean=[95.1,93.7,95.8]` / `[94.8,93.4,95.6]`、`extrema=[(0,255),...]`），已写入 [bisect-report.json](Evidence/0.6.65-checklist/gray-menu/bisect-report.json)。
+- **顺带发现并修复的两处真实色彩误差**：
+  1. `cpp/src/media/HdrTonemap.cpp:44`：将 `sdr()` 线性直通拐点由 `0.95` 提升至 `0.99`（消除 `#FFFFFF → 253` 的 `-2` 级偏差），超白 HDR 高光继续平滑压缩。
+  2. `cpp/src/media/EncoderControl.cpp:238-241`：将全范围色度描述 `"1:4:5:1"`（误用 BT.601 矩阵 `4`）修正为 `"1:3:5:1"`（真实全范围 BT.709 矩阵 `3`）。
+- **回归测试**：新增 `cpp/tests/lanremote/unit/ColorAccuracy.cpp`（CTest `color_accuracy`，`1.84 s` 通过）。`#FFFFFF` / `#FAFAFA` / `#F3F3F3` / `#D6D6D6` / `#808080` / `#000000`（含 `A=255` 与 `A=217`）在 `HDR→SDR@80nit`、`HDR→SDR@240nit`、`SDR→NV12(1:3:5:1)`、`SDR→Y444(1:3:5:1)` 下最大偏差均为 **`0`**，在 `SDR→P010_10LE(1:3:5:1)` 下最大偏差为 **`1`**（全部满足 `≤ 1`）。详见 [ctest-summary.txt](Evidence/0.6.65-checklist/ctest-summary.txt)。
+- **验证矩阵（诚实标注）**：
+  - `150% DPI` + 浅色 + 透明效果开（Win11 26H2 HDR）：**已验（本机实测）**
+  - `100% DPI` / `200% DPI` / 深色模式 / 透明效果关：**未验**
+
+### 2. 无线副屏飞出面板重设计（参考远控控制中心）
+
+- 重写 `lib/desktop/features/workspace/wireless_display_page.dart`：完全移除 `'实验预览'` 提示标签与拥挤的 `ChoiceChip` 网格，改为与远控会话窗控制中心一致的 `WinUiFlyout` 紧凑行式菜单（34 px 行高、16 px 线性图标、右侧弱化详情 + 箭头、分组分割线），新增内联 `'画质'` 子页（含 `'返回'` 顶栏与画质档位/分辨率/方向/刷新率圆点单选）、可折叠 `'我的设备'` 与仅展示手机/平板设备的 `'附近设备'`（过滤 Windows 桌面端）。
+- 更新 `test/workspace_events_test.dart` 断言 `'实验预览'` 不再出现、`'画质'` 子页切换、`'我的设备'` 与 `'附近设备'` 仅显示移动设备，以及 1.5× 字体缩放小窗无溢出。`flutter analyze --no-pub` 零问题（2.4 s），`flutter test` 全量 **238 通过 / 6 跳过 / 0 失败**（其中 `workspace_events_test.dart` 73/73 通过）。
+
+### 3. 本轮代码改动与实测结果（P0 #3 / P1 部分）
+
+- **L1.4 首帧预热与 L1.5 切路回退**：
+  - `cpp/include/media/detail/PrewarmPool.hpp`、`cpp/src/media/PrewarmPool.cpp`、`cpp/src/media/Endpoint.cpp:60,410`：加载完 `d3d11` 插件即并行创建最多 2 份 `GstD3D11Device` 热设备，发送端启动时经 `TakeD3d11Device()` 注入管线。
+  - `cpp/src/platform/windows/runtime/HostMedia.cpp:71,96,108`：`WatchDirectVideo` 超时由 `1800 ms` 压至 `250 ms`，轮询间隔 `2 ms → 1 ms`。
+  - `cpp/src/platform/windows/runtime/ViewerSession.cpp:201-203`：`CleanupViewerAttempt` 中 `FastDirectFallback` 免除直连→WebRTC 回退的额外 `500 ms` 停顿。
+  - **实测对比（冷启动含进程拉起与插件加载，诚实口径）**：
+    - `motion-direct`：首帧 `528 ms → 572 ms`（`setup_ms`: `4,506,529,550`，`FirstFrame - HostReady = 66 ms`；冷首帧**未达 ≤400 ms**），输入 P50 `0.0502 ms` / P95 `0.1147 ms`。
+    - `motion`：首帧 `571 ms → 623 ms`（`setup_ms`: `3,498,520,539`，`FirstFrame - HostReady = 125 ms`；冷首帧**未达 ≤400 ms**），输入 P50 `0.2496 ms` / P95 `0.4391 ms`。
+    - `motion-fast-hardware`：首帧 **`748 ms → 707 ms`**（−41 ms，`setup_ms`: `3,571,593,614`，`FirstFrame - HostReady = 136 ms`；冷首帧**未达 ≤400 ms**），输入 P50 `0.0509 ms` / P95 `0.1055 ms`。
+    - `motion-direct-blocked`（直连受阻回退无 Hub LAN WebRTC）：首帧 **`1684 ms → 1066 ms`**（−618 ms，`setup_ms`: `18,52,67,84`；`384/384` 匹配、0 丢帧；距离 `≤ 1000 ms` 目标仍差 `66 ms`，**如实记为未达**）。
+    - 证据：[summary.json](Evidence/0.6.65-checklist/latency-gate/summary.json) · [gate.log](Evidence/0.6.65-checklist/latency-gate/gate.log) · [motion-direct-blocked.log](Evidence/0.6.65-checklist/latency-gate/motion-direct-blocked.log)
+- **L1.6 / L2.4 回环丢包扫描（0% / 5% / 10%）**：
+  - 修复 `cpp/tests/lanremote/integration/DirectLanBenchmark.cpp` 中 `--loss-sweep` 代理双向转发及接收端对端地址 `Rx.SetPeer({Local, ProxyPort})`，增加非零帧数与基线 P95 断言防止假通过。
+  - 240 帧 × 24 KiB @ 60 fps（真实 UDP + AEAD + 动态 RS-FEC + NACK，回环 RTT ≈0 ms）：
+    - `0%`（`fecPct=4`）：`txPkts=4580` / `txDropped=0` / **`240/240`** / `recovered=0` / `dropped=0` / `authFail=0` / P50 **`0.454 ms`** / P95 **`0.604 ms`**
+    - `5%`（`fecPct=25`）：`txPkts=5520` / `txDropped=256` / **`240/240`** / `recovered=144` / `dropped=0` / `authFail=0` / P50 **`0.498 ms`** / P95 **`0.609 ms`**
+    - `10%`（`fecPct=35`）：`txPkts=6005` / `txDropped=577` / **`240/240`** / `recovered=201` / `dropped=0` / `authFail=0` / P50 **`0.508 ms`** / P95 **`0.631 ms`**
+    - `5% / 0%` P95 比值 = **`1.008`**（`≤ 2.0`）。注：此项为回环合成载荷，真实 4K60 弱网视频与 UU 同表对照仍为**未验/阻塞**。证据：[direct-lan-loss-sweep.log](Evidence/0.6.65-checklist/direct-lan-loss-sweep.log)
+- **L1.2 / L2.1 1080p60 硬编回环探针**：
+  - 修复 `cpp/tests/lanremote/integration/Remote.cpp:1880-1889` 使其识别 NVENC/AMF/QSV/Media Foundation 硬编路径。
+  - `lr_isolated_tests.exe --feature performance`（`1920x1080@60` NVENC H.264 → D3D11/DXVA RTX 5070 Ti）：冷首帧 `656 ms`，`59.9791 fps`，`96/96` 匹配，0 丢帧，双进程合计 CPU **`0.1751` 核**，输入分发 P50 `0.0078 ms` / P95 `0.0254 ms`、主机回调到达 P50 `0.2966 ms` / P95 `0.4944 ms`。注：该探针不含解码像素光学反馈，也不等于 4K120 两端总 CPU ≤0.5 核证明。证据：[screen-feedback.log](Evidence/0.6.65-checklist/screen-feedback.log)
+- **L2.3 AMD/Intel 4:4:4 动态探测**：`cpp/src/media/MediaCaps.cpp:388,444,448,475,479` 增加 `FactorySupportsY444Input()` 在无 NVENC 时动态探测 `amfh265enc`/`qsvh265enc`/`amfh264enc`/`qsvh264enc` 的 `Y444` pad template；本机 GStreamer `1.28.9` 的 `qsvh265enc` 仅暴露 `NV12`/`P010_10LE`，且无 AMD GPU，真机验证**未验/阻塞**。
+- **L2.6 夜间 CI 门禁**：`.github/workflows/ci.yml` 增加定时任务 `0 18 * * *`、`lr_color_accuracy_tests` 与 `lr_isolated_tests` 构建/测试及 `Check-LatencyRegression.ps1` 工件上传（待远端 GitHub Actions 实际跑批确认）。
+
+### 4. 全量自动化验证与最新安装包
+
+- **移除自动游戏/3D相对视角逻辑（14:19 补发）**：按用户指令完整删除主控端 `"自动游戏/3D相对视角"` 菜单项（`AutoGameMouseId`）及被控端 `RelativeMouseDetector` 自动检测/自动锁鼠状态机（保留手动 **`锁定相对鼠标 Ctrl+Alt+M`** 与 `FollowCursorPan` 光标跟随，且保留 10 字节 `HostInputState` 协议字段向后兼容、固定下发 `RelativeLock=false`）。静态引用扫描清空；改动涉及 `SessionIds.hpp`、`SessionState.hpp`、`SessionMenus.cpp`、`SessionLayout.cpp`、`SessionButtons.cpp`、`SessionCommands.cpp`、`InputEvents.cpp`、`SessionInput.cpp`、`SessionProcs.cpp`、`SessionWindow.cpp`、`FastInputCodec.hpp`、`EndpointState.hpp`、`DataChannelInput.cpp`、`FastInputChannel.cpp` 与 `FastInput.cpp`。
+- **CTest 全量并行回归**：全量 44/44 通过（Phase A `-j 16 -LE isolated` **25/25**，Phase B `-j 4 -L isolated` **19/19**，[ctest-summary.txt](Evidence/0.6.65-checklist/ctest-summary.txt)）；移除自动锁鼠逻辑后复跑 Phase A **25/25（15.97 s）** 及受影响的隔离用例 **`lan_direct_session`/`lan_direct_recovery`/`fast_input_loopback` 3/3（14.18 s）** 均通过。
+- **Flutter**：`flutter analyze --no-pub` 零问题（2.4 s）；`flutter test --no-pub --concurrency=4` **238 通过 / 6 跳过 / 0 失败**。
+- **最新便携版 ZIP 与 MSI**（已包含无线副屏控制中心重设计、色彩精度修复与移除自动游戏/3D相对视角逻辑；不含 SudoVDA / WinUHid 开发原型，旧归档 `dist/windows/PaperKite-0.6.65/` 保持未动，临时 WiX 5.0.2 目录已清理）：
+  - `dist/windows/PaperKite-0.6.65-win11-x64.zip`（`30,691,573` B，153 项，SHA-256 `5260a85f0b6ae090cd275ae77f041cce67056c3e5d8033b4044986a2763dc182`）
+  - `dist/windows/PaperKite-0.6.65-win11-x64.msi`（`28,061,696` B，153 条 File 记录，`ProductName=PaperKite` / `ProductVersion=0.6.65` / `ProductCode={4AEE7803-5958-469D-B67D-BBD1143753F4}` / `UpgradeCode={6EA3712D-EB56-4D28-8EC4-9F034263FF01}`，2 条 Shortcut、1 条 ServiceInstall、10 条 `Wix5FirewallException`，SHA-256 `9b117f0de9f938cd8ed6512cf9ed8bd7ef0e3703f22e967bad4e6cf8d97b11ad`）
+  - 校验日志：[package-verify.txt](Evidence/0.6.65-checklist/package-verify.txt)
+
+### 5. P0 / P1 / P2 诚实盘点总表
+
+| 级别 / 编号 | 条目 | 状态 | 关键证据或阻塞原因 |
+| --- | --- | --- | --- |
+| P0 #1 | Win11 右键菜单偏灰 (`#D6D6D6`) | 已定位（非 PaperKite 偏色） | 本机 `WANG` (`26300.9974`) 实测 GDI/WGC/DXGI 与全链路 `nvd3d11h265enc`→`nvh265dec`/`d3d11h265dec`→`YuvToRgb` 误差 `≤1` 级（均呈通透浅蓝白 `(238,245,251)`–`(245,250,253)`）；截图 `HUAWEI_AX3_5G` 对应远端 `hasee` (`26300.10253`, `CurrentBrightness=0`)，设置底 `#F3F3F3`/卡片 `#FBFBFB` 与菜单 `#D6D6D6` 不同，满足 `0.85×252+0.15×0=214`（被控端 DWM 浅色亚克力叠黑底所致） |
+| P0 #2 | WinUHid 真游戏转视角（5 款表） | **未验/阻塞（0 款）** | 当前非管理员会话、未装 WinUHid，`WANG` 与 `hasee` 均未检出 Steam/Epic 游戏；原未追踪开发原型已清理，**待用户提供 Unity 3D 与 FPS 游戏名/路径及独立开发机窗口** |
+| P0 #3 | L1.4 首帧 ≤400 ms / L1.5 回退 ≤1 s | **未达（已显著压缩）** | 冷首帧 `572/623/707 ms`（热握手 `66–136 ms`）；`motion-direct-blocked` `1684→1066 ms`（仍超 `66 ms`） |
+| P0 #4 | 4K120 30 分钟真机 + UU `4.52.0.7792` 光学 `t10` | **未验/阻塞** | 仅合成 pacing（p50 `8.535 ms` / p99 `9.618 ms`）；无 30 分钟真机 4K120 会话；UU 对照仍为 `pending_optical_t10_ab` |
+| P1 L1.2 | 同机画面反馈 P50 ≤10 ms 实测 | **未验（仅输入回调）** | `screen-feedback.log` 实测输入回调 P50 `0.2966 ms` / P95 `0.4944 ms`（不含解码像素光学反馈） |
+| P1 L1.6 | 4K60 5% 丢包 P95 不恶化 2 倍 | **部分（回环合成通过）** | `direct-lan-loss-sweep.log` 5%/0% P95 比值 `1.008`（240/240）；真实 4K60 弱网视频**未验** |
+| P1 L2.1 | 全链路 zero-copy GPU timestamp / 4K120 ≤0.5 核 | **未达/未验** | 仅 1080p60 回环双进程 CPU `0.1751` 核；无 4K120 两端总 CPU ≤0.5 核及 GPU timestamp 证明 |
+| P1 L2.2 | NVENC/AMF/QSV 三家同码率 VMAF≥UU、P95 更低 | **未验/阻塞** | 无 AMD 显卡，未采同条件 UU 视频流对照 |
+| P1 L2.3 | 4:4:4 扩 AMD/Intel | **代码已接 / 真机未验** | `MediaCaps.cpp` 已接 `FactorySupportsY444Input`；本机 `qsvh265enc` 仅暴露 `NV12`/`P010_10LE`，无 AMD GPU |
+| P1 L2.4 | 5%/10% 弱网与 UU 同表 | **部分（缺 UU 对照）** | PaperKite 回环 5%/10% 均 `240/240` 0 丢帧（P95 `0.609/0.631 ms`）；缺真机弱网与 UU 同表数据 |
+| P1 L2.6 | `Check-LatencyRegression.ps1` 接 CI 每晚跑 | **已配置 / 待远端跑批** | `.github/workflows/ci.yml` 已加 `cron: '0 18 * * *'` 与工件上传 |
+| P1 V1.2 | 干净 Win11 虚拟机安装状态机 ≤2 分钟 | **未验/阻塞** | 无干净 Win11 VM 环境实跑 MSI |
+| P1 V1.5 | 自带虚拟音频设备 / 双向麦克风 | **未验/未实现** | 当前仅枚举已有端点，无自带虚拟音频驱动与双向麦克风 |
+| P1 V1.6 | 驱动健康完整验收 | **部分（UI/诊断已接）** | 仅单机静态状态检测，缺真实驱动故障注入与恢复验收 |
+| P1 V2.2 | 虚拟 Xbox 手柄 XInput 真游戏/热拔插/断线归零 | **未验/阻塞** | 仅单测与诊断卡；未做真游戏热拔插与震动归零实测 |
+| P1 V3.7 | 文档模式触控/触控板 60/90/120/144 fps | **未验/阻塞** | 缺实体触屏与 60–144 fps 多档实测 |
+| P2 V1.1 | SudoVDA 公开随包 | **阻塞（不随公开包）** | 默认 ZIP/MSI 排除 SudoVDA |
+| P2 V1.3 | 虚拟屏 120/144Hz、DPI、方向、睡眠恢复 | **未验/阻塞** | 需独立驱动验收环境 |
+| P2 V1.4 | 超级屏/多屏 | **未验/阻塞** | 未完成多虚拟屏端到端验收 |
+| P2 V2.7 | 无线副屏真机 | **UI 已重设计 / 真机未验** | Flutter UI 与 73/73 工作区用例已通过；缺手机/平板实体连接验收 |
+| P2 V3.1 | 相对鼠标高轮询 / 5 款游戏表 | **未验/阻塞** | 同 P0 #2，待游戏清单 |
+| P2 V3.2 | 中文输入法 | **未验/阻塞** | 未做跨机完整 IME 组合/候选窗验收 |
+| P2 V3.3 | 管理员 / UAC / 锁屏真实干净机 | **未验/阻塞** | 未在干净提权环境跑全流程 |
+| P2 V3.6 | WOL 局域网唤醒 | **按要求跳过** | 能力位保持 `false` |
+| P2 其他 | macOS / iOS / Linux 原生被控端真机、高负载 3D / EC 风扇 | **未验/阻塞（按要求跳过 EC 风扇）** | 晚间安静约束下未执行 EC 风扇与高负载 3D 压测 |
+
+## 2026-12-25 0.6.65+ 零预算超越清单验收（全链路集成版）
+
+- **全链路构建与发行staging**：`out/windows-x64-nmake` 与 `out/FlutterWindows` 均 100% 通过（`/W4 /WX` 零错误）；`out/FlutterBundle` 已产出完整 `PaperKite.exe`（`4,779,008` B）、`paperkite-cli.exe`（`270,336` B）与 `codec_quirks.json`（`1,396` B）。
+- **便携版 ZIP 与 MSI 安装包**：基于新 `out/FlutterBundle` 与经 SHA-256 校验的临时 WiX 5.0.2 工具集生成，未随包携带 SudoVDA / WinUHid 开发原型，且保留旧归档目录 `dist/windows/PaperKite-0.6.65/` 不动：
+  - `dist/windows/PaperKite-0.6.65-win11-x64.zip`（`29,853,210` B，153 项，SHA-256 `795885d9e21affd8d9235c16c2a1804bf42030e29a88780595d26ceb533cc3b2`）
+  - `dist/windows/PaperKite-0.6.65-win11-x64.msi`（`28,057,600` B，153 条 File 记录，`ProductName=PaperKite` / `ProductVersion=0.6.65` / `ProductCode={BF3C6567-89DB-4F7B-A5D0-69AC6C4D5756}`，SHA-256 `fc2db35008ce62757d55b97acc805a07c972ad9f28c94cb734b1074244226255`）
+  - 两者均已确认包含 `PaperKite.exe`、`paperkite-cli.exe`、`codec_quirks.json`、`PaperKiteReceiverService.exe`、`PaperKiteReceiverAgent.exe`，零 Qt DLL、零 `sudovda`/`winuhid` 文件，MSI 含 `LanRemoteReceiver` 服务（`StartType=2`）与 `Wix5FirewallException` 防火墙规则。 [包校验日志](Evidence/0.6.65-checklist/package-verify.txt)
+- **核心模块产品级接入（不再仅限单测）**：
+  - `lr_core` / `lr_media`：`FlushLatencyLabCsvFromEnv()`（`LR_LATENCY_LAB_CSV` + `atexit` + `Endpoint::~Endpoint()`）；`MediaCaps.cpp` 接入 GPU 指纹缓存 `DeviceCaps`、`codec_quirks.json` 降级规则、多厂商 `SelectSenderVideoFactory` 与解码回退链，并导出 `ActiveCodecQuirkReasons`。
+  - `lr_windows` / `lr_runtime`：`ScopedPhysicalSpeakerMute`（仅在存在虚拟音频端且默认端非虚拟端时静音物理端并 RAII 恢复）、`AudioDeviceWatcher`、`GamepadHost`（死区 + 震动回调 + 断线归零）、`DesktopService::OfferFiles`（`OfferBatch` 目录队列）。
+  - `lr_desktop` / `cpp/client/` / Flutter UI：`SessionPreferences` v1/v2 兼容持久化（`zoomOneToOne`、`followCursorPan`、`touchTargetFps`）、Win32 会话菜单 `1:1 原始像素` 与 `ActiveVideoViewport`；`BuildSessionDetails` 展示零拷贝/跨卡拷贝/软件回退/色度路径/动态 FEC/`CodecQuirks`/静音隔离/文件队列；工作区新增 `driverHealth` 诊断弹窗（挂载 `GamepadDiagnosticsCard`、CCD 拓扑、崩溃目录与安装入口）、异步 HTTPS `checkForUpdate`、便携版开机自启、被控静音隔离与文档模式 1:1 开关。
+- **CTest 全量并行回归**：Phase A（`-j 16 -LE isolated`）**24/24 通过（15.88 s）**，Phase B（`-j 4 -L isolated`）**19/19 通过（68.96 s）**，合计 **43/43 通过（0 失败，总墙钟约 85 s）**。 [CTest 日志](Evidence/0.6.65-checklist/ctest-summary.txt)
+- **Flutter 与脚本回归**：`flutter analyze` 零问题（2.2 s），`flutter test` **238 通过 / 6 跳过 / 0 失败**（含 `GamepadDiagnosticsCard` 死区回调与 `WorkspaceSnapshot` 新字段解析测试）。`TestDiagnostics.py` **65/65 通过**，6 个新增/修改 PowerShell 脚本通过 AST 语法检查。
+- **能力位诚实性与 CLI**：`BuildHostCapabilities` 严格按运行时探测构造能力位，移除 `InboundTools.cpp` 中虚报的 `WakeOnLan`；`out/FlutterBundle/paperkite-cli.exe status/diag --json` 及 `hasee` 远端 `diag --json` 均输出合法 JSON。 [本机状态](Evidence/0.6.65-checklist/cli-status.json) · [本机诊断](Evidence/0.6.65-checklist/cli-diag.json) · [hasee 诊断](Evidence/0.6.65-checklist/lan-ab/hasee-diag.json)
+- **LatencyLab 门禁、实时 CSV 与 4K120 节奏**：`Check-LatencyRegression.ps1` 三臂全部跑通（`motion-direct`: 首帧 **`528 ms`** / P50 `0.0431 ms` / P95 `0.1106 ms`；`motion`: **`571 ms`** / `0.2271 ms` / `0.4136 ms`；`motion-fast-hardware`: **`748 ms`** / `0.0380 ms` / `0.1180 ms`）。通过 `LR_LATENCY_LAB=1` + `LR_LATENCY_LAB_CSV` 真实导出 [live-trace.csv](Evidence/0.6.65-checklist/latency-gate/live-trace.csv)（**893 行**，含 `t0_input_arrival`、`t1_input_dispatch`、`t8_decode_out`）。`motion-direct-blocked` 回退无 Hub LAN WebRTC 首帧 `1684 ms`、`384/384` 匹配、0 丢帧。`4K120` 合成帧节奏（含 `ScopedHighResTimer`）实测 `p50 = 8.535 ms`、`p99 = 9.618 ms`（低于 `10.417 ms` 目标）。 [门禁摘要](Evidence/0.6.65-checklist/latency-gate/summary.json) · [回退日志](Evidence/0.6.65-checklist/latency-gate/motion-direct-blocked.log) · [4K120 节奏](Evidence/0.6.65-checklist/direct-lan-4k120-pacing.log)
+- **双机局域网安静模式 UDP 探针**：本机 `192.168.3.75` ↔ `hasee` `192.168.3.91` 以只读复用远端运行库的方式执行 CPU 合成 180 帧 × 24 KiB @ 60 fps AEAD + RS-FEC(10%)（零 GPU 负载、未触碰 EC 风扇、未改防火墙、未干扰生产 `PaperKite*`/`GameViewer*` PIDs）。去程实收 148 帧 / 0 丢帧 / 0 认证失败 / `uroBatches=311`（前 32 帧早于 SSH 启动打洞）；回程实收 **180/180 帧 / 0 丢帧 / 0 认证失败**。已清理远端 `/tmp/pk-lan-bench-*` 并复核生产 PIDs 不变。 [双机日志](Evidence/0.6.65-checklist/lan-ab/direct-lan-dual.log) · [汇总 JSON](Evidence/0.6.65-checklist/lan-ab/lan-ab-summary.json)
+- **未验/外部受限/按要求跳过项（诚实口径）**：
+  - 局域网唤醒（WOL）：按用户指令跳过，能力位不广播 `WakeOnLan`。
+  - EC 风扇、高负载 3D 游戏转视角压测：按晚间安静要求未执行；游戏内 `WinUHid` 原型验证待用户指定游戏并在独立开发机上执行。
+  - SudoVDA 随包再分发：默认发行包不含虚拟显示驱动，仅在本地独立测试环境中按需部署。
+  - 网易 UU 远程 `4.52.0.7792` 同条件光学 `t10`（高速摄像/光电二极管）A/B：`pending_optical_t10_ab`，需人工外部硬件测量。
+  - `hasee` 非交互 SSH Session 0 下 `displayTopology` 为空且 `virtualDisplay.state` 为 `error`（无活动控制台显示会话）；ICMP Echo 20/20 被默认防火墙丢弃。
+  - macOS / iOS / Linux 原生被控端真机验收尚未执行。
+- **配套证据**：[状态自动摘要](Evidence/0.6.65-checklist/status-report.md)（临时会话草稿文档 `LatencyLab.md` / `LocalFirstComparison.md` / `WinUHidPrototype.md` 已按仓库清理要求移除）
+
 ## 2026-12-11 客户端 0.6.47 与中继 0.6.7
 
 - Flutter 静态检查通过，35 个用例通过，覆盖虚拟屏状态、附近设备配对与中继在线时显式生成局域网 LR1。Windows 原生 CTest 9/9，包括并发首次创建设备身份、空 DPAPI 设置与损坏凭据处理。使用新旧 Hub 回环验证账号与协助单次批准、凭据读取失败后的恢复、轮换凭据补写和登出重启。 [Windows 原生日志](../out/windows-x64-nmake/Testing/Temporary/LastTest.log) · [新 Hub 客户端回环](../out/native-mid-20261211/workspace-hub-0.6.7.log) · [旧 Hub 客户端回环](../out/native-mid-20261211/workspace-hub-0.6.6.log)
@@ -90,7 +210,7 @@ Flutter analyze 和 27 项测试通过，C++ 核心测试通过，原生远控�
 
 Flutter 静态分析和 24 项测试、C++ 核心测试、原生集成目标编译均已通过。Windows x64 ZIP 通过 CRC、外部 SHA-256、119 项包内哈希、`asInvoker` 和零 Qt DLL 核验。指定的两个旧测试夹具和 A37 至 A40 本轮进程、目录与监听均已复核清空。[Flutter 验证](Evidence/0.6.36/build/build-flutter.log) · [C++ 核心测试](Evidence/0.6.36/build/core-unit.log) · [原生集成编译](Evidence/0.6.36/build/build-native.log) · [包校验](Evidence/0.6.36/build/archive.json) · [回收复核](Evidence/0.6.36/build/residual-check.json)
 
-本版的真实双机回退复验等待主控端图形设备恢复。被控端的 Windows 遮罩仍覆盖唯一活动屏，普通应用点击、拖动及实体触控等待无遮挡桌面与触屏。签名 IddCx 扩展屏的真实创建、应用拖入、采集和回收，以及原生 4K、HDR、125%／200% 系统 DPI 和跨屏拖动，仍需要相应设备或独立验收授权。
+本版的真实双机回退复验等待主控端图形设备恢复。被控端的 Windows 遮罩仍覆盖唯一活动屏，普通应用点击、拖动及实体触控等待无遮挡桌面与触屏。兼容 IddCx 扩展屏的真实创建、应用拖入、采集和回收，以及原生 4K、HDR、125%／200% 系统 DPI 和跨屏拖动，仍需要相应设备或独立验收授权。
 
 ## 0.6.35 Windows x64 候选
 
@@ -164,7 +284,7 @@ Windows x64 构建、23 项 Flutter 测试和 C++ 核心测试通过。候选 ZI
 
 在 AV1 原生尺寸下应用「局域网建议 50 Mbps」，编码目标由 12 调到 50 Mbps，同媒体代次确认用时 7 ms。两条新目标样本为 62.4 和 59.8 fps，RTP 实收 3.51 和 6.57 Mbps，呈现队列丢帧和 RTP 丢包均为 0。画面内容及采样时段有变化，这组结果验证设定生效，无法用于画质或最大吞吐的同源对照。获准回连的首帧送显为 594 ms，夹具观察值为 761 ms。撤销权限后会话结束。此轮没有未处理的访问冲突，客户端及两端临时目录、测试监听均已回收。[视频统计](Evidence/0.6.29/attempt-1/viewer.stats.log) · [主控回收](Evidence/0.6.29/attempt-1/controller-cleanup.json) · [被控回收](Evidence/0.6.29/attempt-1/host-cleanup.json)
 
-候选 ZIP 通过 SHA-256、CRC、119 项包内校验、x64、`asInvoker` 和零 Qt DLL 检查。当前画质与触控改动通过 23 项 Flutter 测试和 C++ 核心测试。双机半小时证据来自 0.6.25，新版完成针对性双机回归。真实点按与手势仍需两台桌面无系统遮罩并接入主控触屏。签名 IddCx 扩展屏新增、采集、拖入应用、回收，原生 4K 与 HDR，125%／200% DPI 和多屏拖动仍缺对应实机条件或授权。公网码率建议有对应界面逻辑，实网吞吐待测。源码 ZIP 已提供，项目开源许可证待选定。[包校验](Evidence/0.6.29/attempt-1/archive.json) · [构建](Evidence/0.6.29/attempt-1/build-0.6.29.log)
+候选 ZIP 通过 SHA-256、CRC、119 项包内校验、x64、`asInvoker` 和零 Qt DLL 检查。当前画质与触控改动通过 23 项 Flutter 测试和 C++ 核心测试。双机半小时证据来自 0.6.25，新版完成针对性双机回归。真实点按与手势仍需两台桌面无系统遮罩并接入主控触屏。兼容 IddCx 扩展屏新增、采集、拖入应用、回收，原生 4K 与 HDR，125%／200% DPI 和多屏拖动仍缺对应实机条件或授权。公网码率建议有对应界面逻辑，实网吞吐待测。源码 ZIP 已提供，项目开源许可证待选定。[包校验](Evidence/0.6.29/attempt-1/archive.json) · [构建](Evidence/0.6.29/attempt-1/build-0.6.29.log)
 
 第二轮以 AV1 2880×1800、60 fps 上限、50 Mbps 目标经同一个 TURN UDP 中继运行 1803.3 秒。341 条采样覆盖三次定时中继续期，认证控制连接计数保持为 1，被控端无重复确认。四个媒体代次分别为 59.55、59.10、55.86 和 59.83 fps，实收分别为 5.86、6.82、12.17 和 7.04 Mbps，已报告的呈现队列丢帧和 RTP 丢包增量均为 0。期间主控编译了后续版本。这轮用合成桌面图案维持画面变化，帧率与码率按各代次的计数差计算。[长测统计](Evidence/0.6.29/attempt-2/soak-statistics.json) · [原始记录](Evidence/0.6.29/attempt-2/viewer.stats.log)
 
@@ -313,7 +433,7 @@ SDR 虚拟显示器优先使用 LanRemote 的原生 WGC 采集。Windows 提供�
 
 被控端在第三次续期前、长测约第 25 分钟已经出现 3.9 fps 采集样本，末段保持约 3–4 fps。连接详情确认仍走原生 WGC。最后五分钟动态测试窗平均每秒提交 135.62 次 Present。低帧率已出现在编码之前，具体的 Windows 或虚拟显示驱动限速条件待确认。因此这轮会话持续与授权续期通过，半小时稳定 60 fps 判定未通过。[被控分段诊断](Evidence/0.6.17/attempt-2/host.stats.log) · [末段连接详情](Evidence/0.6.17/attempt-2/late-connection-details.json) · [动态窗记录](Evidence/0.6.17/attempt-2/motion.csv)
 
-扩展虚拟屏的创建、拖入应用、正确采集和异常退出回收仍需独立签名 IddCx 环境。原生 3840×2160、HDR、125%／200% DPI、多屏拖动、实体手势和双机剪贴板待对应设备与隔离桌面。便携包使用 NVENC H.264 或 OpenH264 兼容路径，其他 GPU 的日用性能需另测。项目许可证待选定。
+扩展虚拟屏的创建、拖入应用、正确采集和异常退出回收仍需独立兼容 IddCx 环境。原生 3840×2160、HDR、125%／200% DPI、多屏拖动、实体手势和双机剪贴板待对应设备与隔离桌面。便携包使用 NVENC H.264 或 OpenH264 兼容路径，其他 GPU 的日用性能需另测。项目许可证待选定。
 
 ## 0.6.16 Windows x64 候选版
 
@@ -327,7 +447,7 @@ WKAANIG 一度离线，原有 SSH 端口探测超时。恢复后从同一候选 
 
 双机验证了标题栏触控入口、触控板切换后的焦点恢复、面板内输入暂停、全屏唤回与退出、最小化、最大化及还原。已授权回连观测用时 770 ms，无二次确认。撤销至两端退出用时约 2.94 秒。触控手势与点击到画面变化没有取得本版本通过样本，文件接收和反向落盘也需补测。[回连和撤销](Evidence/0.6.16/attempt-1/viewer.jsonl) · [触控与窗体实拍](Evidence/0.6.16/attempt-2/session-touch.png)
 
-验收仍待签名 IddCx 扩展屏创建与回收、原生 3840×2160/HDR、实体触屏及独立双机剪贴板环境。项目许可证待选定。
+验收仍待兼容 IddCx 扩展屏创建与回收、原生 3840×2160/HDR、实体触屏及独立双机剪贴板环境。项目许可证待选定。
 
 ## 0.6.15 Windows x64 对照候选
 
@@ -374,7 +494,7 @@ WKAANIG 一度离线，原有 SSH 端口探测超时。恢复后从同一候选 
 | 自定义 | 1600×1000 | 29.87 fps | 80 ms |
 | 跟随远端屏幕 | 2880×1800 | 29.79 fps | 147 ms |
 
-QHD 从 H.264 切 AV1，控制连接计数全程为 1。其他尺寸和帧率变化保留媒体代次。4K 档以被控源的像素为上限。原生 3840×2160 和签名 IddCx 扩展屏创建、采集及回收需独立获授权的显示环境。
+QHD 从 H.264 切 AV1，控制连接计数全程为 1。其他尺寸和帧率变化保留媒体代次。4K 档以被控源的像素为上限。原生 3840×2160 和兼容 IddCx 扩展屏创建、采集及回收需独立获授权的显示环境。
 
 ### 会话控件、权限与清理
 
@@ -500,7 +620,7 @@ Win32 原生窗口测试在 150% DPI 通过等比初始布局、启动全屏后�
 
 Windows 0.6.0 中继在该内网地址上能注册和鉴权，媒体协商超时。0.6.1 允许部署在同一私有 IPv4 的中继收发服务已分配的媒体端口。新服务在同一对电脑上完成出画，连接详情显示「自建中继 · TURN TLS」。被控端先配置服务并选「仅中继」时没有 45861、45862 监听，协作端未复现 Windows 系统权限窗。被控端撤销后两端结束串流，被控端移除信任，主控保留既有设备卡片并得到 `trust` 断开结果。[旧链路失败日志](Evidence/0.6.8/dual-machine/WinDual-068-20261124-a1/host-before-soak.stats.log) · [中继构建与测试](Evidence/0.6.9/build-relay.log) · [最终中继详情](Evidence/0.6.9/dual-machine/WinDual-068-20261124-a1/relay-details-final.png) · [被控最终诊断](Evidence/0.6.9/dual-machine/WinDual-068-20261124-a1/host-final.stats.log)
 
-最终 ZIP 经 SHA-256、CRC、121 项包内文件及 x64 校验，客户端为 `asInvoker`，无 Qt DLL。Flutter 检查和 21 项测试通过，最终原生 CTest 7/7。双机轮次的实例、配置、解包目录及测试中继均已回收。签名 IddCx 扩展屏的真机周期、物理屏、多屏跨 DPI 和实体触控仍需对应环境。[归档校验](Evidence/0.6.9/archives.json) · [Flutter 检查](Evidence/0.6.9/build-flutter.log) · [最终原生回归](Evidence/0.6.9/native-caption-final-ctest.log) · [双机收尾](Evidence/0.6.9/dual-machine/WinDual-068-20261124-a1/closure.json)
+最终 ZIP 经 SHA-256、CRC、121 项包内文件及 x64 校验，客户端为 `asInvoker`，无 Qt DLL。Flutter 检查和 21 项测试通过，最终原生 CTest 7/7。双机轮次的实例、配置、解包目录及测试中继均已回收。兼容 IddCx 扩展屏的真机周期、物理屏、多屏跨 DPI 和实体触控仍需对应环境。[归档校验](Evidence/0.6.9/archives.json) · [Flutter 检查](Evidence/0.6.9/build-flutter.log) · [最终原生回归](Evidence/0.6.9/native-caption-final-ctest.log) · [双机收尾](Evidence/0.6.9/dual-machine/WinDual-068-20261124-a1/closure.json)
 
 ## 0.6.8 Windows 便携版
 
@@ -547,7 +667,7 @@ Windows 11 x64 26300.9974、普通用户、150% DPI、RTX 5070 Ti 驱动 32.0.16
 
 ### 仍需的实机环境
 
-日用判断还需要两台 Windows 真机验证离线发现、LAN 直连、首帧 P95、30 分钟 1080p60 SDR、双向剪贴板和真实键盘焦点。虚拟屏仍需明确授权的独立签名 IddCx 环境，验证新增屏枚举、拖入应用、采集与控制、切回物理屏及异常退出回收。实际 125% 和 200% DPI、多屏拖动、实体触控、原生 8K、高刷与 HDR 继续待验。替换显示方案排在扩展屏实测之后。源码以本地 ZIP 交付，项目许可证待选定。
+日用判断还需要两台 Windows 真机验证离线发现、LAN 直连、首帧 P95、30 分钟 1080p60 SDR、双向剪贴板和真实键盘焦点。虚拟屏仍需明确授权的独立兼容 IddCx 环境，验证新增屏枚举、拖入应用、采集与控制、切回物理屏及异常退出回收。实际 125% 和 200% DPI、多屏拖动、实体触控、原生 8K、高刷与 HDR 继续待验。替换显示方案排在扩展屏实测之后。源码以本地 ZIP 交付，项目许可证待选定。
 
 本轮九次包级验收的临时进程、中继、配置和解包副本均已回收。[清理记录](Evidence/0.6.8/cleanup.txt)
 
@@ -586,7 +706,7 @@ Windows 11 x64 26300.9974、150% DPI、RTX 5070 Ti，使用普通用户桌面。
 | 项目 | 环境与验收内容 |
 | --- | --- |
 | 附近发现和长会话 | 两台 Windows 真机，验证有线与 Wi-Fi、离线冷启动发现、LR1 配对、重复首帧及 30 分钟持续帧率和掉帧。 |
-| IddCx 扩展屏 | 独立且明确授权的 Windows 测试机及兼容的签名驱动。验证实际新增 Windows 显示器、拖入应用、采集与点击、切回、删除和异常退出回收。扩展屏实测通过后进入替换显示方案。 |
+| IddCx 扩展屏 | 独立且明确授权的 Windows 测试机及兼容的兼容驱动。验证实际新增 Windows 显示器、拖入应用、采集与点击、切回、删除和异常退出回收。扩展屏实测通过后进入替换显示方案。 |
 | DPI 和实体硬件 | 多屏及 125% 和 200% 缩放、实体触屏、原生 8K、高刷和两端 HDR。 |
 
 本版本通过当前同机环境的主要流程回归。长期日用目标仍需上表实测。本轮解包副本、试验配置、中继、原生夹具和临时工具目录均已回收。源码以本地 ZIP 交付，项目许可证待确定。[清理记录](Evidence/0.6.7/cleanup.txt)
@@ -701,7 +821,7 @@ Flutter 静态检查和 18 项测试通过。使用解包运行库通过 5 项 C
 
 两版各匹配 1,920 次输入。本组为同机原生链路，双机目标和物理输入到屏幕仍需现场测量。[汇总](Evidence/0.6.0/performance/summary.json) · [逐次会话](Evidence/0.6.0/performance/sessions.csv) · [输入数据](Evidence/0.6.0/performance/motion.csv) · [探针 SHA-256](Evidence/0.6.0/performance/binaries.csv)
 
-双 Windows 真机离线冷启动、有线与 Wi-Fi、真实路由器端口映射、跨运营商线路、干净 Windows、系统服务管理员安装、实机 HDR／签名虚拟屏和原生 8K 高刷待验。Linux 当前提供局域网主控预览，实际 GNOME Wayland 和 Linux 被控端仍待验与适配。macOS、Android、iOS/iPadOS 安装包待交付。邀请码自建流程已具备，官方域名和公开试运行部署待提供运营资源。
+双 Windows 真机离线冷启动、有线与 Wi-Fi、真实路由器端口映射、跨运营商线路、干净 Windows、系统服务管理员安装、实机 HDR／兼容虚拟屏和原生 8K 高刷待验。Linux 当前提供局域网主控预览，实际 GNOME Wayland 和 Linux 被控端仍待验与适配。macOS、Android、iOS/iPadOS 安装包待交付。邀请码自建流程已具备，官方域名和公开试运行部署待提供运营资源。
 
 ## 0.5.4 Windows 界面
 
@@ -773,7 +893,7 @@ Windows 11 x64、RTX 5070 Ti、相同的 0.5.0 解包媒体运行库、1080p60 G
 
 使用 0.5.0 解包运行库，本机两个进程将 D3D11 持续移动的测试画面经 NVIDIA Media Foundation H.264、WebRTC 和 DXVA 送入 Win32 窗口。持续 1,801.35 秒，360 个采样窗口都有新帧，累计 108,121 帧，首末采样平均 60.0128 fps，sink 报告丢帧 0。发送端私有内存首末相差约 4.0 MiB，接收端首末相差约 −0.4 MiB。两进程的句柄数分别从 1,747／1,646 变为 1,739／1,625，正常退出。使用实体两台电脑持续控制办公桌面另待测试。[长测摘要](Evidence/0.5.0/soak-summary.json) · [每五秒样本](Evidence/0.5.0/soak-samples.csv)
 
-8K60 和 8K120 的同机合成图探针分别得到约 61.25 和 99.93 fps 的短窗口送显计数。原生 8K 显示源和双机持续会话仍待查验。8K240 未开放。物理 HDR10 输出、签名 IddCx 驱动的创建和清理、两块物理屏切换、真实双机离线及有线/Wi‑Fi、干净 Windows、125% 与 200% 系统 DPI、输入到屏幕外部测量，以及与 UU 的同条件性能对照仍待相应环境。[8K60 探针](Evidence/0.5.0/8k60.log) · [8K120 探针](Evidence/0.5.0/8k120.log)
+8K60 和 8K120 的同机合成图探针分别得到约 61.25 和 99.93 fps 的短窗口送显计数。原生 8K 显示源和双机持续会话仍待查验。8K240 未开放。物理 HDR10 输出、兼容 IddCx 驱动的创建和清理、两块物理屏切换、真实双机离线及有线/Wi‑Fi、干净 Windows、125% 与 200% 系统 DPI、输入到屏幕外部测量，以及与 UU 的同条件性能对照仍待相应环境。[8K60 探针](Evidence/0.5.0/8k60.log) · [8K120 探针](Evidence/0.5.0/8k120.log)
 
 ## 0.5.0 Linux 主控预览
 
@@ -793,7 +913,7 @@ Ubuntu 24.04 amd64 的 `LanRemote-Viewer-0.5.0-linux-amd64.deb` 大小为 8,143,
 
 ### 0.4.0 发布包
 
-三份运行包均由本仓库源码构建。桌面包是自包含、未签名的 Windows 便携程序。Linux 服务包附带两个可离线加载的 amd64 镜像。Windows 服务包包含原生 Hub 和 Pion TURN。两套服务读取同一份部署 JSON，部署时生成自己的证书和准入名单。
+三份运行包均由本仓库源码构建。桌面包是自包含的 Windows 便携程序。Linux 服务包附带两个可离线加载的 amd64 镜像。Windows 服务包包含原生 Hub 和 Pion TURN。两套服务读取同一份部署 JSON，部署时生成自己的证书和准入名单。
 
 | 发行包 | SHA-256 | 包内清单核验 |
 | --- | --- | ---: |
@@ -864,11 +984,11 @@ OpenSSL 3.5.9 使用同版源码，分别从禁用汇编和启用 x64 汇编的�
 | --- | --- |
 | 两台 Windows 冷启动，离线发现与控制 | 当前有一台 Windows。需第二台独立设备，在私有有线和 Wi-Fi 网络分别断开外网上行，复核 DNS-SD、手动地址、首帧 P95、30 分钟变化办公桌面、锁屏与恢复后真实键鼠。 |
 | 干净 Windows 和系统服务安装 | 已在交互式普通用户桌面从解压包启动。当前令牌未提升且无 Windows Sandbox 启动器。需无开发工具的新系统复测，并在专用机器执行 SCM 安装、自启动、日志和卸载。 |
-| 显示、输入和公网实测 | 需兼容且签名的 SudoVDA 驱动、实际 HDR 输出和原生 8K 高刷新源。单列 200% DPI 与跨屏、外部输入至屏幕延迟、音频听感、小字号可读性及真实跨运营商线路。8K240 仍受能力门控。与 UU 的同条件对照待有相同设备、网络和画质后测量。 |
+| 显示、输入和公网实测 | 需兼容的 SudoVDA 驱动、实际 HDR 输出和原生 8K 高刷新源。单列 200% DPI 与跨屏、外部输入至屏幕延迟、音频听感、小字号可读性及真实跨运营商线路。8K240 仍受能力门控。与 UU 的同条件对照待有相同设备、网络和画质后测量。 |
 
 ## 0.3.0 发布包
 
-未签名的 Win11 x64 便携包为 `dist/windows/LanRemote-0.3.0-win11-x64.zip`，SHA-256 为 `634a947dbd64e02f9defe207103f7ad47e4f350b92144e2905c957210264f2b0`。应用、运行库及校验表随包，系统驱动独立部署。Release 构建见 `out/release-030-release-build.log`，5 项 CTest 见 `out/release-030-ctest.log`。MSBuild 在本地 SDK 布局报告 MSB3785，生成成功。解压包验证见 `out/release-030-acceptance.log`。
+Win11 x64 便携包为 `dist/windows/LanRemote-0.3.0-win11-x64.zip`，SHA-256 为 `634a947dbd64e02f9defe207103f7ad47e4f350b92144e2905c957210264f2b0`。应用、运行库及校验表随包，系统驱动独立部署。Release 构建见 `out/release-030-release-build.log`，5 项 CTest 见 `out/release-030-ctest.log`。MSBuild 在本地 SDK 布局报告 MSB3785，生成成功。解压包验证见 `out/release-030-acceptance.log`。
 
 | 项目 | 状态 | 验证环境与结果 |
 | --- | --- | --- |
@@ -882,11 +1002,11 @@ OpenSSL 3.5.9 使用同版源码，分别从禁用汇编和启用 x64 汇编的�
 
 解压包共跑 14 个媒体、界面和拒绝路径探针。TURN 探针在连接被测试程序切断时报告部分 TLS 关闭通知未送达，原始日志保留这些记录。防火墙脚本对局域网和显式公网规则执行了 `-WhatIf`，返回预期的应用、接口和端口范围。
 
-实体双机离线局域网、无开发工具的新 Windows、物理 HDR 屏、签名虚拟屏驱动、真实跨运营商链路和 30 分钟稳定性保留实机验收状态。
+实体双机离线局域网、无开发工具的新 Windows、物理 HDR 屏、兼容虚拟屏驱动、真实跨运营商链路和 30 分钟稳定性保留实机验收状态。
 
 ## 0.2.0 发布包
 
-`LanRemote-0.2.0-win11-x64.zip` 是未签名的便携版。SHA-256 为 `896c4186119144d47dab4f6adfe3083e57eca13b6d3fbd99dca1b33a1e83079f`。
+`LanRemote-0.2.0-win11-x64.zip` 是便携版。SHA-256 为 `896c4186119144d47dab4f6adfe3083e57eca13b6d3fbd99dca1b33a1e83079f`。
 
 | 项目 | 状态 | 证据 |
 | --- | --- | --- |

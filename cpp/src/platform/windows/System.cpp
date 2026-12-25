@@ -11,7 +11,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
+#include <mutex>
 #include <span>
+#include <utility>
+#include <vector>
 
 namespace lr::windows
 {
@@ -364,6 +368,345 @@ namespace lr::windows
         CachedResult.store(Active, std::memory_order_relaxed);
         CachedTick.store(NowTick, std::memory_order_relaxed);
         return Active;
+    }
+
+    ScopedSleepInhibitor::ScopedSleepInhibitor(bool Enable, bool KeepDisplayOn) noexcept
+    {
+        if (!Enable)
+        {
+            return;
+        }
+        REASON_CONTEXT Context{};
+        Context.Version = POWER_REQUEST_CONTEXT_VERSION;
+        Context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        Context.Reason.SimpleReasonString = const_cast<wchar_t*>(
+            KeepDisplayOn ? L"PaperKite active remote desktop session"
+                          : L"PaperKite unattended remote access");
+        HANDLE Req = PowerCreateRequest(&Context);
+        if (Req != INVALID_HANDLE_VALUE && Req != nullptr)
+        {
+            const BOOL SysOk = PowerSetRequest(Req, PowerRequestSystemRequired);
+            const BOOL DispOk = !KeepDisplayOn || PowerSetRequest(Req, PowerRequestDisplayRequired);
+            if (SysOk && DispOk)
+            {
+                PowerRequest_ = Req;
+                KeepDisplayOn_ = KeepDisplayOn;
+                Active_ = true;
+                return;
+            }
+            if (DispOk && KeepDisplayOn)
+            {
+                (void)PowerClearRequest(Req, PowerRequestDisplayRequired);
+            }
+            if (SysOk)
+            {
+                (void)PowerClearRequest(Req, PowerRequestSystemRequired);
+            }
+            CloseHandle(Req);
+        }
+        const DWORD Flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED |
+            (KeepDisplayOn ? ES_DISPLAY_REQUIRED : 0u);
+        Active_ = SetThreadExecutionState(Flags) != 0;
+        KeepDisplayOn_ = Active_ && KeepDisplayOn;
+    }
+
+    void ScopedSleepInhibitor::Release() noexcept
+    {
+        if (PowerRequest_ != nullptr)
+        {
+            auto* Req = static_cast<HANDLE>(PowerRequest_);
+            if (KeepDisplayOn_)
+            {
+                (void)PowerClearRequest(Req, PowerRequestDisplayRequired);
+            }
+            (void)PowerClearRequest(Req, PowerRequestSystemRequired);
+            CloseHandle(Req);
+            PowerRequest_ = nullptr;
+        }
+        else if (Active_)
+        {
+            (void)SetThreadExecutionState(ES_CONTINUOUS);
+        }
+        KeepDisplayOn_ = false;
+        Active_ = false;
+    }
+
+    ScopedSleepInhibitor::~ScopedSleepInhibitor() noexcept
+    {
+        Release();
+    }
+
+    ScopedSleepInhibitor::ScopedSleepInhibitor(ScopedSleepInhibitor&& Other) noexcept
+        : PowerRequest_(std::exchange(Other.PowerRequest_, nullptr)),
+          KeepDisplayOn_(std::exchange(Other.KeepDisplayOn_, false)),
+          Active_(std::exchange(Other.Active_, false))
+    {
+    }
+
+    ScopedSleepInhibitor& ScopedSleepInhibitor::operator=(ScopedSleepInhibitor&& Other) noexcept
+    {
+        if (this != &Other)
+        {
+            Release();
+            PowerRequest_ = std::exchange(Other.PowerRequest_, nullptr);
+            KeepDisplayOn_ = std::exchange(Other.KeepDisplayOn_, false);
+            Active_ = std::exchange(Other.Active_, false);
+        }
+        return *this;
+    }
+
+    namespace
+    {
+        constexpr std::array<DWORD, 14> StandardCursorIds{{
+            32512u, // OCR_NORMAL (IDC_ARROW)
+            32513u, // OCR_IBEAM
+            32514u, // OCR_WAIT
+            32515u, // OCR_CROSS
+            32516u, // OCR_UP
+            32642u, // OCR_SIZENWSE
+            32643u, // OCR_SIZENESW
+            32644u, // OCR_SIZEWE
+            32645u, // OCR_SIZENS
+            32646u, // OCR_SIZEALL
+            32648u, // OCR_NO
+            32649u, // OCR_HAND
+            32650u, // OCR_APPSTARTING
+            32651u, // OCR_HELP
+        }};
+
+        std::atomic<int> HiddenCursorGuardCount{0};
+        std::once_flag CursorExitHookOnce;
+
+        [[nodiscard]] auto IsLocalSystem() noexcept -> bool
+        {
+            HANDLE Token = nullptr;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+            {
+                return false;
+            }
+            std::uint8_t Buffer[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)]{};
+            DWORD Needed = 0;
+            const bool Ok = GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Needed) != FALSE;
+            CloseHandle(Token);
+            if (!Ok)
+            {
+                return false;
+            }
+            const auto* Info = reinterpret_cast<const TOKEN_USER*>(Buffer);
+            return Info->User.Sid && IsWellKnownSid(Info->User.Sid, WinLocalSystemSid) != FALSE;
+        }
+
+        void RestoreActiveUserSystemCursors() noexcept
+        {
+            if (IsLocalSystem())
+            {
+                HMODULE Wts = LoadLibraryExW(L"wtsapi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (Wts)
+                {
+                    using WtsQueryUserTokenFn = BOOL(WINAPI*)(DWORD, PHANDLE);
+                    const auto QueryUserToken = reinterpret_cast<WtsQueryUserTokenFn>(
+                        GetProcAddress(Wts, "WTSQueryUserToken"));
+                    const DWORD SessionId = WTSGetActiveConsoleSessionId();
+                    if (QueryUserToken && SessionId != 0xFFFFFFFFu)
+                    {
+                        HANDLE UserToken = nullptr;
+                        if (QueryUserToken(SessionId, &UserToken) && UserToken)
+                        {
+                            if (ImpersonateLoggedOnUser(UserToken))
+                            {
+                                (void)SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0);
+                                (void)RevertToSelf();
+                                CloseHandle(UserToken);
+                                FreeLibrary(Wts);
+                                return;
+                            }
+                            CloseHandle(UserToken);
+                        }
+                    }
+                    FreeLibrary(Wts);
+                }
+            }
+            (void)SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0);
+        }
+
+        void RestoreCursorsOnProcessExit() noexcept
+        {
+            if (HiddenCursorGuardCount.load(std::memory_order_acquire) > 0)
+            {
+                RestoreActiveUserSystemCursors();
+            }
+        }
+
+        [[nodiscard]] auto MakeTransparentCursor() noexcept -> HCURSOR
+        {
+            int W = GetSystemMetrics(SM_CXCURSOR);
+            int H = GetSystemMetrics(SM_CYCURSOR);
+            if (W <= 0 || W > 64 || (W % 8) != 0)
+            {
+                W = 32;
+            }
+            if (H <= 0 || H > 64)
+            {
+                H = 32;
+            }
+            const std::size_t Bytes = static_cast<std::size_t>(W / 8) * static_cast<std::size_t>(H);
+            std::vector<BYTE> AndMask(Bytes, 0xFFu);
+            std::vector<BYTE> XorMask(Bytes, 0x00u);
+            return CreateCursor(nullptr, 0, 0, W, H, AndMask.data(), XorMask.data());
+        }
+    } // namespace
+
+    auto RecoverHiddenHostCursors(const std::filesystem::path& SentinelPath) noexcept -> void
+    {
+        std::error_code Ec;
+        if (SentinelPath.empty() || !std::filesystem::exists(SentinelPath, Ec) || Ec)
+        {
+            return;
+        }
+        RestoreActiveUserSystemCursors();
+        (void)std::filesystem::remove(SentinelPath, Ec);
+    }
+
+    ScopedHostCursorHider::ScopedHostCursorHider(std::filesystem::path SentinelPath) noexcept
+        : SentinelPath_(std::move(SentinelPath))
+    {
+    }
+
+    ScopedHostCursorHider::~ScopedHostCursorHider() noexcept
+    {
+        Restore();
+    }
+
+    ScopedHostCursorHider::ScopedHostCursorHider(ScopedHostCursorHider&& Other) noexcept
+        : SentinelPath_(std::move(Other.SentinelPath_)),
+          Hidden_(std::exchange(Other.Hidden_, false))
+    {
+    }
+
+    ScopedHostCursorHider& ScopedHostCursorHider::operator=(ScopedHostCursorHider&& Other) noexcept
+    {
+        if (this != &Other)
+        {
+            Restore();
+            SentinelPath_ = std::move(Other.SentinelPath_);
+            Hidden_ = std::exchange(Other.Hidden_, false);
+        }
+        return *this;
+    }
+
+    auto ScopedHostCursorHider::SetHidden(bool Hide) noexcept -> bool
+    {
+        if (Hide == Hidden_)
+        {
+            return true;
+        }
+        if (!Hide)
+        {
+            Restore();
+            return true;
+        }
+        if (!UserDesktopActive())
+        {
+            return false;
+        }
+        if (!SentinelPath_.empty())
+        {
+            HANDLE Flag = CreateFileW(SentinelPath_.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (Flag != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(Flag);
+            }
+        }
+        bool AnyReplaced = false;
+        for (std::size_t I = 0; I < StandardCursorIds.size(); ++I)
+        {
+            HCURSOR Blank = MakeTransparentCursor();
+            if (!Blank)
+            {
+                continue;
+            }
+            if (SetSystemCursor(Blank, StandardCursorIds[I]))
+            {
+                AnyReplaced = true;
+            }
+            else
+            {
+                DestroyCursor(Blank);
+            }
+        }
+        if (!AnyReplaced)
+        {
+            std::error_code Ec;
+            if (!SentinelPath_.empty())
+            {
+                (void)std::filesystem::remove(SentinelPath_, Ec);
+            }
+            return false;
+        }
+        std::call_once(CursorExitHookOnce, [] { (void)std::atexit(RestoreCursorsOnProcessExit); });
+        HiddenCursorGuardCount.fetch_add(1, std::memory_order_acq_rel);
+        Hidden_ = true;
+        return true;
+    }
+
+    void ScopedHostCursorHider::Restore() noexcept
+    {
+        if (!Hidden_)
+        {
+            return;
+        }
+        Hidden_ = false;
+        HiddenCursorGuardCount.fetch_sub(1, std::memory_order_acq_rel);
+        RestoreActiveUserSystemCursors();
+        std::error_code Ec;
+        if (!SentinelPath_.empty())
+        {
+            (void)std::filesystem::remove(SentinelPath_, Ec);
+        }
+    }
+
+    auto SetPortableAutoStart(bool Enabled, const std::filesystem::path& Executable)
+        -> bool
+    {
+        constexpr wchar_t SubKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        constexpr wchar_t ValueName[] = L"PaperKitePortable";
+        HKEY Key = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, SubKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &Key,
+                nullptr) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+        LSTATUS Status = ERROR_SUCCESS;
+        if (Enabled)
+        {
+            const std::wstring Cmd = L"\"" + Executable.wstring() + L"\" --auto-run";
+            Status = RegSetValueExW(Key, ValueName, 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(Cmd.c_str()),
+                static_cast<DWORD>((Cmd.size() + 1) * sizeof(wchar_t)));
+        }
+        else
+        {
+            Status = RegDeleteValueW(Key, ValueName);
+            if (Status == ERROR_FILE_NOT_FOUND)
+            {
+                Status = ERROR_SUCCESS;
+            }
+        }
+        RegCloseKey(Key);
+        return Status == ERROR_SUCCESS;
+    }
+
+    auto QueryPortableAutoStart()
+        -> bool
+    {
+        constexpr wchar_t SubKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        constexpr wchar_t ValueName[] = L"PaperKitePortable";
+        DWORD Type = 0;
+        DWORD Size = 0;
+        return RegGetValueW(HKEY_CURRENT_USER, SubKey, ValueName, RRF_RT_REG_SZ, &Type, nullptr,
+                   &Size) == ERROR_SUCCESS &&
+            Size > sizeof(wchar_t);
     }
 
 } // namespace lr::windows

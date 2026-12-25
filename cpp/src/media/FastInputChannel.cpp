@@ -1,4 +1,5 @@
 #include <media/FastInputChannel.hpp>
+#include <media/LatencyLab.hpp>
 #include "FastInputCodec.hpp"
 #include "FastInputWorker.hpp"
 #include "Sequence.hpp"
@@ -71,6 +72,21 @@ namespace lr::media
             Launch(shared_from_this(), true);
         }
 
+        auto FlushExpiredPendingMotion(Clock::time_point Now) -> void
+        {
+            if (!PendingMotion_ || Now - PendingMotion_->ArrivedAt < std::chrono::milliseconds(120))
+            {
+                return;
+            }
+            const auto Queued = *PendingMotion_;
+            PendingMotion_.reset();
+            PacketsAccepted_.fetch_add(1, std::memory_order_relaxed);
+            if (OnInput_)
+            {
+                OnInput_(Queued.Event, Queued.DisplayId);
+            }
+        }
+
         auto CursorLoop() -> asio::awaitable<void>
         {
             while (!Stopped())
@@ -78,6 +94,9 @@ namespace lr::media
                 CursorTimer_.expires_after(std::chrono::milliseconds(4));
                 auto [Ec] = co_await CursorTimer_.async_wait(asio::as_tuple(asio::use_awaitable));
                 if (Ec || Stopped())
+                    break;
+                FlushExpiredPendingMotion(Clock::now());
+                if (Stopped())
                     break;
                 const auto Shape = detail::QueryHostCursorShape();
                 if (Shape != LastCursorShape_)
@@ -117,6 +136,10 @@ namespace lr::media
                 {
                     return;
                 }
+                const auto Now = Clock::now();
+                FlushExpiredPendingMotion(Now);
+                if (Stopped())
+                    return;
                 // 在同一执行器上接收和更新地址。未收到有效数据之前没有光标观察者。
                 if (!std::exchange(LastClient_, From))
                     asio::co_spawn(Io_, CursorLoop(), asio::detached);
@@ -141,6 +164,7 @@ namespace lr::media
                 if (Kind == detail::FastKindReliableInput)
                 {
                     std::array<std::uint8_t, 10> AckPayload{};
+                    LastCursorShape_ = detail::QueryHostCursorShape();
                     AckPayload[0] = static_cast<std::uint8_t>(LastCursorShape_);
                     AckPayload[1] = 1;
                     const auto Ack = detail::BuildFastPacket(detail::FastKindReliableAck, Seq, TsUs,
@@ -150,6 +174,10 @@ namespace lr::media
                     if (!Reliable.Accept(Seq))
                     {
                         return;
+                    }
+                    if (HighestReliableSeq_ == 0 || detail::NewerSequence(Seq, HighestReliableSeq_))
+                    {
+                        HighestReliableSeq_ = Seq;
                     }
                     if (Buf[19] == static_cast<std::uint8_t>(InputKind::Move))
                     {
@@ -166,10 +194,34 @@ namespace lr::media
                     }
                     if (const auto Event = DecodeInput(std::span<const std::uint8_t>(Buf.data() + 14, 5)))
                     {
+                        if (LatencyLab().Enabled())
+                        {
+                            LatencyLab().Record(LatencyStage::T2HostCallback, Seq, DisplayId,
+                                static_cast<std::uint32_t>(Event->Kind));
+                        }
                         PacketsAccepted_.fetch_add(1, std::memory_order_relaxed);
                         if (OnInput_)
                         {
                             OnInput_(*Event, DisplayId);
+                            if (Stopped())
+                                return;
+                        }
+                    }
+                    if (PendingMotion_)
+                    {
+                        if (PendingMotion_->Epoch == HighestReliableSeq_)
+                        {
+                            const auto Queued = *PendingMotion_;
+                            PendingMotion_.reset();
+                            PacketsAccepted_.fetch_add(1, std::memory_order_relaxed);
+                            if (OnInput_)
+                            {
+                                OnInput_(Queued.Event, Queued.DisplayId);
+                            }
+                        }
+                        else if (detail::NewerSequence(HighestReliableSeq_, PendingMotion_->Epoch))
+                        {
+                            PendingMotion_.reset();
                         }
                     }
                     return;
@@ -193,6 +245,23 @@ namespace lr::media
                             return;
                         }
                         LastMove = Seq;
+                    }
+                    if (Event->Kind == InputKind::Move && Bytes >= detail::FastPacketSize &&
+                        Buf[19] == 0xEEu)
+                    {
+                        const std::uint32_t MoveEpoch = lr::detail::ReadBe32(Buf.data() + 20);
+                        if (HighestReliableSeq_ != 0 &&
+                            detail::NewerSequence(HighestReliableSeq_, MoveEpoch))
+                        {
+                            return;
+                        }
+                        if (MoveEpoch != 0 && MoveEpoch != HighestReliableSeq_ &&
+                            (HighestReliableSeq_ == 0 ||
+                                detail::NewerSequence(MoveEpoch, HighestReliableSeq_)))
+                        {
+                            PendingMotion_ = QueuedMotion{MoveEpoch, *Event, DisplayId, Now};
+                            return;
+                        }
                     }
                     PacketsAccepted_.fetch_add(1, std::memory_order_relaxed);
                     if (OnInput_)
@@ -269,9 +338,19 @@ namespace lr::media
             Join();
         }
 
+        struct QueuedMotion
+        {
+            std::uint32_t Epoch = 0;
+            Input Event{};
+            std::uint16_t DisplayId = 0;
+            Clock::time_point ArrivedAt{};
+        };
+
         asio::steady_timer CursorTimer_;
         InputCallback OnInput_;
         std::optional<udp::endpoint> LastClient_;
+        std::uint32_t HighestReliableSeq_ = 0;
+        std::optional<QueuedMotion> PendingMotion_;
         CursorShapeId LastCursorShape_ = CursorShapeId::Arrow;
         std::uint32_t CursorSeq_ = 0;
         mutable std::mutex MetaMutex_;

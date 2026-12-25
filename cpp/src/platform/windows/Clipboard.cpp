@@ -23,8 +23,20 @@ namespace lr::windows
 
         struct ClipboardAccess
         {
-            explicit ClipboardAccess(void* Owner) : Open(OpenClipboard(static_cast<HWND>(Owner)) != FALSE)
+            explicit ClipboardAccess(void* Owner)
             {
+                for (int Attempt = 0; Attempt < 8; ++Attempt)
+                {
+                    if (OpenClipboard(static_cast<HWND>(Owner)) != FALSE)
+                    {
+                        Open = true;
+                        return;
+                    }
+                    if (Attempt + 1 < 8)
+                    {
+                        Sleep(8);
+                    }
+                }
             }
 
             ~ClipboardAccess()
@@ -33,7 +45,7 @@ namespace lr::windows
                     CloseClipboard();
             }
 
-            bool Open;
+            bool Open = false;
         };
 
         struct ComScope
@@ -464,23 +476,102 @@ namespace lr::windows
             }
         }
         const auto Bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
-        if (!Bitmap)
-        {
-            return {};
-        }
         ComScope Com;
         const auto Factory = CreateWicFactory();
         if (!Factory)
         {
             return {};
         }
-        ComPtr<IWICBitmap> Source;
-        if (FAILED(Factory->CreateBitmapFromHBITMAP(Bitmap, nullptr, WICBitmapIgnoreAlpha,
-                Source.GetAddressOf())))
+        if (Bitmap)
         {
-            return {};
+            ComPtr<IWICBitmap> Source;
+            if (SUCCEEDED(Factory->CreateBitmapFromHBITMAP(Bitmap, nullptr, WICBitmapIgnoreAlpha,
+                    Source.GetAddressOf())))
+            {
+                if (auto Encoded = EncodeWicSourceToPng(Factory.Get(), Source.Get(), MaxBytes);
+                    !Encoded.empty())
+                {
+                    return Encoded;
+                }
+            }
         }
-        return EncodeWicSourceToPng(Factory.Get(), Source.Get(), MaxBytes);
+        // 回退读取 CF_DIBV5 / CF_DIB（兼容 Win+V 历史记录、浏览器及聊天软件仅提供 DIB 的截图）。
+        for (const UINT DibFormat : {static_cast<UINT>(CF_DIBV5), static_cast<UINT>(CF_DIB)})
+        {
+            if (!IsClipboardFormatAvailable(DibFormat))
+            {
+                continue;
+            }
+            const auto Handle = GetClipboardData(DibFormat);
+            if (!Handle)
+            {
+                continue;
+            }
+            const auto TotalSize = GlobalSize(Handle);
+            if (TotalSize < sizeof(BITMAPINFOHEADER))
+            {
+                continue;
+            }
+            const auto* Raw = static_cast<const std::uint8_t*>(GlobalLock(Handle));
+            if (!Raw)
+            {
+                continue;
+            }
+            struct UnlockGuard
+            {
+                HGLOBAL Mem;
+                ~UnlockGuard() { GlobalUnlock(Mem); }
+            } Unlock{Handle};
+
+            BITMAPINFOHEADER Header{};
+            std::memcpy(&Header, Raw, sizeof(Header));
+            if (Header.biSize < sizeof(BITMAPINFOHEADER) || Header.biSize > TotalSize ||
+                Header.biWidth <= 0 || Header.biWidth > 16384 || Header.biHeight == 0 ||
+                std::abs(Header.biHeight) > 16384)
+            {
+                continue;
+            }
+            std::size_t PaletteBytes = 0;
+            if (Header.biBitCount <= 8)
+            {
+                const std::size_t Colors = Header.biClrUsed ? Header.biClrUsed : (1ull << Header.biBitCount);
+                PaletteBytes = Colors * sizeof(RGBQUAD);
+            }
+            else if (Header.biCompression == BI_BITFIELDS && Header.biSize == sizeof(BITMAPINFOHEADER))
+            {
+                PaletteBytes = 3u * sizeof(DWORD);
+            }
+            const std::size_t PixelOffset = static_cast<std::size_t>(Header.biSize) + PaletteBytes;
+            if (PixelOffset >= TotalSize)
+            {
+                continue;
+            }
+            HDC ScreenDc = GetDC(nullptr);
+            if (!ScreenDc)
+            {
+                continue;
+            }
+            HBITMAP DibBmp = CreateDIBitmap(ScreenDc, &Header, CBM_INIT, Raw + PixelOffset,
+                reinterpret_cast<const BITMAPINFO*>(Raw), DIB_RGB_COLORS);
+            ReleaseDC(nullptr, ScreenDc);
+            if (!DibBmp)
+            {
+                continue;
+            }
+            ComPtr<IWICBitmap> Source;
+            const HRESULT Hr = Factory->CreateBitmapFromHBITMAP(
+                DibBmp, nullptr, WICBitmapIgnoreAlpha, Source.GetAddressOf());
+            DeleteObject(DibBmp);
+            if (SUCCEEDED(Hr))
+            {
+                if (auto Encoded = EncodeWicSourceToPng(Factory.Get(), Source.Get(), MaxBytes);
+                    !Encoded.empty())
+                {
+                    return Encoded;
+                }
+            }
+        }
+        return {};
     }
 
     auto WriteImageClipboardPng(void* Window, std::span<const std::uint8_t> PngBytes)

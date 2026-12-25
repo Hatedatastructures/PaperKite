@@ -1,5 +1,7 @@
 #include <media/Endpoint.hpp>
+#include <media/LatencyLab.hpp>
 #include <media/detail/EncoderControl.hpp>
+#include <media/detail/PrewarmPool.hpp>
 #include <media/detail/EndpointState.hpp>
 #include <media/detail/GstHelpers.hpp>
 
@@ -55,6 +57,12 @@ namespace lr::media
         try
         {
             auto Result = std::make_shared<ReceiverDevice>();
+            if (auto Warm = detail::MediaPrewarmPool::Shared().TakeD3d11Device())
+            {
+                std::scoped_lock Guard(Result->Mutex);
+                Result->Device = std::move(Warm);
+                return Result;
+            }
             boost::asio::post(AsyncRuntime::Shared().ComputePool(), [Weak = std::weak_ptr(Result), Video]
                 {
                     if (Weak.expired())
@@ -142,6 +150,14 @@ namespace lr::media
                 gst_object_unref(Elem);
             }
         }
+        {
+            std::scoped_lock Guard(JitterMutex);
+            if (JitterBuffer)
+            {
+                gst_object_unref(JitterBuffer);
+                JitterBuffer = nullptr;
+            }
+        }
     }
 
     auto Endpoint::EndpointState::WatchCodec(GstElement* Target, const char* PadName)
@@ -163,6 +179,12 @@ namespace lr::media
                 if (Self.CodecFrames.fetch_add(1, std::memory_order_relaxed) == 0 && !Self.Options.Sending)
                 {
                     MarkFirst(Self.DecodeTick);
+                }
+                if (LatencyLab().Enabled())
+                {
+                    LatencyLab().Record(
+                        Self.Options.Sending ? LatencyStage::T5EncodeOut : LatencyStage::T8DecodeOut,
+                        Self.CodecFrames.load(std::memory_order_relaxed));
                 }
                 return GST_PAD_PROBE_OK;
             },
@@ -201,6 +223,11 @@ namespace lr::media
 #endif
                 MarkFirst(Self.CaptureTick);
                 Self.CaptureFrames.Publish(Self.PendingCaptureSize);
+                if (LatencyLab().Enabled())
+                {
+                    LatencyLab().Record(LatencyStage::T4EncodeIn,
+                        Self.CaptureFrames.Read().Frames);
+                }
 #ifdef _WIN32
                 if (!Self.NativeCapture)
                 {
@@ -218,6 +245,42 @@ namespace lr::media
                 }
                 if (Self.Options.TestPattern && Self.Options.TestPixels &&
                     !Self.PaintTestFrame(GST_PAD_PROBE_INFO_BUFFER(Info))) return GST_PAD_PROBE_DROP;
+                if (Self.NativeCapture && Self.Nvenc && !Self.Options.TestPattern && Self.MediaElement &&
+                    Self.Options.Video.Chroma != VideoChroma::Yuv444)
+                {
+                    auto* CaptureBuf = GST_PAD_PROBE_INFO_BUFFER(Info);
+                    const auto Offset = CaptureBuf ? GST_BUFFER_OFFSET(CaptureBuf) : GST_BUFFER_OFFSET_NONE;
+                    const auto Now = Clock::now();
+                    if (Offset != GST_BUFFER_OFFSET_NONE && Offset != Self.LastMotionOffset)
+                    {
+                        Self.LastMotionOffset = Offset;
+                        Self.LastMotionFrame = Now;
+                        if (Self.MotionBurstFrames < 64u)
+                        {
+                            ++Self.MotionBurstFrames;
+                        }
+                        if (Self.MotionBurstFrames >= 24u)
+                        {
+                            Self.PendingIdleRefine = true;
+                        }
+                    }
+                    else if (Self.PendingIdleRefine &&
+                        Now - Self.LastMotionFrame >= std::chrono::milliseconds(500))
+                    {
+                        Self.PendingIdleRefine = false;
+                        Self.MotionBurstFrames = 0;
+                        // 正常/局域网码率已由 two-pass-quarter + TAQ + 三段式 P 帧静止收细覆盖；
+                        // 仅在 <=6 Mbps 低码率且冷却满 8s 时补发 1 帧关键帧，杜绝局域网微突发与掉帧风暴。
+                        const bool LowBitrate = Self.TargetKbps.load(std::memory_order_relaxed) <= 6000u;
+                        const bool CooldownReady = Self.LastIdleRefine == Clock::time_point{} ||
+                            Now - Self.LastIdleRefine >= std::chrono::milliseconds(8000);
+                        if (LowBitrate && CooldownReady && (!Self.Damage.Regions || Self.Damage.Sequence == 0))
+                        {
+                            Self.LastIdleRefine = Now;
+                            (void)detail::SendDownstreamForceKeyUnit(Self.MediaElement, 0);
+                        }
+                    }
+                }
                 if (Self.Damage.Enabled && Self.FilterCapture(GST_PAD_PROBE_INFO_BUFFER(Info)))
                     return GST_PAD_PROBE_DROP;
 #endif
@@ -245,6 +308,12 @@ namespace lr::media
                     if (!Self.RtpBytes.fetch_add(Length, std::memory_order_relaxed))
                     {
                         MarkFirst(Self.RtpTick);
+                    }
+                    if (LatencyLab().Enabled())
+                    {
+                        LatencyLab().Record(
+                            Self.Options.Sending ? LatencyStage::T6PacketSend : LatencyStage::T7PacketRecv,
+                            Self.Frames.Read().Frames, 0, static_cast<std::uint32_t>(Length));
                     }
                     return GST_PAD_PROBE_OK;
                 },
@@ -330,6 +399,7 @@ namespace lr::media
 #endif
         auto Plan = detail::BuildSenderChainPlan(Options, CanChange);
         BitrateInBps = Plan.BitrateInBps;
+        Nvenc = Plan.Nvenc;
         Backend = std::move(Plan.Backend);
         Video = detail::ParseBin(Plan.Chain);
         gst_bin_add(GST_BIN(Pipeline), Video);
@@ -338,6 +408,20 @@ namespace lr::media
         detail::ConfigureLowLatencyEncoderProperties(Encoder.get(), Options, Plan);
         const auto Capture = detail::BinElement(Video, "capture");
 #ifdef _WIN32
+        if (auto Warm = detail::MediaPrewarmPool::Shared().TakeD3d11Device())
+        {
+            const auto EncAdapter = detail::QueryAdapterLuid(Encoder.get());
+            gint64 WarmLuid = 0;
+            g_object_get(Warm.get(), "adapter-luid", &WarmLuid, nullptr);
+            if (!EncAdapter || *EncAdapter == WarmLuid)
+            {
+                if (auto* Context = gst_d3d11_context_new(Warm.get()))
+                {
+                    gst_element_set_context(Pipeline, Context);
+                    gst_context_unref(Context);
+                }
+            }
+        }
         Damage.EncodedSize = (Options.Video.MaxWidth << 16) | Options.Video.MaxHeight;
         Damage.TargetFps = Options.Video.Fps;
         const auto EncoderPad = detail::StaticPad(Encoder.get(), "src");
@@ -521,7 +605,13 @@ namespace lr::media
     {
     }
 
-    Endpoint::~Endpoint() = default;
+    Endpoint::~Endpoint()
+    {
+        if (LatencyLab().Enabled())
+        {
+            (void)FlushLatencyLabCsvFromEnv();
+        }
+    }
 
     void Endpoint::Start()
     {
@@ -647,7 +737,8 @@ namespace lr::media
                 auto Next = S.Options.Video;
                 Next.MaxWidth = CleanW;
                 Next.MaxHeight = CleanH;
-                (void)detail::ApplyCapsFilter(S.Video, "video_format", detail::RawD3d11VideoCaps(Next));
+                (void)detail::ApplyCapsFilter(
+                    S.Video, "video_format", detail::RawD3d11VideoCaps(Next, S.Nvenc));
                 S.Options.Video.MaxWidth = CleanW;
                 S.Options.Video.MaxHeight = CleanH;
             }
@@ -657,7 +748,7 @@ namespace lr::media
                 // 切屏失败时立即回滚 video_format 与 Options.Video，防止活流分辨率失配。
                 S.Options.Video = PrevVideo;
                 (void)detail::ApplyCapsFilter(
-                    S.Video, "video_format", detail::RawD3d11VideoCaps(PrevVideo));
+                    S.Video, "video_format", detail::RawD3d11VideoCaps(PrevVideo, S.Nvenc));
             }
         }
         if (!Switched)
@@ -724,7 +815,7 @@ namespace lr::media
             MediaState.Damage.EncodedSize = (Format.Width << 16) | Format.Height;
             // The software path downloads and converts the texture before the encoder.
             if (!detail::ApplyCapsFilter(
-                    MediaState.Video, "video_format", detail::RawD3d11VideoCaps(Next), true))
+                    MediaState.Video, "video_format", detail::RawD3d11VideoCaps(Next, MediaState.Nvenc), true))
             {
                 return false;
             }
@@ -814,17 +905,25 @@ namespace lr::media
         }
     }
 
-    void Endpoint::SetStreamPerformance(bool FullFps, bool)
+    void Endpoint::SetStreamPerformance(bool FullFps, bool FullBitrate)
     {
         if (!State)
         {
             return;
         }
         State->FullFps.store(FullFps, std::memory_order_release);
-        State->FullBitrate.store(false, std::memory_order_release);
+        State->FullBitrate.store(FullBitrate, std::memory_order_release);
         if (State->NativeCapture)
         {
             State->NativeCapture->SetConstantFps(FullFps);
+        }
+    }
+
+    void Endpoint::NotifyInputActivity() noexcept
+    {
+        if (State && !State->Stopping.load(std::memory_order_relaxed) && State->NativeCapture)
+        {
+            State->NativeCapture->NotifyInputActivity();
         }
     }
 
@@ -842,6 +941,14 @@ namespace lr::media
         if (State->Sink && GST_IS_VIDEO_OVERLAY(State->Sink))
         {
             gst_video_overlay_expose(GST_VIDEO_OVERLAY(State->Sink));
+        }
+    }
+
+    void Endpoint::SetZoomOneToOne(bool Enabled)
+    {
+        if (State && State->NativePresenter)
+        {
+            State->NativePresenter->SetZoomOneToOne(Enabled);
         }
     }
 #endif
@@ -936,6 +1043,36 @@ namespace lr::media
 #ifdef _WIN32
         if (S.Damage.Regions)
             Result.ActiveFps = std::max(Result.ActiveFps, S.Damage.Activity.Rate(S.FrameTime()));
+        if (S.NativePresenter)
+        {
+            Result.ZeroCopyFrames = S.NativePresenter->ZeroCopyFrames();
+            Result.CrossAdapterCopyFrames = S.NativePresenter->CrossAdapterCopyFrames();
+            Result.LastGpuPresentMs = S.NativePresenter->LastGpuPresentMs();
+        }
+        if (S.Options.Video.Chroma == VideoChroma::Yuv444)
+        {
+            if (S.NativePresenter && Result.ZeroCopyFrames > 0)
+            {
+                Result.ActiveChromaPath = "NVDEC CUDAMemory Y444 -> D3D11 Zero-Copy";
+            }
+            else if (S.Backend.find("nv") != std::string::npos || S.Backend.find("NVIDIA") != std::string::npos)
+            {
+                Result.ActiveChromaPath = "NVDEC Y444 -> d3d11upload";
+            }
+            else
+            {
+                Result.ActiveChromaPath = "SW Y444";
+            }
+        }
+        else
+        {
+            Result.ActiveChromaPath = S.Options.Video.Software ? "SW I420/NV12" : "HW D3D11 NV12/P010";
+        }
+        if (S.Options.Video.Software)
+        {
+            Result.SoftwareFallbackFrames = Video.Frames;
+        }
+        Result.ActiveFecPercent = S.ActiveFecPercent.load(std::memory_order_relaxed);
 #endif
         return Result;
     }

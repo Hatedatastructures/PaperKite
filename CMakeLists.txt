@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(PaperKite VERSION 0.6.63 LANGUAGES CXX)
+project(PaperKite VERSION 0.6.65 LANGUAGES CXX)
 
 include(CTest)
 option(LR_WINDOWS "Build the Windows transport and application support" ${WIN32})
@@ -27,7 +27,8 @@ add_library(lr_core STATIC
     cpp/src/base/Quality.cpp
     cpp/src/base/Authorization.cpp
     cpp/src/base/Fec.cpp
-    cpp/src/base/DirectTransport.cpp)
+    cpp/src/base/DirectTransport.cpp
+    cpp/src/media/LatencyLab.cpp)
 target_include_directories(lr_core PUBLIC cpp/include)
 
 if(LR_WINDOWS AND (NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8))
@@ -107,11 +108,15 @@ if(LR_WINDOWS)
         cpp/src/platform/windows/display/Topology.cpp
         cpp/src/platform/windows/display/ScreenLease.cpp
         cpp/src/platform/windows/display/VirtualDisplay.cpp
+        cpp/src/platform/windows/display/DriverHealth.cpp
+        cpp/src/platform/windows/HostAudioControl.cpp
+        cpp/src/platform/windows/Updater.cpp
+        cpp/src/platform/windows/CrashHandler.cpp
         cpp/src/platform/windows/DevicePreferences.cpp
         cpp/src/platform/windows/Clipboard.cpp)
     target_include_directories(lr_windows PRIVATE cpp/include/platform/windows/detail)
     target_compile_definitions(lr_windows PRIVATE UNICODE _UNICODE)
-    target_link_libraries(lr_windows PUBLIC lr_signaling crypt32 iphlpapi dnsapi ole32 oleaut32 uuid user32 cfgmgr32 shell32 advapi32 windowscodecs)
+    target_link_libraries(lr_windows PUBLIC lr_signaling crypt32 iphlpapi dnsapi ole32 oleaut32 uuid user32 cfgmgr32 shell32 advapi32 windowscodecs wintrust setupapi winhttp dbghelp)
     add_library(lr_desktop STATIC
         cpp/src/platform/windows/desktop/InputInjector.cpp
         cpp/src/platform/windows/desktop/InputWorker.cpp
@@ -136,6 +141,9 @@ if(LR_WINDOWS)
             message(FATAL_ERROR "Set LR_GST_ROOT to the GStreamer MSVC x64 SDK")
         endif()
         add_library(lr_media STATIC
+            cpp/src/media/DeviceCaps.cpp
+            cpp/src/media/CodecQuirks.cpp
+            cpp/src/media/PrewarmPool.cpp
             cpp/src/media/WinThreadPolicy.cpp
             cpp/src/media/EncoderControl.cpp
             cpp/src/media/IceSdp.cpp
@@ -174,7 +182,7 @@ if(LR_WINDOWS)
         target_compile_definitions(lr_dxgi PRIVATE GST_USE_UNSTABLE_API NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
         target_link_libraries(lr_dxgi PUBLIC lr_core d3d11 dxgi user32
             "${LR_GST_gstreamer-1.0}" "${LR_GST_gstvideo-1.0}" "${LR_GST_gstd3d11-1.0}" "${LR_GST_gobject-2.0}")
-        target_link_libraries(lr_media PUBLIC lr_signaling lr_dxgi OpenSSL::Crypto ws2_32 d3dcompiler runtimeobject ole32 uuid winmm)
+        target_link_libraries(lr_media PUBLIC lr_signaling lr_dxgi OpenSSL::Crypto ws2_32 d3dcompiler runtimeobject ole32 uuid winmm gdi32)
         target_compile_definitions(lr_media PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         # 独立解耦的 Windows -> Android 局域网真息屏远控模块（与 lr_runtime 主控核心零耦合）
         add_library(lr_phone_control STATIC
@@ -238,6 +246,8 @@ if(LR_WINDOWS)
         add_executable(PaperKiteReceiverAgent cpp/src/platform/windows/ReceiverAgent.cpp
             cpp/src/platform/windows/ReceiverProfile.cpp)
         target_link_libraries(PaperKiteReceiverAgent PRIVATE lr_runtime lr_installed_receiver wtsapi32)
+        add_executable(paperkite-cli cpp/src/cli/Main.cpp)
+        target_link_libraries(paperkite-cli PRIVATE lr_runtime lr_windows lr_installed_receiver lr_terminal)
     endif()
 endif()
 
@@ -250,6 +260,8 @@ if(LR_LINUX_VIEWER)
         gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0 gstreamer-video-1.0
         gstreamer-webrtc-1.0 gstreamer-sdp-1.0 gstreamer-rtp-1.0)
     add_library(lr_media STATIC
+        cpp/src/media/DeviceCaps.cpp
+        cpp/src/media/CodecQuirks.cpp
         cpp/src/media/EncoderControl.cpp
         cpp/src/media/IceSdp.cpp
         cpp/src/media/MediaCaps.cpp

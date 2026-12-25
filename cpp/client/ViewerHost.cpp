@@ -23,13 +23,13 @@ namespace
         switch (Result)
         {
         case lr::ClipboardResult::Success:
-            return L"已同步剪贴板文本";
+            return L"已同步剪贴板";
         case lr::ClipboardResult::Denied:
             return L"请在被控端允许本次会话的剪贴板";
         case lr::ClipboardResult::Empty:
-            return L"剪贴板中没有文本";
+            return L"剪贴板为空";
         case lr::ClipboardResult::TooLarge:
-            return L"剪贴板文本超过 16 KiB";
+            return L"剪贴板内容超出上限（大文件请拖入窗口传输）";
         default:
             return L"暂时无法访问剪贴板";
         }
@@ -89,6 +89,14 @@ auto WorkspaceBridge::State::ApplyTrueColor(bool Enabled)
     if (Enabled && Video.Codec == lr::VideoCodec::Av1)
     {
         Video.Codec = lr::VideoCodec::Hevc;
+    }
+    try
+    {
+        DefaultQuality_.Chroma = Video.Chroma;
+        win::SaveQuality(Profile_ / L"video-settings.txt", DefaultQuality_, &DefaultPolicy_);
+    }
+    catch (const std::exception&)
+    {
     }
     Service_->ChangeQuality(Video, Generation_, Policy);
 }
@@ -219,6 +227,13 @@ auto WorkspaceBridge::State::CommonViewerCallbacks()
                 }
             });
     };
+    Callbacks.ClipboardChanged = [this]()
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->NotifyClipboardChanged(Gen);
+        }
+    };
     Callbacks.MuteAudio = [this](bool Muted)
     {
         PostWorkspaceTask(
@@ -302,6 +317,45 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
             Service_->ExposeVideo(Gen, Display);
         }
     };
+    Callbacks.ZoomOneToOneChanged = [this](bool Enabled)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->SetZoomOneToOne(Enabled, Gen);
+        }
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (SessionUi_.ZoomOneToOne == Enabled)
+                {
+                    return;
+                }
+                SessionUi_.ZoomOneToOne = Enabled;
+                try
+                {
+                    SaveSessionUi(SessionUi_);
+                }
+                catch (const std::exception&)
+                {
+                }
+                if (Viewer_)
+                {
+                    Viewer_->SetPreferences(SessionUi_);
+                }
+                for (const auto& [Id, Sub] : DetachedWindows_)
+                {
+                    static_cast<void>(Id);
+                    if (Sub)
+                    {
+                        Sub->SetPreferences(SessionUi_);
+                    }
+                }
+                if (Wake_)
+                {
+                    Wake_->Post();
+                }
+            });
+    };
     Callbacks.Details = [this]() -> std::wstring
     {
         std::scoped_lock Guard(CachedDetailsMutex_);
@@ -337,9 +391,12 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
             {
                 if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
                 {
+                    const auto Current = Service_->Snapshot().Session;
+                    auto Video = lr::AutomaticVideo;
+                    Video.Chroma = Current.ConfiguredVideo.Chroma;
                     auto Next = Policy;
-                    Next.DataSaver = Service_->Snapshot().Session.ConfiguredPolicy.DataSaver;
-                    Service_->ChangeQuality(lr::AutomaticVideo, Gen, Next);
+                    Next.DataSaver = Current.ConfiguredPolicy.DataSaver;
+                    Service_->ChangeQuality(Video, Gen, Next);
                 }
             });
     };
@@ -517,6 +574,19 @@ auto WorkspaceBridge::State::PumpDroppedFiles(const win::SessionInfo& Info)
     {
         return;
     }
+    if (DroppedFiles_.size() > 1)
+    {
+        std::vector<std::filesystem::path> Batch(
+            std::make_move_iterator(DroppedFiles_.begin()),
+            std::make_move_iterator(DroppedFiles_.end()));
+        DroppedFiles_.clear();
+        DropOfferInFlight_ = true;
+        DropOfferSentAt_ = lr::Clock::now();
+        ClipboardNotice_ = L"正在排队发送 " + std::to_wstring(Batch.size()) + L" 个拖入项目";
+        ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
+        Service_->OfferFiles(std::move(Batch), Generation_);
+        return;
+    }
     auto Next = std::move(DroppedFiles_.front());
     DroppedFiles_.pop_front();
     DropOfferInFlight_ = true;
@@ -569,6 +639,7 @@ auto WorkspaceBridge::State::ConnectViewer(lr::Clock::time_point RequestedAt)
         Service_->ConnectWorkspace(Target_->Peer, Quality_, Viewer_->RenderHandle(), ViewerStarted_,
             QualityPolicy_, Target_->AssistanceKey);
     }
+    Service_->SetZoomOneToOne(SessionUi_.ZoomOneToOne, 0);
 }
 
 auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool Deadline)

@@ -1,4 +1,5 @@
 #include <media/FastInputChannel.hpp>
+#include <media/LatencyLab.hpp>
 #include "FastInputCodec.hpp"
 #include "FastInputWorker.hpp"
 #include "InputRetries.hpp"
@@ -268,10 +269,23 @@ namespace lr::media
             {
                 return false;
             }
+            std::array<std::uint8_t, 10> Payload{};
             const auto Encoded = EncodeInput(Event);
+            std::copy_n(Encoded.begin(), Encoded.size(), Payload.begin());
+            if (Event.Kind == InputKind::Move)
+            {
+                Payload[5] = 0xEEu;
+                lr::detail::WriteBe32(Payload.data() + 6,
+                    LastSentReliableSeq_.load(std::memory_order_acquire));
+            }
             const std::uint32_t Seq = InputSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (LatencyLab().Enabled())
+            {
+                LatencyLab().Record(LatencyStage::T1InputDispatch, Seq, DisplayId,
+                    static_cast<std::uint32_t>(Event.Kind));
+            }
             const auto Packet = detail::BuildFastPacket(detail::FastKindInput, Seq,
-                detail::NowLow32Us(Origin_, Now), DisplayId, Encoded, Key0_, Key1_);
+                detail::NowLow32Us(Origin_, Now), DisplayId, Payload, Key0_, Key1_);
             if (!SendRawPacket(Packet))
             {
                 return false;
@@ -297,6 +311,11 @@ namespace lr::media
                 std::copy_n(MovePkt.begin(), MovePkt.size(), Payload.begin() + 5);
             }
             const std::uint32_t Seq = ReliableSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (LatencyLab().Enabled())
+            {
+                LatencyLab().Record(LatencyStage::T1InputDispatch, Seq, DisplayId,
+                    static_cast<std::uint32_t>(Event.Kind));
+            }
             const auto Packet = detail::BuildFastPacket(detail::FastKindReliableInput, Seq,
                 detail::NowLow32Us(Origin_, Now), DisplayId, Payload, Key0_, Key1_);
             const auto Result = PendingReliable_.Send(Seq, Packet, [this](const auto& Bytes)
@@ -305,6 +324,7 @@ namespace lr::media
             {
                 return false;
             }
+            LastSentReliableSeq_.store(Seq, std::memory_order_release);
             if (Result.Wake)
             {
                 asio::post(Io_,
@@ -357,6 +377,7 @@ namespace lr::media
         std::atomic_bool Ready_{false};
         std::atomic<std::uint32_t> InputSeq_{0};
         std::atomic<std::uint32_t> ReliableSeq_{0};
+        std::atomic<std::uint32_t> LastSentReliableSeq_{0};
         std::atomic<std::uint32_t> InputRttUs_{0xFFFFFFFFu};
         std::atomic<std::uint64_t> PacketsSent_{0};
         std::atomic<std::uint64_t> Traffic_{0};

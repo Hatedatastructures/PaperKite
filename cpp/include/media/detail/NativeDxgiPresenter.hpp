@@ -26,11 +26,15 @@ namespace lr::media
 
         /** @brief 窗口缩放或 WM_PAINT 时立即用最近一帧重绘，杜绝黑边闪烁。 */
         auto Expose() noexcept -> void;
+        auto SetZoomOneToOne(bool Enabled) noexcept -> void;
         auto ApplyRegion(const detail::ScreenDelta& Delta, GstClockTime Pts) noexcept -> bool;
         [[nodiscard]] auto CopyCanvas() const -> std::shared_ptr<const VideoStill>;
 
         /** @brief 停止回调并释放所有 DXGI/D3D11 资源（析构前幂等调用）。 */
         auto Stop() noexcept -> void;
+        [[nodiscard]] auto ZeroCopyFrames() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto CrossAdapterCopyFrames() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto LastGpuPresentMs() const noexcept -> double;
 
     private:
         struct PresenterState;

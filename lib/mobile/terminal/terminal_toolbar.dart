@@ -2,56 +2,78 @@ part of 'terminal_page.dart';
 
 extension _TerminalToolbarUi on TerminalPageState {
   Widget _KeyCap(
+    TerminalThemeTokens Tokens,
     String Label,
     VoidCallback? OnTap, {
+    VoidCallback? OnDoubleTap,
     bool Highlighted = false,
     bool AccentDanger = false,
+    IconData? LeadingIcon,
+    bool ShowDot = false,
   }) {
-    final Bg = _Dark
-        ? (Highlighted
-              ? const Color(0xFF2563EB)
-              : AccentDanger
-              ? const Color(0xFFEF4444).withValues(alpha: 0.16)
-              : const Color(0xFF1A2233))
-        : (Highlighted
-              ? const Color(0xFF007AFF)
-              : AccentDanger
-              ? const Color(0xFFEF4444).withValues(alpha: 0.12)
-              : const Color(0xFFEEF2F7));
-    final Fg = Highlighted
-        ? Colors.white
+    final Bg = Highlighted
+        ? Tokens.Accent
         : AccentDanger
-        ? (_Dark ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626))
-        : (_Dark ? const Color(0xFFE6EDF3) : const Color(0xFF1F2328));
-    final BorderColor = _Dark
-        ? Colors.white.withValues(alpha: Highlighted ? 0.0 : 0.08)
-        : Colors.black.withValues(alpha: Highlighted ? 0.0 : 0.08);
+        ? const Color(0xFFEF4444).withValues(alpha: Tokens.IsDark ? 0.14 : 0.10)
+        : Tokens.SurfaceRaised;
+    final Fg = Highlighted
+        ? (Tokens.IsDark ? const Color(0xFF0A0A0A) : Colors.white)
+        : AccentDanger
+        ? (Tokens.IsDark ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626))
+        : Tokens.Fg;
     return Padding(
-      padding: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.only(right: 5),
       child: Material(
         color: Bg,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: BorderColor, width: 0.7),
+          borderRadius: BorderRadius.circular(6),
+          side: BorderSide(
+            color: Highlighted ? Colors.transparent : Tokens.Border,
+            width: 0.7,
+          ),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(6),
           onTap: OnTap,
+          onDoubleTap: OnDoubleTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 38, minHeight: 34),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Center(
-                child: Text(
-                  Label,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: OnTap == null ? Fg.withValues(alpha: 0.35) : Fg,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (LeadingIcon != null) ...[
+                    Icon(
+                      LeadingIcon,
+                      size: 12,
+                      color: OnTap == null ? Fg.withValues(alpha: 0.35) : Fg,
+                    ),
+                    const SizedBox(width: 4),
+                  ] else if (ShowDot) ...[
+                    Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: OnTap == null ? Fg.withValues(alpha: 0.35) : Fg,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(
+                    Label,
+                    style: TextStyle(
+                      fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                      fontFamilyFallback: TerminalSettings.AppFontFallback,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: OnTap == null ? Fg.withValues(alpha: 0.35) : Fg,
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
@@ -60,180 +82,213 @@ extension _TerminalToolbarUi on TerminalPageState {
     );
   }
 
+  Widget _KeyDivider(TerminalThemeTokens Tokens) => Container(
+    width: 1,
+    height: 18,
+    margin: const EdgeInsets.only(left: 2, right: 7),
+    color: Tokens.Border,
+  );
+
+  Widget _TogglePill(
+    TerminalThemeTokens Tokens,
+    String Label,
+    bool Active,
+    String TooltipText,
+    VoidCallback OnTap,
+  ) => Tooltip(
+    message: TooltipText,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(4),
+      onTap: OnTap,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        decoration: BoxDecoration(
+          color: Active
+              ? Tokens.Accent.withValues(alpha: Tokens.IsDark ? 0.28 : 0.16)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: Active ? Tokens.Accent : Colors.transparent,
+            width: 0.8,
+          ),
+        ),
+        child: Text(
+          Label,
+          style: TextStyle(
+            fontFamily: TerminalSettings.AppPrimaryFontFamily,
+            fontFamilyFallback: TerminalSettings.AppFontFallback,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: Active ? Tokens.Accent : Tokens.FgMuted,
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _BuildWorkspaceBody(BuildContext Context) {
+    final Tokens = _Tokens(Context);
     final Active = _Session?.Ready == true;
     final Takeover = _Spectator && _Running;
-    final CanvasBg = _Dark ? const Color(0xFF0B0F17) : const Color(0xFFFFFFFF);
-    final ChromeBg = _Dark ? const Color(0xFF111622) : const Color(0xFFF5F7FA);
-    final BorderColor = _Dark
-        ? Colors.white.withValues(alpha: 0.07)
-        : Colors.black.withValues(alpha: 0.08);
-    final InkColor = _Dark ? const Color(0xFFE6EDF3) : const Color(0xFF111827);
-    final MutedColor = _Dark
-        ? const Color(0xFF8B949E)
-        : const Color(0xFF6B7280);
+    final ShowStatusBanner = Takeover || (!Active && _LocalReady);
     final StatusDot = Active
-        ? const Color(0xFF22C55E)
+        ? const Color(0xFF23D18B)
         : (_Ended ? const Color(0xFF94A3B8) : const Color(0xFFF59E0B));
 
     return ColoredBox(
-      color: CanvasBg,
+      color: Tokens.Canvas,
       child: Column(
         children: [
-          // 极简 28px 实时状态细栏（绿/黄/灰点 + Shell + 退出码 + 按需重连/接管按钮）
-          Container(
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: ChromeBg,
-              border: Border(
-                bottom: BorderSide(color: BorderColor, width: 0.5),
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 6.5,
-                  height: 6.5,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: StatusDot,
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    '$_Status'
-                    '${_Bookmark != null ? ' · ${_Bookmark!.Shell}' : ''}'
-                    '${_LastExitCode != null ? ' · 退出 $_LastExitCode' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: MutedColor,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-                if (Takeover || (!_Running && !_Ended && _LocalReady))
-                  GestureDetector(
-                    onTap: () {
-                      HapticCue.Confirm();
-                      if (Takeover) {
-                        _Session?.Detach();
-                        _SetState(() {
-                          _Spectator = false;
-                          _Takeover = true;
-                          _Running = false;
-                        });
-                      }
-                      unawaited(_Connect());
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF2563EB).withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        Takeover ? '接管输入' : '重新连接',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF60A5FA),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+          // 保持无障碍 liveRegion 始终挂载，但不占正常会话的垂直空间。
+          Semantics(
+            liveRegion: true,
+            label: _Announcement.isNotEmpty ? _Announcement : _Status,
+            child: const SizedBox.shrink(),
           ),
 
-          // 可折叠终端输出搜索栏
-          if (_Searching)
+          // 仅在异常/旁观/断开/未连接时呈现纤细提示条（健康会话零视觉杂讯，对齐 VS Code）。
+          if (ShowStatusBanner)
             Container(
-              padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color: ChromeBg,
+                color: Tokens.Surface,
                 border: Border(
-                  bottom: BorderSide(color: BorderColor, width: 0.5),
+                  bottom: BorderSide(color: Tokens.Border, width: 0.6),
                 ),
               ),
               child: Row(
                 children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: StatusDot,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: TextField(
-                      autofocus: true,
-                      style: TextStyle(fontSize: 13, color: InkColor),
-                      onChanged: (Value) => _Query = Value,
-                      onSubmitted: (_) => _Web.runJavaScript(
-                        'FindText(${jsonEncode(_Query)},false)',
+                    child: Text(
+                      '$_Status'
+                      '${_Bookmark != null ? ' · ${_Bookmark!.Shell}' : ''}'
+                      '${_LastExitCode != null ? ' · 退出 $_LastExitCode' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                        fontFamilyFallback: TerminalSettings.AppFontFallback,
+                        fontSize: 11.5,
+                        color: Tokens.FgMuted,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: '搜索终端输出…',
-                        hintStyle: TextStyle(color: MutedColor, fontSize: 13),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
+                    ),
+                  ),
+                  if (Takeover || (!_Running && !_Ended && _LocalReady))
+                    InkWell(
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: () {
+                        HapticCue.Confirm();
+                        if (Takeover) {
+                          _Session?.Detach();
+                          _SetState(() {
+                            _Spectator = false;
+                            _Takeover = true;
+                            _Running = false;
+                          });
+                        }
+                        unawaited(_Connect());
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
                         ),
-                        filled: true,
-                        fillColor: CanvasBg,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: BorderColor,
-                            width: 0.75,
+                        decoration: BoxDecoration(
+                          color: Tokens.Accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: Tokens.Accent.withValues(alpha: 0.35),
+                            width: 0.6,
                           ),
                         ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: BorderColor,
-                            width: 0.75,
+                        child: Text(
+                          Takeover ? '接管输入' : '重新连接',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Tokens.Accent,
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  for (final Back in [true, false])
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: Back ? '上一处' : '下一处',
-                      color: InkColor,
-                      onPressed: () => _Web.runJavaScript(
-                        'FindText(${jsonEncode(_Query)},$Back)',
-                      ),
-                      icon: Icon(
-                        Back
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 20,
-                      ),
-                    ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '关闭搜索',
-                    color: MutedColor,
-                    onPressed: () => _SetState(() => _Searching = false),
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                  ),
                 ],
               ),
             ),
 
-          // 终端主画布
+          // Quick Fix 失败命令建议栏（需点击确认，绝不自动执行）
+          if (_QuickFixes.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Tokens.SurfaceRaised,
+                border: Border(
+                  bottom: BorderSide(color: Tokens.Border, width: 0.6),
+                ),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Icon(Icons.lightbulb_outline_rounded, size: 14, color: Tokens.Accent),
+                    const SizedBox(width: 6),
+                    for (final Fix in _QuickFixes)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            Fix.Label,
+                            style: TextStyle(
+                              fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                              fontFamilyFallback: TerminalSettings.AppFontFallback,
+                              fontSize: 11.5,
+                              color: Tokens.Fg,
+                            ),
+                          ),
+                          onPressed: () {
+                            _Input(Fix.Command);
+                            _SetState(() => _QuickFixes = const []);
+                          },
+                        ),
+                      ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: '关闭提示',
+                      icon: Icon(Icons.close_rounded, size: 15, color: Tokens.FgMuted),
+                      onPressed: () => _SetState(() => _QuickFixes = const []),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // 终端主画布 + VS Code 浮动搜索框
           Expanded(
             child: Stack(
               fit: StackFit.expand,
               children: [
                 WebViewWidget(controller: _Web),
+                if (_Searching)
+                  Positioned(
+                    top: 8,
+                    right: 12,
+                    child: _BuildFloatingFindWidget(Tokens),
+                  ),
                 if (!_LocalReady)
                   ColoredBox(
-                    color: CanvasBg,
+                    color: Tokens.Canvas,
                     child: Center(
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -243,13 +298,18 @@ extension _TerminalToolbarUi on TerminalPageState {
                             height: 14,
                             child: CircularProgressIndicator(
                               strokeWidth: 1.8,
-                              color: MutedColor,
+                              color: Tokens.FgMuted,
                             ),
                           ),
                           const SizedBox(width: 10),
                           Text(
                             _Status,
-                            style: TextStyle(fontSize: 13, color: MutedColor),
+                            style: TextStyle(
+                              fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                              fontFamilyFallback: TerminalSettings.AppFontFallback,
+                              fontSize: 12.5,
+                              color: Tokens.FgMuted,
+                            ),
                           ),
                         ],
                       ),
@@ -259,65 +319,178 @@ extension _TerminalToolbarUi on TerminalPageState {
             ),
           ),
 
-          // 专业移动端快捷键坞（Termius 风格：修饰键 + 导航 + 高频符号 + 粘贴/中断 + 键盘收起）
+          // 扩展键坞（粘滞 Ctrl/Alt/Shift、命令导航、方向与符号、F1–F12 可折叠）
           SafeArea(
             top: false,
             child: Container(
               decoration: BoxDecoration(
-                color: ChromeBg,
-                border: Border(top: BorderSide(color: BorderColor, width: 0.5)),
+                color: Tokens.Surface,
+                border: Border(top: BorderSide(color: Tokens.Border, width: 0.7)),
               ),
-              padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(8, 5, 4, 5),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _KeyCap(
-                            _Ctrl ? 'Ctrl ●' : 'Ctrl',
-                            Active
-                                ? () {
-                                    HapticCue.Detent();
-                                    _SetState(() => _Ctrl = !_Ctrl);
-                                  }
-                                : null,
-                            Highlighted: _Ctrl,
-                          ),
-                          for (final Key in const {
-                            'Esc': '\x1b',
-                            'Tab': '\t',
-                            '↑': '\x1b[A',
-                            '↓': '\x1b[B',
-                            '←': '\x1b[D',
-                            '→': '\x1b[C',
-                            '/': '/',
-                            '-': '-',
-                            '~': '~',
-                            '|': '|',
-                          }.entries)
-                            _KeyCap(
-                              Key.key,
-                              Active ? () => _Input(Key.value) : null,
-                            ),
-                          _KeyCap('粘贴', Active ? _PasteClipboard : null),
-                          _KeyCap(
-                            'Ctrl+C',
-                            Active ? _CopyOrInterrupt : null,
-                            AccentDanger: true,
-                          ),
-                        ],
+                  if (_ShowFKeys)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 5),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final Entry in const {
+                              'Home': '\x1b[H',
+                              'End': '\x1b[F',
+                              'PgUp': '\x1b[5~',
+                              'PgDn': '\x1b[6~',
+                              'Ins': '\x1b[2~',
+                              'Del': '\x1b[3~',
+                              'F1': '\x1bOP',
+                              'F2': '\x1bOQ',
+                              'F3': '\x1bOR',
+                              'F4': '\x1bOS',
+                              'F5': '\x1b[15~',
+                              'F6': '\x1b[17~',
+                              'F7': '\x1b[18~',
+                              'F8': '\x1b[19~',
+                              'F9': '\x1b[20~',
+                              'F10': '\x1b[21~',
+                              'F11': '\x1b[23~',
+                              'F12': '\x1b[24~',
+                            }.entries)
+                              _KeyCap(
+                                Tokens,
+                                Entry.key,
+                                Active ? () => _Input(Entry.value) : null,
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '收起键盘',
-                    color: MutedColor,
-                    onPressed: () =>
-                        FocusManager.instance.primaryFocus?.unfocus(),
-                    icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              _KeyCap(
+                                Tokens,
+                                'Ctrl',
+                                Active
+                                    ? () {
+                                        HapticCue.Detent();
+                                        _SetState(() {
+                                          if (_Ctrl && !_CtrlLocked) {
+                                            _CtrlLocked = true;
+                                          } else {
+                                            _Ctrl = !_Ctrl;
+                                            _CtrlLocked = false;
+                                          }
+                                        });
+                                      }
+                                    : null,
+                                Highlighted: _Ctrl,
+                                LeadingIcon: _CtrlLocked ? Icons.lock_rounded : null,
+                                ShowDot: _Ctrl && !_CtrlLocked,
+                              ),
+                              _KeyCap(
+                                Tokens,
+                                'Alt',
+                                Active
+                                    ? () {
+                                        HapticCue.Detent();
+                                        _SetState(() => _Alt = !_Alt);
+                                      }
+                                    : null,
+                                Highlighted: _Alt,
+                                ShowDot: _Alt,
+                              ),
+                              _KeyCap(
+                                Tokens,
+                                'Shift',
+                                Active
+                                    ? () {
+                                        HapticCue.Detent();
+                                        _SetState(() => _Shift = !_Shift);
+                                      }
+                                    : null,
+                                Highlighted: _Shift,
+                                ShowDot: _Shift,
+                              ),
+                              _KeyDivider(Tokens),
+                              for (final Key in const {
+                                'Esc': '\x1b',
+                                'Tab': '\t',
+                                '↑': '\x1b[A',
+                                '↓': '\x1b[B',
+                                '←': '\x1b[D',
+                                '→': '\x1b[C',
+                              }.entries)
+                                _KeyCap(
+                                  Tokens,
+                                  Key.key,
+                                  Active ? () => _Input(Key.value) : null,
+                                ),
+                              _KeyDivider(Tokens),
+                              for (final Key in const {
+                                '/': '/',
+                                '-': '-',
+                                '~': '~',
+                                '|': '|',
+                              }.entries)
+                                _KeyCap(
+                                  Tokens,
+                                  Key.key,
+                                  Active ? () => _Input(Key.value) : null,
+                                ),
+                              if (Active && _Settings.ShellIntegrationEnabled) ...[
+                                _KeyDivider(Tokens),
+                                _KeyCap(
+                                  Tokens,
+                                  '上条',
+                                  () => unawaited(
+                                    _Web.runJavaScript(
+                                      'if (window.NavigateCommand) NavigateCommand(-1)',
+                                    ),
+                                  ),
+                                ),
+                                _KeyCap(
+                                  Tokens,
+                                  '下条',
+                                  () => unawaited(
+                                    _Web.runJavaScript(
+                                      'if (window.NavigateCommand) NavigateCommand(1)',
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              _KeyDivider(Tokens),
+                              _KeyCap(Tokens, '粘贴', Active ? _PasteClipboard : null),
+                              _KeyCap(
+                                Tokens,
+                                _HasSelection ? '复制' : 'Ctrl+C',
+                                Active ? _CopyOrInterrupt : null,
+                                AccentDanger: !_HasSelection,
+                              ),
+                              _KeyCap(
+                                Tokens,
+                                _ShowFKeys ? 'F▾' : 'F▸',
+                                () => _SetState(() => _ShowFKeys = !_ShowFKeys),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: '收起键盘',
+                        color: Tokens.FgMuted,
+                        onPressed: () =>
+                            FocusManager.instance.primaryFocus?.unfocus(),
+                        icon: const Icon(Icons.keyboard_hide_rounded, size: 18),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -327,4 +500,139 @@ extension _TerminalToolbarUi on TerminalPageState {
       ),
     );
   }
+
+  Widget _BuildFloatingFindWidget(TerminalThemeTokens Tokens) => Material(
+    color: Tokens.SurfaceRaised,
+    elevation: 0,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(8),
+      side: BorderSide(color: Tokens.Border, width: 0.9),
+    ),
+    child: Container(
+      constraints: const BoxConstraints(maxWidth: 344),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: Tokens.IsDark ? 0.42 : 0.14),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 28,
+                  child: TextField(
+                    autofocus: true,
+                    style: TextStyle(
+                      fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                      fontFamilyFallback: TerminalSettings.AppFontFallback,
+                      fontSize: 12,
+                      color: Tokens.Fg,
+                    ),
+                    onChanged: (Value) {
+                      _Query = Value;
+                      _RunSearch(false);
+                    },
+                    onSubmitted: (_) => _RunSearch(false),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '查找…',
+                      hintStyle: TextStyle(color: Tokens.FgMuted, fontSize: 12),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      filled: true,
+                      fillColor: Tokens.Canvas,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(5),
+                        borderSide: BorderSide(color: Tokens.Border, width: 0.8),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(5),
+                        borderSide: BorderSide(color: Tokens.Border, width: 0.8),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(5),
+                        borderSide: BorderSide(color: Tokens.Accent, width: 1.0),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              _TogglePill(Tokens, 'Aa', _SearchCase, '区分大小写', () {
+                _SetState(() => _SearchCase = !_SearchCase);
+                _RunSearch(false);
+              }),
+              _TogglePill(Tokens, 'ab', _SearchWholeWord, '全词匹配', () {
+                _SetState(() => _SearchWholeWord = !_SearchWholeWord);
+                _RunSearch(false);
+              }),
+              _TogglePill(Tokens, '.*', _SearchRegex, '正则表达式', () {
+                _SetState(() => _SearchRegex = !_SearchRegex);
+                _RunSearch(false);
+              }),
+              if (_Query.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    _SearchCount > 0 ? '${_SearchIndex + 1}/$_SearchCount' : '无',
+                    style: TextStyle(
+                      fontFamily: TerminalSettings.AppPrimaryFontFamily,
+                      fontFamilyFallback: TerminalSettings.AppFontFallback,
+                      fontSize: 11,
+                      color: _SearchCount > 0 ? Tokens.FgMuted : const Color(0xFFF14C4C),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              for (final Back in [true, false])
+                InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => _RunSearch(Back),
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(
+                      Back
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 16,
+                      color: Tokens.FgMuted,
+                    ),
+                  ),
+                ),
+              InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: ToggleSearch,
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(Icons.close_rounded, size: 15, color: Tokens.FgMuted),
+                ),
+              ),
+            ],
+          ),
+          if (_SearchError.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 2),
+              child: Text(
+                _SearchError,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Color(0xFFF14C4C)),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }

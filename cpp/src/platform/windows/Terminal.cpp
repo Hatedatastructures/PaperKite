@@ -1,6 +1,8 @@
 #include <runtime/terminal/Terminal.hpp>
 #include <runtime/terminal/detail/OutputHistory.hpp>
 
+#include <openssl/rand.h>
+
 #include <windows.h>
 #include <shlobj.h>
 
@@ -9,6 +11,8 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -45,6 +49,171 @@ namespace lr::terminal
             {
                 throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), Operation);
             }
+        }
+
+        constexpr const wchar_t* EmbeddedShellIntegrationPs1 = LR"PKPS1(
+$Global:__pk_nonce = $env:PAPERKITE_SHELL_NONCE
+Remove-Item Env:PAPERKITE_SHELL_NONCE -ErrorAction SilentlyContinue
+$Global:__pk_last_cmd = ''
+$Global:__pk_last_exit_code = $null
+$Global:__pk_orig_prompt = $function:prompt
+$Global:__pk_esc = [char]27
+$Global:__pk_bel = [char]7
+
+function Global:__pk_escape_osc([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    return $Text.Replace('\', '\\').Replace(';', '\x3b').Replace("`r", '').Replace("`n", '\x0a')
+}
+
+function Global:prompt {
+    $RealSuccess = $?
+    $SavedLastExit = $Global:LASTEXITCODE
+    if ($RealSuccess) {
+        $RealExit = 0
+    } elseif ($null -ne $SavedLastExit -and [int]$SavedLastExit -ne 0 -and $SavedLastExit -ne $Global:__pk_last_exit_code) {
+        $RealExit = [int]$SavedLastExit
+    } else {
+        $RealExit = 1
+    }
+    $Global:__pk_last_exit_code = $SavedLastExit
+    $Out = ''
+    try {
+        $Cwd = __pk_escape_osc $PWD.ProviderPath
+        $Out += "$($Global:__pk_esc)]633;D;$RealExit$($Global:__pk_bel)"
+        $Out += "$($Global:__pk_esc)]133;D;$RealExit$($Global:__pk_bel)"
+        $Out += "$($Global:__pk_esc)]633;P;Cwd=$Cwd$($Global:__pk_bel)"
+        $Out += "$($Global:__pk_esc)]633;P;IsWindows=True$($Global:__pk_bel)"
+        $Out += "$($Global:__pk_esc)]633;P;HasRichCommandDetection=True$($Global:__pk_bel)"
+        $Out += "$($Global:__pk_esc)]633;A$($Global:__pk_bel)"
+        if ($Global:__pk_orig_prompt) {
+            $Out += (& $Global:__pk_orig_prompt)
+        } else {
+            $Out += "PS $($PWD.ProviderPath)> "
+        }
+        $Out += "$($Global:__pk_esc)]633;B$($Global:__pk_bel)"
+    } catch {
+        $Out = "PS> "
+    }
+    $Global:LASTEXITCODE = $SavedLastExit
+    return $Out
+}
+
+try {
+    if (Get-Module -Name PSReadLine) {
+        Set-PSReadLineKeyHandler -Chord Enter -ScriptBlock {
+            try {
+                $Line = ''
+                $Cursor = 0
+                [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$Line, [ref]$Cursor)
+                if ($Line) {
+                    $Escaped = __pk_escape_osc $Line
+                    $Seq = "$($Global:__pk_esc)]633;E;$Escaped;$($Global:__pk_nonce)$($Global:__pk_bel)$($Global:__pk_esc)]633;C$($Global:__pk_bel)"
+                    [Console]::Write($Seq)
+                }
+            } finally {
+                [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+            }
+        } | Out-Null
+    }
+} catch {}
+)PKPS1";
+
+        auto GenerateShellNonce() -> std::wstring
+        {
+            std::array<unsigned char, 16> Raw{};
+            if (RAND_bytes(Raw.data(), static_cast<int>(Raw.size())) != 1)
+            {
+                return {};
+            }
+            static constexpr wchar_t Digits[] = L"0123456789abcdef";
+            std::wstring Out;
+            Out.reserve(Raw.size() * 2);
+            for (const auto Byte : Raw)
+            {
+                Out.push_back(Digits[Byte >> 4]);
+                Out.push_back(Digits[Byte & 0x0f]);
+            }
+            return Out;
+        }
+
+        auto LoadShellIntegrationScript() -> std::wstring
+        {
+            std::array<wchar_t, MAX_PATH> ExePath{};
+            const auto Length = GetModuleFileNameW(nullptr, ExePath.data(), static_cast<DWORD>(ExePath.size()));
+            if (Length && Length < ExePath.size())
+            {
+                const auto Candidate = std::filesystem::path(ExePath.data()).parent_path() /
+                    L"resources" / L"terminal" / L"shellIntegration.ps1";
+                std::error_code Error;
+                const auto Size = std::filesystem::file_size(Candidate, Error);
+                if (!Error && Size > 0 && Size <= 32768)
+                {
+                    std::ifstream Stream(Candidate, std::ios::binary);
+                    std::string Utf8(static_cast<std::size_t>(Size), '\0');
+                    if (Stream.read(Utf8.data(), static_cast<std::streamsize>(Size)))
+                    {
+                        const auto WideLen = MultiByteToWideChar(CP_UTF8, 0, Utf8.data(),
+                            static_cast<int>(Utf8.size()), nullptr, 0);
+                        if (WideLen > 0)
+                        {
+                            std::wstring Wide(static_cast<std::size_t>(WideLen), L'\0');
+                            MultiByteToWideChar(CP_UTF8, 0, Utf8.data(), static_cast<int>(Utf8.size()),
+                                Wide.data(), WideLen);
+                            return Wide;
+                        }
+                    }
+                }
+            }
+            return EmbeddedShellIntegrationPs1;
+        }
+
+        struct CaseInsensitiveLess
+        {
+            auto operator()(const std::wstring& Left, const std::wstring& Right) const -> bool
+            {
+                return CompareStringOrdinal(Left.c_str(), static_cast<int>(Left.size()),
+                    Right.c_str(), static_cast<int>(Right.size()), TRUE) == CSTR_LESS_THAN;
+            }
+        };
+
+        auto BuildChildEnvironment(const std::wstring& Nonce, const std::wstring& InitScript) -> std::vector<wchar_t>
+        {
+            std::map<std::wstring, std::wstring, CaseInsensitiveLess> Vars;
+            if (auto* Raw = GetEnvironmentStringsW())
+            {
+                for (const wchar_t* Cursor = Raw; *Cursor;)
+                {
+                    const std::wstring Entry(Cursor);
+                    Cursor += Entry.size() + 1;
+                    const auto Eq = Entry.find(L'=');
+                    if (Eq != std::wstring::npos && Eq > 0)
+                    {
+                        Vars[Entry.substr(0, Eq)] = Entry.substr(Eq + 1);
+                    }
+                }
+                FreeEnvironmentStringsW(Raw);
+            }
+            Vars[L"TERM_PROGRAM"] = L"PaperKite";
+            Vars[L"TERM_PROGRAM_VERSION"] = L"0.6.65";
+            Vars[L"PAPERKITE_SHELL_INTEGRATION"] = L"1";
+            if (!Nonce.empty())
+            {
+                Vars[L"PAPERKITE_SHELL_NONCE"] = Nonce;
+            }
+            if (!InitScript.empty())
+            {
+                Vars[L"PAPERKITE_SHELL_INIT"] = InitScript;
+            }
+            std::vector<wchar_t> Block;
+            for (const auto& [Key, Value] : Vars)
+            {
+                Block.insert(Block.end(), Key.begin(), Key.end());
+                Block.push_back(L'=');
+                Block.insert(Block.end(), Value.begin(), Value.end());
+                Block.push_back(L'\0');
+            }
+            Block.push_back(L'\0');
+            return Block;
         }
 
         auto Grid(unsigned Columns, unsigned Rows) -> COORD
@@ -194,11 +363,17 @@ namespace lr::terminal
                         std::to_string(HIWORD(Info->dwProductVersionLS));
                 }
             }
+            const auto ShellNonce = GenerateShellNonce();
+            const auto InitScript = LoadShellIntegrationScript();
+            auto EnvBlock = BuildChildEnvironment(ShellNonce, InitScript);
             auto Command = L"\"" + Shell.wstring() + L"\" -NoLogo -NoProfile -NoExit -Command "
                 L"\"Set-PSReadLineOption -HistorySavePath ([IO.Path]::Combine([IO.Path]::GetTempPath(), "
-                L"('LanRemote-' + $PID + '.history'))) -HistorySaveStyle SaveNothing\"";
+                L"('LanRemote-' + $PID + '.history'))) -HistorySaveStyle SaveNothing; "
+                L"if ($env:PAPERKITE_SHELL_INIT) { try { . ([scriptblock]::Create($env:PAPERKITE_SHELL_INIT)) } catch {}; "
+                L"Remove-Item Env:PAPERKITE_SHELL_INIT -ErrorAction SilentlyContinue }\"";
             Check(CreateProcessW(Shell.c_str(), Command.data(), nullptr, nullptr, FALSE,
-                EXTENDED_STARTUPINFO_PRESENT, nullptr, Directory.empty() ? nullptr : Directory.c_str(),
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, EnvBlock.data(),
+                Directory.empty() ? nullptr : Directory.c_str(),
                 &Startup.StartupInfo, &Created), "start user PowerShell");
             Process.Value = Created.hProcess;
             InputRead.Reset();

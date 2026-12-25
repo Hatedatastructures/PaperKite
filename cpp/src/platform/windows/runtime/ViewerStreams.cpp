@@ -459,6 +459,10 @@ namespace lr::windows
                 Attempt.Streams.emplace(Id, std::move(Stream));
                 Attempt.AppliedRates.erase(Id);
                 Current->DisplayEndpoints[Id] = RawEndpoint;
+                if (RawEndpoint)
+                {
+                    RawEndpoint->SetZoomOneToOne(Current->ZoomOneToOne);
+                }
             }
             catch (const ProtocolError&)
             {

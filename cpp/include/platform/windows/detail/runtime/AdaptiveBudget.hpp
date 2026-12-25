@@ -16,9 +16,9 @@
 namespace lr::windows::runtime
 {
     /** @brief 自动档的公网起始网络预算，单位千比特每秒。 */
-    inline constexpr unsigned PublicAutoBudgetKbps = 30000;
+    inline constexpr unsigned PublicAutoBudgetKbps = 50000;
 
-    /** @brief 公网自动档的起始视频目标上限：公网预算留出 20% 传输余量。 */
+    /** @brief 公网自动档的起始视频目标上限：公网预算留出 20% 传输余量（40 Mbps），实际流量由 QVBR + VFR 按画面复杂度自动压低。 */
     inline constexpr unsigned PublicAutoTargetKbps = PublicAutoBudgetKbps * 4 / 5;
 
     /** @brief 自动码率预算是否适用于该策略：仅自动预设且开启自动码率，手动档保持原样。 */
@@ -57,6 +57,8 @@ namespace lr::windows::runtime
         bool SenderActive = false;
         /** @brief 本轮存在丢包或延迟压力（沿用现有自适应采样）。 */
         bool Pressure = false;
+        /** @brief 估算排队时延（RTT - MinRtt，毫秒）；超过 50ms 立即触发降档避免队列膨胀。 */
+        double QueueDelayMs = 0.0;
     };
 
     /** @brief 自动码率预算的一次变化。 */
@@ -80,17 +82,17 @@ namespace lr::windows::runtime
         /** @brief 采样最小间隔。 */
         static constexpr auto SampleInterval = std::chrono::seconds{1};
         /** @brief 开始后的观察保护期，避免刚连接缺少样本就降档。 */
-        static constexpr auto Warmup = std::chrono::seconds{8};
-        /** @brief 连续低活动多久后降低一档码率。 */
-        static constexpr auto QuietDelay = std::chrono::seconds{5};
-        /** @brief 连续活跃多久后恢复一档码率；恢复比降档快，避免画面刚开始活动时长时间模糊。 */
-        static constexpr auto RestoreDelay = std::chrono::seconds{2};
+        static constexpr auto Warmup = std::chrono::seconds{10};
+        /** @brief 连续低活动多久后降低一档码率上限。 */
+        static constexpr auto QuietDelay = std::chrono::seconds{10};
+        /** @brief 连续活跃多久后恢复码率上限；快速恢复避免切窗或滚动时产生模糊。 */
+        static constexpr auto RestoreDelay = std::chrono::seconds{1};
         /** @brief 任一次码率改变后的最短冷却时间。 */
         static constexpr auto ChangeCooldown = std::chrono::seconds{1};
-        /** @brief 活动比例不高于此值为低活动。 */
-        static constexpr double QuietRatio = 0.15;
-        /** @brief 活动比例不低于此值为活跃；与 QuietRatio 之间为迟滞保持区。 */
-        static constexpr double BusyRatio = 0.50;
+        /** @brief 活动比例不高于此值为低活动（避免高刷屏办公打字被误判）。 */
+        static constexpr double QuietRatio = 0.08;
+        /** @brief 活动比例不低于此值为活跃；与 QuietRatio 之间为窄迟滞区，消除大死区锁死。 */
+        static constexpr double BusyRatio = 0.18;
 
         /**
          * @brief 按最高档码率构建预算档位。
@@ -117,6 +119,8 @@ namespace lr::windows::runtime
 
         /** @brief 当前预算目标码率，单位千比特每秒。 */
         [[nodiscard]] auto TargetKbps() const noexcept -> unsigned;
+        /** @brief 本档位满额基准码率，单位千比特每秒。 */
+        [[nodiscard]] auto FullKbps() const noexcept -> unsigned;
         /** @brief 当前档位下标，零为满预算。 */
         [[nodiscard]] auto Level() const noexcept -> std::size_t;
         /** @brief 预算档位数量；仅一档时 Sample 始终返回空。 */
@@ -136,6 +140,8 @@ namespace lr::windows::runtime
 
     inline auto AdaptiveBudget::BuildLevels(unsigned FullKbps) -> std::vector<unsigned>
     {
+        // 省流主要由 QVBR 目标质量与按需变帧率承担；空闲峰值上限仅温和收敛至 65%，
+        // 绝不再砍至 25%（3~6 Mbps）导致切窗/滚动首帧糊成一团。
         std::vector<unsigned> Levels;
         const auto Add = [&Levels](unsigned Value)
         {
@@ -146,9 +152,8 @@ namespace lr::windows::runtime
             }
         };
         Add(FullKbps);
-        Add(FullKbps * 3 / 4);
-        Add(FullKbps / 2);
-        Add(FullKbps / 4);
+        Add(FullKbps * 4 / 5);
+        Add(FullKbps * 13 / 20);
         return Levels;
     }
 
@@ -160,6 +165,11 @@ namespace lr::windows::runtime
     inline auto AdaptiveBudget::TargetKbps() const noexcept -> unsigned
     {
         return Levels_[Level_];
+    }
+
+    inline auto AdaptiveBudget::FullKbps() const noexcept -> unsigned
+    {
+        return Levels_.front();
     }
 
     inline auto AdaptiveBudget::Level() const noexcept -> std::size_t
@@ -197,8 +207,22 @@ namespace lr::windows::runtime
             return {};
         }
         const auto Ratio = Observation.ActiveFps / Observation.TargetFps;
+        const bool QueueSpike = Observation.QueueDelayMs > 50.0;
         const bool Quiet = !Observation.Pressure && Ratio <= QuietRatio;
-        const bool Busy = !Observation.Pressure && Ratio >= BusyRatio;
+        const bool Busy = !Observation.Pressure && !QueueSpike && Ratio >= BusyRatio;
+        if (QueueSpike)
+        {
+            QuietSince_.reset();
+            ActiveSince_.reset();
+            if (Level_ + 1 < Levels_.size() &&
+                (!LastChange_ || Now - *LastChange_ >= ChangeCooldown))
+            {
+                ++Level_;
+                LastChange_ = Now;
+                return BudgetChange{Levels_[Level_], false};
+            }
+            return {};
+        }
         if (Quiet)
         {
             ActiveSince_.reset();
@@ -234,17 +258,25 @@ namespace lr::windows::runtime
         }
         if (Busy && Level_ > 0 && Now - *ActiveSince_ >= RestoreDelay)
         {
-            const auto Next = Levels_[Level_ - 1];
             const auto Available = std::uint64_t{Observation.AvailableKbps};
-            // 与初始预算相同，预留 20%。要求更大的余量会让恰好设有上限的链路无法回到满档。
-            if (Available && Available * 4 < std::uint64_t{Next} * 5)
+            // 活跃时优先一步回到满档；若已知带宽估计偏紧则选择能容纳的最高档。
+            std::size_t TargetLevel = Level_;
+            for (std::size_t Candidate = 0; Candidate < Level_; ++Candidate)
+            {
+                if (!Available || Available * 4 >= std::uint64_t{Levels_[Candidate]} * 5)
+                {
+                    TargetLevel = Candidate;
+                    break;
+                }
+            }
+            if (TargetLevel == Level_)
             {
                 return {};
             }
-            --Level_;
+            Level_ = TargetLevel;
             ActiveSince_.reset();
             LastChange_ = Now;
-            return BudgetChange{Next, true};
+            return BudgetChange{Levels_[Level_], true};
         }
         return {};
     }

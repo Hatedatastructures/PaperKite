@@ -3,6 +3,7 @@
 #include "../../windows/runner/SessionQualityWindow.hpp"
 #include "../../windows/runner/Utils.hpp"
 
+#include <media/DeviceCaps.hpp>
 #include <platform/windows/Credentials.hpp>
 #include <platform/windows/InstalledReceiver.hpp>
 #include <platform/windows/ReceiverPipe.hpp>
@@ -123,10 +124,7 @@ WorkspaceBridge::State::~State()
     KillTimer(Window_, workspace::ReceiverNetworkRefresh);
     KillTimer(Window_, workspace::ReceiverStatusPoll);
     MachineDownload_.request_stop();
-    if (KeepAwake_)
-    {
-        SetThreadExecutionState(ES_CONTINUOUS);
-    }
+    KeepAwake_ = win::ScopedSleepInhibitor(false, false);
     WTSUnRegisterSessionNotification(Window_);
     if (LanInterfacesPoll_.valid())
     {
@@ -175,6 +173,20 @@ auto WorkspaceBridge::State::LoadPersistedSettings()
     SessionUi_ = SessionFile_.Read(Profile_ / L"session-ui.bin", win::ReadSessionPreferences);
     // 被控端默认始终共享系统声音，由主控端决定是否收听或静音。
     HostAudio_ = true;
+    MuteHostAudio_ = !Receiver_ && lr::LoadPermission(Profile_ / L"mute-host-audio.bin");
+    GamepadDeadzone_ = 0;
+    try
+    {
+        const auto SavedDz = lr::LoadUserSettings(Profile_ / L"gamepad-deadzone.bin");
+        if (SavedDz.size() == 2)
+        {
+            const auto Raw = static_cast<unsigned>(SavedDz[0]) | (static_cast<unsigned>(SavedDz[1]) << 8u);
+            GamepadDeadzone_ = static_cast<std::uint16_t>(std::min<unsigned>(Raw, 16000u));
+        }
+    }
+    catch (...)
+    {
+    }
     VirtualAllowed_ = true;
     ScreenModesAllowed_ = true;
     ScreenScalingAllowed_ = true;
@@ -200,11 +212,13 @@ auto WorkspaceBridge::State::StartMediaWarmup()
     TraceStartup("workspace.gstreamer.async");
     // 异步预热 GStreamer，消除主窗口冷启动卡顿（首次连接通过 std::call_once 自动同步等待就绪）。
     MediaWarmup_ = std::jthread(
-        [GstRoot](std::stop_token)
+        [GstRoot, CachePath = Profile_ / L"device_caps.json"](std::stop_token Stop)
         {
             try
             {
                 lr::media::Initialize(GstRoot);
+                (void)lr::media::LoadOrProbeDeviceCaps(CachePath);
+                lr::media::PreloadVideoPlugins(false, Stop, {});
             }
             catch (const std::exception&)
             {
@@ -220,6 +234,8 @@ auto WorkspaceBridge::State::BuildDesktopOptions()
     Options.Internet = Internet_;
     Options.ReceiveAudio = true;
     Options.ShareAudio = true;
+    Options.MuteHostAudio = MuteHostAudio_;
+    Options.GamepadDeadzone = GamepadDeadzone_;
     Options.PreferUnifiedNvenc = true;
     Options.ListDisplays = true;
     Options.FileTransfer = !Receiver_;

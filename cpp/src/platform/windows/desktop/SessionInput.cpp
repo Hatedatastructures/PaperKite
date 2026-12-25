@@ -4,7 +4,9 @@
 #include <imm.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -69,7 +71,7 @@ namespace lr::windows
         }
         // PC 桌面鼠标控制使用零延迟本机硬件指针，隐藏被控端画面中的延迟重影指针；
         // 仅在移动端触控板模式或游戏相对鼠标锁定时才启用被控端光标显示。
-        const bool Visible = (TouchInput && Trackpad) || GameMouseLocked;
+        const bool Visible = TouchInput && Trackpad;
         if (Ready && Visible != CaptureCursorVisible)
         {
             CaptureCursorVisible = Visible;
@@ -141,8 +143,13 @@ namespace lr::windows
             return;
         }
         RemoteCursor = Shape;
-        if (!Surface || PanelOpen || ExternalPanelOpen || LastInputTouch || GameMouseLocked)
+        if (!Surface || PanelOpen || ExternalPanelOpen || LastInputTouch)
         {
+            return;
+        }
+        if (GetCapture() == Surface)
+        {
+            SetCursor(ResolveRemoteCursor());
             return;
         }
         POINT Cursor{};
@@ -156,62 +163,51 @@ namespace lr::windows
         }
     }
 
-    auto SessionWindow::State::SetGameMouseLock(bool Locked)
+    auto SessionWindow::State::HasActiveNativeTouch() const noexcept
+        -> bool
+    {
+        return std::ranges::any_of(NativeTouchSlots, [](const auto& Slot) { return Slot.has_value(); });
+    }
+
+    auto SessionWindow::State::ReleaseTouchOnly(std::optional<UINT32> OnlyPointerId)
         -> void
     {
-        if (Locked && (!Surface || !VideoInputAllowed()))
+        for (std::size_t Index = 0; Index < NativeTouchSlots.size(); ++Index)
         {
-            Locked = false;
-        }
-        if (GameMouseLocked == Locked)
-        {
-            return;
-        }
-        GameMouseLocked = Locked;
-        if (Locked)
-        {
-            if (!RawMouseRegistered && Surface)
+            if (!NativeTouchSlots[Index])
             {
-                RAWINPUTDEVICE Device{};
-                Device.usUsagePage = 0x01;
-                Device.usUsage = 0x02;
-                Device.dwFlags = 0;
-                Device.hwndTarget = Surface;
-                RawMouseRegistered = RegisterRawInputDevices(&Device, 1, sizeof(Device)) != FALSE;
+                continue;
             }
-            RECT Clip{};
-            if (Surface && GetClientRect(Surface, &Clip))
+            if (OnlyPointerId && *NativeTouchSlots[Index] != *OnlyPointerId)
             {
-                MapWindowPoints(Surface, nullptr, reinterpret_cast<LPPOINT>(&Clip), 2);
-                ClipCursor(&Clip);
+                continue;
             }
-            SetCursor(nullptr);
-        }
-        else
-        {
-            ClipCursor(nullptr);
-            if (RawMouseRegistered && Surface)
+            NativeTouchSlots[Index].reset();
+            if (Ready && VideoInputAllowed())
             {
-                RAWINPUTDEVICE Device{};
-                Device.usUsagePage = 0x01;
-                Device.usUsage = 0x02;
-                Device.dwFlags = RIDEV_REMOVE;
-                Device.hwndTarget = nullptr;
-                RegisterRawInputDevices(&Device, 1, sizeof(Device));
-                RawMouseRegistered = false;
-            }
-            if (Surface)
-            {
-                SetCursor(ResolveRemoteCursor());
+                const std::uint16_t A = static_cast<std::uint16_t>(4u << 12);
+                const std::uint16_t B = static_cast<std::uint16_t>(Index << 12);
+                Emit({InputKind::Touch, A, B});
             }
         }
-        if (Ready)
+        if (!OnlyPointerId && NativePenActive)
         {
-            const bool Visible = (LastInputTouch && Trackpad) || GameMouseLocked;
-            if (Visible != CaptureCursorVisible)
+            NativePenActive = false;
+            if (Ready && VideoInputAllowed())
             {
-                CaptureCursorVisible = Visible;
-                Emit({InputKind::CaptureCursor, static_cast<std::uint16_t>(Visible)});
+                Emit({InputKind::Pen, static_cast<std::uint16_t>(3u << 12), 0u});
+            }
+        }
+        if (!OnlyPointerId || Touch.Contains(*OnlyPointerId))
+        {
+            if (Touch.Active())
+            {
+                Touch.Reset();
+                // TouchGesture 可能曾按下左键拖动；仅在实体鼠标未按住左键时补发抬起，不破坏任何已按按键/鼠标键。
+                if (Ready && VideoInputAllowed() && !Captured.test(1))
+                {
+                    Emit({InputKind::Button, 1u, 0u});
+                }
             }
         }
     }
@@ -219,11 +215,12 @@ namespace lr::windows
     auto SessionWindow::State::Release(bool NotifyPeer)
         -> void
     {
-        SetGameMouseLock(false);
         const auto Epoch = ++InputEpoch;
         const bool HadInput = std::exchange(InputTouched, false) || Moves.Pending.has_value();
         Moves = {};
         Touch.Reset();
+        NativeTouchSlots.fill(std::nullopt);
+        NativePenActive = false;
         Captured.reset();
         PressedKeys.reset();
         PasteKeys.clear();
@@ -292,12 +289,13 @@ namespace lr::windows
         {
             for (const auto Id : {detail::PanelBackId, detail::DisplayId, detail::QualityId,
                      detail::WindowId, detail::AudioId, detail::SecurityId, detail::PeripheralsId,
-                     detail::ToolsId, detail::FitId, detail::MaximizeId, detail::MuteId, detail::VoiceMicId,
+                     detail::ToolsId, detail::FitId, detail::ZoomOneToOneId, detail::MaximizeId, detail::MuteId, detail::VoiceMicId,
                      detail::ViewOnlyId, detail::PrivacyBlankId, detail::ScreenshotId, detail::RecordId,
                      detail::TrueColorId, detail::FullFpsId, detail::DetachId,
                      detail::SourceSizeId, detail::LocalSizeId,
                      detail::ScreenSizesId, detail::ModeListId, detail::FilesId, detail::ClipboardId,
-                     detail::TouchId, detail::DetailsId, detail::TouchDirectId, detail::TouchpadId,
+                     detail::TouchId,
+                     detail::DetailsId, detail::TouchDirectId, detail::TouchpadId,
                      detail::DisplayListId, detail::DisplayApplyId, detail::ClipboardSendId,
                      detail::ClipboardReadId, detail::ClipboardSyncId, detail::ReportModeId,
                      detail::ReportId, detail::FirstQualityId, detail::FirstQualityId + 1,
@@ -355,9 +353,28 @@ namespace lr::windows
                 if (DragQueryFileW(Drop, Index, Path.data(), Chars + 1))
                 {
                     std::error_code Err;
-                    if (std::filesystem::is_regular_file(Path, Err))
+                    const std::filesystem::path EntryPath(std::move(Path));
+                    if (std::filesystem::is_regular_file(EntryPath, Err))
                     {
-                        Callbacks.DropFile(std::filesystem::path(std::move(Path)));
+                        Callbacks.DropFile(EntryPath);
+                    }
+                    else if (std::filesystem::is_directory(EntryPath, Err))
+                    {
+                        std::size_t Sent = 0;
+                        for (const auto& Sub : std::filesystem::recursive_directory_iterator(
+                                 EntryPath, std::filesystem::directory_options::skip_permission_denied, Err))
+                        {
+                            if (Err || Sent >= 64)
+                            {
+                                break;
+                            }
+                            std::error_code SubErr;
+                            if (Sub.is_regular_file(SubErr))
+                            {
+                                Callbacks.DropFile(Sub.path());
+                                ++Sent;
+                            }
+                        }
                     }
                 }
             }

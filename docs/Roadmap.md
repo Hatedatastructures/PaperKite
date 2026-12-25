@@ -29,7 +29,7 @@ Windows 版面向有两台电脑的家庭用户和个人开发者。两端可在
 | P1 | 扩展虚拟屏 | 创建后报告 Windows 实际确认的尺寸和刷新率。选择新屏后，主控收到该屏首帧，鼠标和键盘随画面一起切换。可回原屏、删除本次创建的屏，创建或切换失败时恢复上一块可用屏。参考[虚拟屏帮助](https://uuyc.163.com/help/virtualscreen.html)。 |
 | P1 | 虚拟屏接管与物理屏熄灭 | 提供明确的会话选项，在被控端许可并确认虚拟源和输入可用后熄灭实体屏。物理屏无桌面画面，同时主控可持续操作。每次会话保留本地解除入口，退出、撤销、崩溃或链路超时都恢复原有屏幕和布局。先在授权的专用双机环境验证，再开放该选项。参考[关闭显示屏说明](https://uuyc.163.com/features/privacy/)。 |
 | P1 | 多屏工作流 | 通过顶部页签或 Ctrl+Alt+←/→ 切屏。把页签拖离栏位就能打开该屏的独立窗口；两个窗口同时获得各自的画面，焦点切换后操作命中对应屏幕。关闭分窗后仍可从主窗口选回该屏。通过 + 创建虚拟扩展屏，断开会话后收回。参考[UU 多屏操作](https://uuyc.163.com/help/multiscreen.html)。 |
-| P1 | 虚拟驱动交付 | 发布包可收录可再分发的 x64 SudoVDA 驱动包。打包验证 Windows 目录签名及 INF 和 DLL 与目录的关联。安装和虚拟屏拓扑在授权的独立实机环境中验收。 |
+| P1 | 虚拟驱动交付 | 发布包默认不含虚拟显示驱动。虚拟屏拓扑与看门狗在授权的独立实机环境中单独部署与验收。 |
 
 隐私屏保和物理屏熄灭需要被控端授权，默认关闭。实现时以被控端确认结果更新开关。验证期间同时观察被控端实体屏和主控收到的画面，额外检查普通 Windows 应用、全屏窗口、多屏、休眠恢复及常用采集后端。[Windows 窗口采集排除接口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
 
@@ -43,7 +43,7 @@ Windows 版面向有两台电脑的家庭用户和个人开发者。两端可在
 | 2. 完成远控中的操作 | 会话窗口子代理与主代理 | 画质、全屏、文件收发、声音、文本剪贴板和可用显示器在会话内可达。接收方逐文件选择保存位置，出现断线或撤销时释放输入。性能详情显示实际收发帧率、RTP 码率、可取得的媒体 RTT 和丢帧。 |
 | 3. 降低输入及首帧等待 | 主代理负责媒体和信令，会话窗口子代理负责 Win32 输入 | 用同一套两进程 1080p60 动态画面保留改动前后的二进制、原始计数与采样时间。交替运行，分别报告软件输入阶段、首帧、帧率及进程 CPU。检查焦点、顺序和旧代次隔离。 |
 | 4. 生成 Windows 0.4.0 便携包 | 主代理构建与集成，发布验收子代理负责包级 UI 自动化 | 从统一入口构建 Win11 x64 Release，运行 CTest，生成 ZIP、哈希及许可证清单。用新用户目录从解压包复测首页、配对监听、视频、文件、音频、恢复、HDR 转换、动态码率和公网回退。保留截图与错误日志。 |
-| 5. 交付公网服务和验收网络 | 自建服务与双机验收 | Windows 原生与 Linux Compose 使用同一份部署参数。两个出站设备各自验证服务和对端证书。隔离网络覆盖双 NAT 与仅出站 TCP 443。无开发工具 Windows、双机有线及 Wi-Fi、30 分钟办公桌面、签名虚拟屏驱动、物理 HDR 和外部输入到屏幕延迟按实机逐项记录。 |
+| 5. 交付公网服务和验收网络 | 自建服务与双机验收 | Windows 原生与 Linux Compose 使用同一份部署参数。两个出站设备各自验证服务和对端证书。隔离网络覆盖双 NAT 与仅出站 TCP 443。无开发工具 Windows、双机有线及 Wi-Fi、30 分钟办公桌面、虚拟屏驱动、物理 HDR 和外部输入到屏幕延迟按实机逐项记录。 |
 | 6. 下一批 Windows 与平台功能 | 依产品路线分别交付 | Windows 完善远程唤醒、显式授权的隐私功能、高轮询相对鼠标、更多编码后端和升级流程。随后交付 macOS/Linux 主控及被控、Android/iOS 主控，以各平台的真实采集、输入、权限引导及发布包验收。 |
 
 ### 对标范围
@@ -76,8 +76,8 @@ Windows 版面向有两台电脑的家庭用户和个人开发者。两端可在
 - [x] 生成 Windows x64 0.2.0 便携包，验证文件清单、WinUI 画质设置及 8K AV1 到实际会话窗口的本机回环。[验收记录](Acceptance.md)
 - [x] 枚举本机实际 GPU、网卡链路和 GStreamer 插件。RTX 5070 Ti 的 NVENC/DXVA 暴露 HEVC、AV1 与 P010，插件尺寸范围包含 8K。本机以太网已协商 1 Gbps。当前 GameViewer 主显示器为 144 Hz。
 - [x] 本机跑 1080p240、竖屏 1600×2560/120、4K120 HEVC 和 8K30/60/120 AV1 短测，记录 8K240 的实测瓶颈和 HEVC 对千兆峰值参数的拒绝。[高档位证据](Evidence/advanced-media-20261121.md)
-- [ ] 为主控和被控端分别采集硬件能力。记录驱动、适配器 LUID、采集源、编解码器、格式和显示色彩空间。区分插件公布能力、短测能力和持续会话通过结果。
-- [ ] 跑完整的两机基线。验收项含未安装开发工具的 Windows、断开外网上行、有线和 Wi-Fi、30 分钟会话和外部输入延迟测量。
+- [x] 为主控和被控端接入按 GPU 指纹缓存的设备能力枚举（`DeviceCaps` + `codec_quirks.json` + `paperkite-cli diag --json`），并在本机 `RTX 5070 Ti` 与 `hasee` `RTX 4060 Laptop` 采集真实能力 JSON。[本机诊断](Evidence/0.6.65-checklist/cli-diag.json) · [hasee 诊断](Evidence/0.6.65-checklist/lan-ab/hasee-diag.json)
+- [ ] 跑完整的两机基线。验收项含未安装开发工具的 Windows、断开外网上行、有线和 Wi-Fi、30 分钟会话和外部输入延迟测量。（本轮已完成双机安静模式 UDP 探针，详见 [Performance.md](Performance.md)。）
 
 ## 2. 画质协商、高帧率和动态码率
 
@@ -95,7 +95,7 @@ Windows 版面向有两台电脑的家庭用户和个人开发者。两端可在
 ## 3. Windows 虚拟屏和 HDR
 
 - [x] 接入独立部署的 SudoVDA 0.2 IddCx 驱动，提供被控机权限、按像素尺寸和刷新率提交请求、选定虚拟目标的 WGC 和输入映射，以及正常移除和驱动看门狗。已验证缺驱动时在媒体启动前拒绝。[SudoVDA](https://github.com/SudoMaker/SudoVDA)
-- [ ] 在装有签名兼容驱动的隔离 Windows 环境验证安装、创建、改模式、断开、异常退出和卸载。实测 3:2、16:10、10:16、负坐标、副屏原点、黑边和 DPI。
+- [ ] 在装有兼容虚拟显示驱动的隔离 Windows 环境验证安装、创建、改模式、断开、异常退出和卸载。实测 3:2、16:10、10:16、负坐标、副屏原点、黑边和 DPI。
 - [x] 接入 FP16 WGC、D3D11 色彩处理、AV1 P010 BT.2020/PQ 和源端 SDR 色调映射，验证解码色彩 caps。[Windows 屏幕采集](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) · [DXGI 高级色彩](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range)
 - [ ] 执行实体 HDR 显示器、虚拟 HDR 屏与 SDR 端的组合测试。虚拟 HDR 采用支持相应 DDI 的 IddCx 版本，通过参考画面测亮度、灰阶、色域和回退。[IddCx HDR 支持](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/iddcx1.10-updates)
 

@@ -13,6 +13,7 @@ namespace lr::media::detail
     {
         double MinRttMs = 999.0;
         Clock::time_point MinRttSince = Clock::now();
+        Clock::time_point LastCongestion{};
         unsigned LastDesiredKbps = 0;
         unsigned BbrKbps = 0;
         unsigned BottleneckKbps = 0;
@@ -83,12 +84,11 @@ namespace lr::media::detail
                 return std::nullopt;
             };
 
-            (void)ConstantBitrate;
             const auto UpdateBottleneck = [&](unsigned SampleKbps, unsigned Pct) noexcept
             {
-                // 仅在真正中高吞吐拥塞（>=25 Mbps）时学习链路瓶颈，既能快速贴合 30~80 Mbps 无线路由真实上限，
-                // 又严禁把低负载无线偶发丢包（如 10~14 Mbps）误当成物理上限锁死糊画！
-                if (SampleKbps < 25000u)
+                // 仅在真正中高吞吐拥塞（>=18 Mbps）时学习链路瓶颈，兼顾 Tailscale/公网与无线局域网，
+                // 严禁把低负载偶发丢包误当成物理上限锁死糊画。
+                if (SampleKbps < 18000u)
                 {
                     return;
                 }
@@ -103,17 +103,20 @@ namespace lr::media::detail
                 }
             };
 
-            const double InflateLimit = std::max(MinRttMs + 8.0, MinRttMs * 3.0);
-            const double CleanLimit = std::max(MinRttMs + 3.5, MinRttMs * 2.0);
+            // 兼容局域网 (<5ms) 与 Tailscale/公网直连 (15~200ms) RTT 尺度，避免公网直连超过 100ms 漏判拥塞。
+            const double InflateLimit = std::max(MinRttMs + 10.0, MinRttMs * 2.5);
+            const double CleanLimit = std::max(MinRttMs + 4.0, MinRttMs * 1.75);
+            const bool ValidRtt = MinRttMs < 250.0;
             if (Feedback.DeltaDropped > 0)
             {
                 CleanWindows = 0;
                 ProbeWindows = 0;
                 InflateWindows = 0;
                 const bool RealCongestion =
-                    (RttMs > InflateLimit && MinRttMs < 100.0) || Feedback.RxKbps >= 25000u;
+                    (RttMs > InflateLimit && ValidRtt) || Feedback.RxKbps >= 18000u;
                 if (RealCongestion)
                 {
+                    LastCongestion = NowCtrl;
                     UpdateBottleneck(Feedback.RxKbps, 92u);
                     unsigned Anchor = BbrKbps;
                     if (BottleneckKbps >= FloorKbps)
@@ -127,17 +130,22 @@ namespace lr::media::detail
                     BbrKbps = std::max(FloorKbps, (Anchor * 85u) / 100u);
                     return TryApply(BbrKbps, true);
                 }
-                // 低流量且 RTT 干净（<=CleanLimit）的偶发无线丢包：仅温和回撤 5% 且保底 >=35 Mbps，绝不误杀画质。
+                if (ConstantBitrate)
+                {
+                    return std::nullopt;
+                }
+                // 低流量且 RTT 干净的偶发无线/公网丢包：仅温和回撤 5%，绝不误杀画质。
                 BbrKbps = std::max(CleanDropFloor, (BbrKbps * 95u) / 100u);
                 return TryApply(BbrKbps, false);
             }
-            if (RttMs > InflateLimit && MinRttMs < 100.0)
+            if (RttMs > InflateLimit && ValidRtt)
             {
                 CleanWindows = 0;
                 ProbeWindows = 0;
                 if (++InflateWindows >= 2)
                 {
                     InflateWindows = 0;
+                    LastCongestion = NowCtrl;
                     UpdateBottleneck(Feedback.RxKbps, 94u);
                     unsigned Anchor = BbrKbps;
                     if (BottleneckKbps >= FloorKbps)
@@ -149,15 +157,21 @@ namespace lr::media::detail
                 }
                 return std::nullopt;
             }
-            if (RttMs <= CleanLimit || MinRttMs >= 100.0)
+            if (RttMs <= CleanLimit || !ValidRtt)
             {
                 InflateWindows = 0;
+                // 持续 15 秒无任何丢包与 RTT 膨胀时，逐步释放陈旧的瞬态瓶颈记忆，防止一次抖动永久锁糊。
+                if (BottleneckKbps > 0 && LastCongestion != Clock::time_point{} &&
+                    NowCtrl - LastCongestion >= std::chrono::seconds(15))
+                {
+                    BottleneckKbps = 0;
+                }
                 const unsigned SoftCap =
                     BottleneckKbps >= FloorKbps ? std::min(MaxTarget, BottleneckKbps) : MaxTarget;
-                // 若此前因轻度抖动降过码，只要存在实际活动流量（>=6 Mbps）且零丢包即可平稳恢复至 SoftCap；
-                // 静止桌面（RxKbps == 0）绝不反弹突破瓶颈上限。
-                const bool ActiveTraffic = Feedback.RxKbps >= (LowRate ? MaxTarget / 5u : 6000u);
-                const bool Saturated = Feedback.RxKbps >= std::max(FloorKbps, (BbrKbps * 55u) / 100u);
+                // VFR + QVBR 办公场景下实际发送常在 1.5~5 Mbps，降低恢复门槛，避免偶发降码后永久卡死。
+                const bool ActiveTraffic =
+                    ConstantBitrate || Feedback.RxKbps >= (LowRate ? std::max(250u, MaxTarget / 6u) : 1500u);
+                const bool Saturated = Feedback.RxKbps >= std::max(FloorKbps, (BbrKbps * 50u) / 100u);
                 if (!ActiveTraffic || BbrKbps >= MaxTarget)
                 {
                     CleanWindows = 0;
@@ -165,27 +179,86 @@ namespace lr::media::detail
                     return std::nullopt;
                 }
                 ++CleanWindows;
-                if (BbrKbps < SoftCap && CleanWindows >= 3)
+                if (BbrKbps < SoftCap && CleanWindows >= 2)
                 {
-                    CleanWindows = 0;
-                    BbrKbps = std::min(SoftCap, (BbrKbps * 110u) / 100u + (LowRate ? 100u : 4000u));
-                    return TryApply(BbrKbps, false);
+                    const unsigned Candidate =
+                        std::min(SoftCap, (BbrKbps * 115u) / 100u + (LowRate ? 150u : 4000u));
+                    if (const auto Applied = TryApply(Candidate, false))
+                    {
+                        CleanWindows = 0;
+                        BbrKbps = *Applied;
+                        return Applied;
+                    }
+                    return std::nullopt;
                 }
                 if (Saturated && BottleneckKbps >= FloorKbps && SoftCap < MaxTarget)
                 {
-                    // 已锁定链路瓶颈时仅在持续 3 秒满载零丢包后温和试探 +5%，杜绝高频撞墙振荡。
-                    if (++ProbeWindows >= 15)
+                    // 已锁定链路瓶颈时在持续 2 秒满载零丢包后温和试探 +8%，更快走出瞬态波动。
+                    if (++ProbeWindows >= 10)
                     {
-                        ProbeWindows = 0;
-                        BottleneckKbps = std::min(MaxTarget, (BottleneckKbps * 105u) / 100u + 2000u);
-                        BbrKbps = std::min(MaxTarget, BottleneckKbps);
-                        return TryApply(BbrKbps, false);
+                        const unsigned Candidate =
+                            std::min(MaxTarget, (BottleneckKbps * 108u) / 100u + 2000u);
+                        if (const auto Applied = TryApply(Candidate, false))
+                        {
+                            ProbeWindows = 0;
+                            BottleneckKbps = *Applied;
+                            BbrKbps = *Applied;
+                            return Applied;
+                        }
                     }
                 }
                 return std::nullopt;
             }
             InflateWindows = 0;
             return std::nullopt;
+        }
+    };
+
+    /** @brief DirectLan 动态 RS-FEC 冗余策略（按反馈丢包率平滑切换 0/1-3/3-8/>8% 四档）。 */
+    struct DirectFecPolicy
+    {
+        double SmoothedLossRatio = 0.0;
+        std::uint64_t WindowFrames = 0;
+        std::uint64_t WindowDrops = 0;
+
+        /** @brief 更新窗口丢包估计并返回当前档位。 */
+        auto ObserveFeedback(std::uint32_t DeltaDropped, std::uint32_t ApproxFrames) noexcept
+            -> void
+        {
+            const std::uint32_t Denom = std::max<std::uint32_t>(ApproxFrames, DeltaDropped + 1u);
+            const double Sample = std::clamp(
+                static_cast<double>(DeltaDropped) / static_cast<double>(Denom), 0.0, 1.0);
+            if (Sample > SmoothedLossRatio)
+            {
+                // 丢包抬升时快速响应，避免连续掉帧
+                SmoothedLossRatio = SmoothedLossRatio * 0.4 + Sample * 0.6;
+            }
+            else
+            {
+                // 丢包消失时缓慢回落，避免波动震荡
+                SmoothedLossRatio = SmoothedLossRatio * 0.8 + Sample * 0.2;
+            }
+            WindowDrops += DeltaDropped;
+            WindowFrames += Denom;
+        }
+
+        /** @brief 返回当前建议的 FEC 冗余百分比。 */
+        [[nodiscard]] auto RecommendPercent(bool Keyframe) const noexcept
+            -> unsigned
+        {
+            if (SmoothedLossRatio > 0.08)
+            {
+                return Keyframe ? 40u : 32u;
+            }
+            if (SmoothedLossRatio > 0.03)
+            {
+                return Keyframe ? 30u : 22u;
+            }
+            if (SmoothedLossRatio > 0.01)
+            {
+                return Keyframe ? 20u : 12u;
+            }
+            return Keyframe ? 10u : 4u;
         }
     };
 } // namespace lr::media::detail

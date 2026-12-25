@@ -499,7 +499,7 @@ def Run(Log: Recorder) -> None:
 
 
 def Main(Argv: list[str] | None = None) -> int:
-    DefaultLog = Path(__file__).resolve().parents[2] / "dist/windows/PaperKite-0.6.63/evidence/collector.log"
+    DefaultLog = Path(__file__).resolve().parents[2] / "dist/windows/PaperKite-0.6.65/evidence/collector.log"
     Parser = argparse.ArgumentParser(description="Run offline loopback tests for ReceiveDiagnostics.py.")
     Parser.add_argument("--log-file", type=Path, default=DefaultLog,
                         help="write the transcript here (default: dist/.../evidence/collector.log)")

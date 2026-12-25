@@ -1,14 +1,198 @@
 #include "HdrCaptureState.hpp"
 #include "CaptureTiming.hpp"
+#include <media/LatencyLab.hpp>
 #include "WinThreadPolicy.hpp"
 
 #ifdef _WIN32
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <vector>
 
 namespace lr::media
 {
+    namespace
+    {
+        constexpr std::uint8_t CursorModeOpaque = 0u;
+        constexpr std::uint8_t CursorModeTransparent = 64u;
+        constexpr std::uint8_t CursorModeInvert = 128u;
+        constexpr std::uint8_t CursorModeAlpha = 192u;
+        constexpr std::uint8_t CursorModeXorColor = 255u;
+
+        [[nodiscard]] auto CurrentThreadOnWinlogon() noexcept -> bool
+        {
+            wchar_t CurDesk[32]{};
+            HDESK ThreadDesk = GetThreadDesktop(GetCurrentThreadId());
+            return ThreadDesk &&
+                GetUserObjectInformationW(ThreadDesk, UOI_NAME, CurDesk, sizeof(CurDesk), nullptr) !=
+                    FALSE &&
+                _wcsicmp(CurDesk, L"Winlogon") == 0;
+        }
+
+        [[nodiscard]] auto ExtractGdiCursorPixels(HCURSOR Cursor, UINT& OutW, UINT& OutH,
+            POINT& OutHotspot, std::vector<std::uint32_t>& OutBgra,
+            std::vector<std::uint8_t>& OutModes) noexcept -> bool
+        {
+            if (!Cursor)
+            {
+                return false;
+            }
+            ICONINFO Info{};
+            if (!GetIconInfo(Cursor, &Info))
+            {
+                return false;
+            }
+            struct IconGuard
+            {
+                HBITMAP Mask = nullptr;
+                HBITMAP Color = nullptr;
+                ~IconGuard()
+                {
+                    if (Mask) DeleteObject(Mask);
+                    if (Color) DeleteObject(Color);
+                }
+            } Guard{Info.hbmMask, Info.hbmColor};
+
+            BITMAP Bm{};
+            const bool HasColor = Info.hbmColor != nullptr;
+            if (!GetObjectW(HasColor ? Info.hbmColor : Info.hbmMask, sizeof(Bm), &Bm) ||
+                Bm.bmWidth <= 0 || Bm.bmHeight <= 0)
+            {
+                return false;
+            }
+            const int W = Bm.bmWidth;
+            const int H = HasColor ? Bm.bmHeight : (Bm.bmHeight / 2);
+            if (W <= 0 || H <= 0 || W > 256 || H > 256)
+            {
+                return false;
+            }
+            HDC ScreenDc = GetDC(nullptr);
+            if (!ScreenDc)
+            {
+                return false;
+            }
+            struct DcGuard
+            {
+                HDC Dc = nullptr;
+                ~DcGuard()
+                {
+                    if (Dc) ReleaseDC(nullptr, Dc);
+                }
+            } ReleaseGuard{ScreenDc};
+
+            auto ReadDib = [&](HBITMAP Bmp, int ReadW, int ReadH, std::vector<std::uint32_t>& Dst) -> bool
+            {
+                BITMAPINFO Bi{};
+                Bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                Bi.bmiHeader.biWidth = ReadW;
+                Bi.bmiHeader.biHeight = -ReadH;
+                Bi.bmiHeader.biPlanes = 1;
+                Bi.bmiHeader.biBitCount = 32;
+                Bi.bmiHeader.biCompression = BI_RGB;
+                Dst.resize(static_cast<std::size_t>(ReadW) * static_cast<std::size_t>(ReadH));
+                return GetDIBits(ScreenDc, Bmp, 0, static_cast<UINT>(ReadH), Dst.data(), &Bi,
+                           DIB_RGB_COLORS) != 0;
+            };
+
+            const std::size_t PixelCount = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+            OutBgra.assign(PixelCount, 0u);
+            OutModes.assign(PixelCount, CursorModeTransparent);
+            if (HasColor)
+            {
+                if (!ReadDib(Info.hbmColor, W, H, OutBgra))
+                {
+                    return false;
+                }
+                bool AnyAlpha = false;
+                for (const std::uint32_t Px : OutBgra)
+                {
+                    if ((Px >> 24) != 0u)
+                    {
+                        AnyAlpha = true;
+                        break;
+                    }
+                }
+                if (AnyAlpha)
+                {
+                    for (std::size_t I = 0; I < PixelCount; ++I)
+                    {
+                        const std::uint32_t A = (OutBgra[I] >> 24) & 0xFFu;
+                        OutModes[I] = A == 0u ? CursorModeTransparent
+                            : A == 255u       ? CursorModeOpaque
+                                              : CursorModeAlpha;
+                    }
+                }
+                else if (Info.hbmMask)
+                {
+                    std::vector<std::uint32_t> MaskPx;
+                    if (ReadDib(Info.hbmMask, W, H, MaskPx))
+                    {
+                        for (std::size_t I = 0; I < PixelCount; ++I)
+                        {
+                            const bool MaskWhite = (MaskPx[I] & 0x00FFFFFFu) != 0u;
+                            if (!MaskWhite)
+                            {
+                                OutBgra[I] |= 0xFF000000u;
+                                OutModes[I] = CursorModeOpaque;
+                            }
+                            else if ((OutBgra[I] & 0x00FFFFFFu) == 0u)
+                            {
+                                OutModes[I] = CursorModeTransparent;
+                            }
+                            else
+                            {
+                                OutModes[I] = CursorModeXorColor;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        OutModes.assign(PixelCount, CursorModeOpaque);
+                    }
+                }
+                else
+                {
+                    OutModes.assign(PixelCount, CursorModeOpaque);
+                }
+            }
+            else
+            {
+                std::vector<std::uint32_t> MaskBoth;
+                if (!ReadDib(Info.hbmMask, W, H * 2, MaskBoth))
+                {
+                    return false;
+                }
+                for (std::size_t I = 0; I < PixelCount; ++I)
+                {
+                    const bool AndWhite = (MaskBoth[I] & 0x00FFFFFFu) != 0u;
+                    const bool XorWhite = (MaskBoth[PixelCount + I] & 0x00FFFFFFu) != 0u;
+                    if (AndWhite && !XorWhite)
+                    {
+                        OutModes[I] = CursorModeTransparent;
+                    }
+                    else if (!AndWhite && !XorWhite)
+                    {
+                        OutBgra[I] = 0xFF000000u;
+                        OutModes[I] = CursorModeOpaque;
+                    }
+                    else if (!AndWhite && XorWhite)
+                    {
+                        OutBgra[I] = 0xFFFFFFFFu;
+                        OutModes[I] = CursorModeOpaque;
+                    }
+                    else
+                    {
+                        OutBgra[I] = 0xFFFFFFFFu;
+                        OutModes[I] = CursorModeInvert;
+                    }
+                }
+            }
+            OutW = static_cast<UINT>(W);
+            OutH = static_cast<UINT>(H);
+            OutHotspot = {static_cast<LONG>(Info.xHotspot), static_cast<LONG>(Info.yHotspot)};
+            return true;
+        }
+    } // namespace
     auto WgcCapture::CaptureState::TryInitDxgiDuplication(HMONITOR Handle, bool AllowPrimaryFallback)
         -> bool
     {
@@ -214,6 +398,7 @@ namespace lr::media
         detail::D3d11DeviceLock Lock(Device.get());
         DxgiDupl = std::move(Dupl);
         DxgiSameAdapter = SameAdapter;
+        DxgiUnrotated = MatchedDesc.Rotation == DXGI_MODE_ROTATION_IDENTITY;
         DxgiUseStagingBridge = false;
         DxgiCapDev = std::move(CapDev);
         DxgiCapCtx = std::move(CapCtx);
@@ -232,6 +417,18 @@ namespace lr::media
         {
             Tex.Reset();
         }
+        for (auto& Srv : SharedDstSrv)
+        {
+            Srv.Reset();
+        }
+        LastSubmittedSlot = 0;
+        DxgiCursor.DxgiSeen = false;
+        DxgiCursor.Visible = false;
+        DxgiCursor.Width = 0;
+        DxgiCursor.Height = 0;
+        DxgiCursor.CachedGdiCursor = nullptr;
+        DxgiCursor.LastRenderedVisible = false;
+        DxgiCursor.TextureDirty = true;
         CapCtx4.Reset();
         NvencCtx4.Reset();
         CapFence.Reset();
@@ -336,6 +533,255 @@ namespace lr::media
         }
     }
 
+    auto WgcCapture::CaptureState::UpdateDxgiCursorLocked(const DXGI_OUTDUPL_FRAME_INFO* FrameInfo,
+        bool AllowGdiFallback)
+        -> bool
+    {
+        if (FrameInfo)
+        {
+            if (FrameInfo->LastMouseUpdateTime.QuadPart != 0)
+            {
+                DxgiCursor.DxgiSeen = true;
+                DxgiCursor.Visible = FrameInfo->PointerPosition.Visible != FALSE;
+                DxgiCursor.Pos = FrameInfo->PointerPosition.Position;
+            }
+            if (FrameInfo->PointerShapeBufferSize != 0 && DxgiDupl)
+            {
+                if (DxgiCursor.RawShape.size() < FrameInfo->PointerShapeBufferSize)
+                {
+                    DxgiCursor.RawShape.resize(FrameInfo->PointerShapeBufferSize);
+                }
+                UINT Required = 0;
+                DXGI_OUTDUPL_POINTER_SHAPE_INFO ShapeInfo{};
+                if (SUCCEEDED(DxgiDupl->GetFramePointerShape(FrameInfo->PointerShapeBufferSize,
+                        DxgiCursor.RawShape.data(), &Required, &ShapeInfo)) &&
+                    ShapeInfo.Width > 0 && ShapeInfo.Width <= 512 && ShapeInfo.Pitch > 0)
+                {
+                    const UINT W = ShapeInfo.Width;
+                    const UINT H = ShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME
+                        ? (ShapeInfo.Height / 2u)
+                        : ShapeInfo.Height;
+                    if (H > 0 && H <= 512)
+                    {
+                        const std::size_t Count = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+                        DxgiCursor.BgraPixels.assign(Count, 0u);
+                        DxgiCursor.ModePixels.assign(Count, CursorModeTransparent);
+                        if (ShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME)
+                        {
+                            for (UINT Y = 0; Y < H; ++Y)
+                            {
+                                const std::size_t AndRow = static_cast<std::size_t>(Y) * ShapeInfo.Pitch;
+                                const std::size_t XorRow = static_cast<std::size_t>(Y + H) * ShapeInfo.Pitch;
+                                if (XorRow + (W + 7u) / 8u > Required)
+                                {
+                                    break;
+                                }
+                                for (UINT X = 0; X < W; ++X)
+                                {
+                                    const std::uint8_t Bit = static_cast<std::uint8_t>(0x80u >> (X & 7u));
+                                    const bool AndSet = (DxgiCursor.RawShape[AndRow + (X >> 3u)] & Bit) != 0u;
+                                    const bool XorSet = (DxgiCursor.RawShape[XorRow + (X >> 3u)] & Bit) != 0u;
+                                    const std::size_t Idx = static_cast<std::size_t>(Y) * W + X;
+                                    if (AndSet && !XorSet)
+                                    {
+                                        DxgiCursor.ModePixels[Idx] = CursorModeTransparent;
+                                    }
+                                    else if (!AndSet && !XorSet)
+                                    {
+                                        DxgiCursor.BgraPixels[Idx] = 0xFF000000u;
+                                        DxgiCursor.ModePixels[Idx] = CursorModeOpaque;
+                                    }
+                                    else if (!AndSet && XorSet)
+                                    {
+                                        DxgiCursor.BgraPixels[Idx] = 0xFFFFFFFFu;
+                                        DxgiCursor.ModePixels[Idx] = CursorModeOpaque;
+                                    }
+                                    else
+                                    {
+                                        DxgiCursor.BgraPixels[Idx] = 0xFFFFFFFFu;
+                                        DxgiCursor.ModePixels[Idx] = CursorModeInvert;
+                                    }
+                                }
+                            }
+                        }
+                        else if (ShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR)
+                        {
+                            for (UINT Y = 0; Y < H; ++Y)
+                            {
+                                const std::size_t RowOff = static_cast<std::size_t>(Y) * ShapeInfo.Pitch;
+                                if (RowOff + static_cast<std::size_t>(W) * 4u > Required)
+                                {
+                                    break;
+                                }
+                                const auto* Row = reinterpret_cast<const std::uint32_t*>(
+                                    DxgiCursor.RawShape.data() + RowOff);
+                                for (UINT X = 0; X < W; ++X)
+                                {
+                                    const std::size_t Idx = static_cast<std::size_t>(Y) * W + X;
+                                    const std::uint32_t Px = Row[X];
+                                    const std::uint32_t A = (Px >> 24) & 0xFFu;
+                                    DxgiCursor.BgraPixels[Idx] = Px;
+                                    DxgiCursor.ModePixels[Idx] = A == 0u ? CursorModeTransparent
+                                        : A == 255u                      ? CursorModeOpaque
+                                                                         : CursorModeAlpha;
+                                }
+                            }
+                        }
+                        else if (ShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR)
+                        {
+                            for (UINT Y = 0; Y < H; ++Y)
+                            {
+                                const std::size_t RowOff = static_cast<std::size_t>(Y) * ShapeInfo.Pitch;
+                                if (RowOff + static_cast<std::size_t>(W) * 4u > Required)
+                                {
+                                    break;
+                                }
+                                const auto* Row = reinterpret_cast<const std::uint32_t*>(
+                                    DxgiCursor.RawShape.data() + RowOff);
+                                for (UINT X = 0; X < W; ++X)
+                                {
+                                    const std::size_t Idx = static_cast<std::size_t>(Y) * W + X;
+                                    const std::uint32_t Px = Row[X];
+                                    const std::uint32_t Mask = (Px >> 24) & 0xFFu;
+                                    if (Mask == 0u)
+                                    {
+                                        DxgiCursor.BgraPixels[Idx] = Px | 0xFF000000u;
+                                        DxgiCursor.ModePixels[Idx] = CursorModeOpaque;
+                                    }
+                                    else if ((Px & 0x00FFFFFFu) == 0u)
+                                    {
+                                        DxgiCursor.ModePixels[Idx] = CursorModeTransparent;
+                                    }
+                                    else
+                                    {
+                                        DxgiCursor.BgraPixels[Idx] = Px & 0x00FFFFFFu;
+                                        DxgiCursor.ModePixels[Idx] = CursorModeXorColor;
+                                    }
+                                }
+                            }
+                        }
+                        DxgiCursor.Width = W;
+                        DxgiCursor.Height = H;
+                        DxgiCursor.Hotspot = {0, 0};
+                        DxgiCursor.CachedGdiCursor = nullptr;
+                        DxgiCursor.TextureDirty = true;
+                        ++DxgiCursor.ShapeRevision;
+                    }
+                }
+            }
+        }
+
+        // SudoVDA 等虚拟扩展屏驱动可能不推送 DXGI 指针位置，或首帧尚未收到指针事件；
+        // 当请求显示宿主光标且 DXGI 未报告可见指针时，按当前显示器矩形回退查询 GetCursorInfo。
+        if (AllowGdiFallback && (!DxgiCursor.DxgiSeen || !DxgiCursor.Visible || DxgiCursor.Width == 0) &&
+            !CurrentThreadOnWinlogon())
+        {
+            CURSORINFO Ci{};
+            Ci.cbSize = sizeof(Ci);
+            if (GetCursorInfo(&Ci) && (Ci.flags & CURSOR_SHOWING) != 0 && Ci.hCursor)
+            {
+                RECT Expanded = CurrentMonitorRect;
+                InflateRect(&Expanded, 64, 64);
+                if (PtInRect(&Expanded, Ci.ptScreenPos))
+                {
+                    if (Ci.hCursor != DxgiCursor.CachedGdiCursor || DxgiCursor.Width == 0)
+                    {
+                        UINT W = 0;
+                        UINT H = 0;
+                        POINT Hot{0, 0};
+                        if (ExtractGdiCursorPixels(Ci.hCursor, W, H, Hot, DxgiCursor.BgraPixels,
+                                DxgiCursor.ModePixels))
+                        {
+                            DxgiCursor.Width = W;
+                            DxgiCursor.Height = H;
+                            DxgiCursor.Hotspot = Hot;
+                            DxgiCursor.CachedGdiCursor = Ci.hCursor;
+                            DxgiCursor.TextureDirty = true;
+                            ++DxgiCursor.ShapeRevision;
+                        }
+                    }
+                    if (DxgiCursor.Width > 0 && DxgiCursor.Height > 0)
+                    {
+                        DxgiCursor.Pos = {
+                            Ci.ptScreenPos.x - CurrentMonitorRect.left - DxgiCursor.Hotspot.x,
+                            Ci.ptScreenPos.y - CurrentMonitorRect.top - DxgiCursor.Hotspot.y
+                        };
+                        DxgiCursor.Visible = true;
+                    }
+                }
+                else
+                {
+                    DxgiCursor.Visible = false;
+                }
+            }
+            else
+            {
+                DxgiCursor.Visible = false;
+            }
+        }
+
+        const bool WantVisible = CursorVisible.load(std::memory_order_acquire) && DxgiCursor.Visible &&
+            DxgiCursor.Width > 0 && DxgiCursor.Height > 0;
+        if (WantVisible != DxgiCursor.LastRenderedVisible)
+        {
+            return true;
+        }
+        return WantVisible && (DxgiCursor.Pos.x != DxgiCursor.LastRenderedPos.x ||
+            DxgiCursor.Pos.y != DxgiCursor.LastRenderedPos.y ||
+            DxgiCursor.ShapeRevision != DxgiCursor.LastRenderedRevision);
+    }
+
+    auto WgcCapture::CaptureState::SubmitCleanSlotWithCursorLocked(std::size_t Slot,
+        std::uint64_t WaitFenceVal, Clock::time_point Now, std::chrono::nanoseconds GatePeriod,
+        bool AdvanceClock)
+        -> GstBuffer*
+    {
+        if (Stopped || !SharedDstRing[Slot])
+        {
+            return nullptr;
+        }
+        const bool DrawCursor = CursorVisible.load(std::memory_order_acquire) && DxgiCursor.Visible &&
+            DxgiCursor.Width > 0 && DxgiCursor.Height > 0;
+        auto Output = AcquireBuffer();
+        if (!Output)
+        {
+            return nullptr;
+        }
+        GstMemory* Mem = gst_buffer_peek_memory(Output.get(), 0);
+        if (!detail::WriteTexture(Mem,
+                [&](ID3D11Texture2D* Target, UINT Index) noexcept
+                {
+                    if (WaitFenceVal != 0 && NvencCtx4 && NvencFence)
+                    {
+                        NvencCtx4->Wait(NvencFence.Get(), WaitFenceVal);
+                    }
+                    Context->CopySubresourceRegion(
+                        Target, Index, 0, 0, 0, SharedDstRing[Slot].Get(), 0, nullptr);
+                    if (DrawCursor && SharedDstSrv[Slot])
+                    {
+                        if (auto* TargetRtv =
+                                gst_d3d11_memory_get_render_target_view(GST_D3D11_MEMORY_CAST(Mem), 0))
+                        {
+                            DrawDxgiCursorLocked(TargetRtv, SharedDstSrv[Slot].Get());
+                        }
+                    }
+                }))
+        {
+            return nullptr;
+        }
+        DxgiCursor.LastRenderedVisible = DrawCursor;
+        if (DrawCursor)
+        {
+            DxgiCursor.LastRenderedPos = DxgiCursor.Pos;
+            DxgiCursor.LastRenderedRevision = DxgiCursor.ShapeRevision;
+        }
+        if (AdvanceClock)
+        {
+            Next = detail::AfterCapture(Next, Now, GatePeriod);
+        }
+        return FinishCapture(std::move(Output), Now);
+    }
+
     auto WgcCapture::CaptureState::StartDxgiThread()
         -> void
     {
@@ -414,6 +860,8 @@ namespace lr::media
         MetaBuf.reserve(64 * 1024);
         auto FirstFrameWaitSince = Clock::now();
         Clock::time_point NextReplay{};
+        // Acquire 成功但申请输出缓冲失败时，下一次脏区只相对于丢失的帧，必须整屏核对。
+        bool PreviousSubmitted = false;
 
         while (!Stop.stop_requested() && !Stopped)
         {
@@ -421,6 +869,7 @@ namespace lr::media
             if (const auto SwitchTo = PendingMonitor.exchange(0, std::memory_order_acq_rel);
                 SwitchTo != 0)
             {
+                PreviousSubmitted = false;
                 bool Ok = false;
                 GstBuffer* Immediate = nullptr;
                 {
@@ -459,6 +908,7 @@ namespace lr::media
 
             if (!DxgiDupl)
             {
+                PreviousSubmitted = false;
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
                 std::scoped_lock Guard(Mutex);
                 if (!Stopped && !DxgiDupl)
@@ -481,19 +931,29 @@ namespace lr::media
             }
 
             // 取帧后再丢弃会吞掉最后一次变化，也会让后续增量更新缺少前驱。
-            // 先等待再取帧，期间不持有复制资源或设备锁。
+            // 先等待再取帧，期间不持有复制资源或设备锁；当收到新鼠标/点击输入时缩短前睡窗口抢抓 DWM 响应帧。
             std::chrono::nanoseconds GatePeriod;
             {
                 std::unique_lock Guard(Mutex);
                 GatePeriod = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+                const bool InputWake = InputWakePending.exchange(false, std::memory_order_acq_rel);
                 const auto Due = detail::CaptureDue(Next, GatePeriod);
-                if (CanvasInitialized && !ReplayRequested && Clock::now() < Due)
+                const auto NowGate = Clock::now();
+                // 仅在 <=90Hz 桌面场景且已过半周期时允许输入提前唤醒；
+                // 禁止 1000Hz 电竞鼠标在 120~165Hz 连续运动时绕过节拍触发 200+ FPS 乱序突发与丢帧卡顿。
+                const bool AllowEarlyInputWake = InputWake &&
+                    GatePeriod >= std::chrono::milliseconds(11) &&
+                    (Next == Clock::time_point{} || NowGate >= Next - GatePeriod / 2);
+                if (CanvasInitialized && !ReplayRequested && !AllowEarlyInputWake && NowGate < Due)
                 {
                     PacerWake.wait_until(Guard, Stop, Due, [this, Due]
                         {
                             const auto Period = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+                            const bool EarlyEligible = InputWakePending.load(std::memory_order_acquire) &&
+                                Period >= std::chrono::milliseconds(11) &&
+                                (Next == Clock::time_point{} || Clock::now() >= Next - Period / 2);
                             return Stopped || ReplayRequested || PendingMonitor.load() ||
-                                detail::CaptureDue(Next, Period) != Due;
+                                EarlyEligible || detail::CaptureDue(Next, Period) != Due;
                         });
                     continue;
                 }
@@ -525,7 +985,28 @@ namespace lr::media
                     continue;
                 }
                 const bool NeedForcePush = ReplayRequested.exchange(false, std::memory_order_acq_rel);
+                const bool ShowCursor = CursorVisible.load(std::memory_order_acquire);
                 const auto NowPush = Clock::now();
+                const bool HasCleanDesktop = CanvasInitialized || (SeededStaticFrame && SharedDstRing[LastSubmittedSlot]);
+                // 无线副屏/锁鼠模式下即便是完全静止的桌面（含刚建好的空壁纸扩展屏），也要以 GDI 回退检查是否移动了鼠标指针，
+                // 解决部分虚拟显卡驱动在指针移入扩展屏时不触发 AcquireNextFrame 的问题。
+                bool CursorMovedStatic = false;
+                if (HasCleanDesktop && (ShowCursor || DxgiCursor.LastRenderedVisible))
+                {
+                    std::scoped_lock Guard(Mutex);
+                    CursorMovedStatic = UpdateDxgiCursorLocked(nullptr, ShowCursor);
+                    if (CursorMovedStatic || NeedForcePush)
+                    {
+                        GstBuffer* CursorFrame = SubmitCleanSlotWithCursorLocked(
+                            LastSubmittedSlot, 0, NowPush, GatePeriod, CursorMovedStatic);
+                        if (CursorFrame)
+                        {
+                            NextReplay = NowPush + GatePeriod;
+                            PushBufferSerialized(CursorFrame);
+                            continue;
+                        }
+                    }
+                }
                 // 独立维护 NextReplay 节拍，绝不改写实帧限频 Next，彻底杜绝静态复推帧误杀随后到达的真实鼠标/拖拽帧！
                 const bool ConstantDue = CanvasInitialized && ConstantActive &&
                     (NextReplay == Clock::time_point{} || NowPush >= NextReplay);
@@ -581,24 +1062,59 @@ namespace lr::media
                 }
             } ReleaseGuard{DxgiDupl};
 
-            // 始终拒绝 LastPresentTime == 0（仅鼠标指针/无桌面呈现的未初始化黑帧），防止首帧拷入黑屏或空转
+            const bool ShowCursorNow = CursorVisible.load(std::memory_order_acquire);
+            bool CursorChanged = false;
+            if (FrameInfo.LastMouseUpdateTime.QuadPart != 0 || FrameInfo.PointerShapeBufferSize != 0 ||
+                ShowCursorNow || DxgiCursor.LastRenderedVisible)
+            {
+                std::scoped_lock Guard(Mutex);
+                CursorChanged = UpdateDxgiCursorLocked(&FrameInfo, ShowCursorNow);
+            }
+
+            // LastPresentTime == 0 表示无桌面像素变化（仅硬件指针移动/变形）；
+            // 普通桌面模式（CursorVisible=false）直接跳过，无线副屏/锁鼠模式（CursorVisible=true）基于干净纹理槽即时合成光标！
             if (FrameInfo.LastPresentTime.QuadPart == 0)
             {
-                if (CanvasInitialized && ReplayRequested.exchange(false, std::memory_order_acq_rel))
+                ReleaseGuard.ReleaseNow();
+                const bool HasCleanDesktop =
+                    CanvasInitialized || (SeededStaticFrame && SharedDstRing[LastSubmittedSlot]);
+                if (HasCleanDesktop)
                 {
-                    GstBuffer* Replay = nullptr;
+                    const bool ForcePush = ReplayRequested.exchange(false, std::memory_order_acq_rel);
+                    if (CursorChanged || (ForcePush && (ShowCursorNow || DxgiCursor.LastRenderedVisible)))
                     {
-                        std::scoped_lock Guard(Mutex);
-                        Replay = TakeReplayFrameLocked();
+                        GstBuffer* CursorFrame = nullptr;
+                        const auto NowCursor = Clock::now();
+                        {
+                            std::scoped_lock Guard(Mutex);
+                            CursorFrame = SubmitCleanSlotWithCursorLocked(
+                                LastSubmittedSlot, 0, NowCursor, GatePeriod, true);
+                        }
+                        if (CursorFrame)
+                        {
+                            NextReplay = NowCursor + GatePeriod;
+                            PushBufferSerialized(CursorFrame);
+                        }
                     }
-                    if (Replay)
+                    else if (ForcePush)
                     {
-                        PushBufferSerialized(Replay);
+                        GstBuffer* Replay = nullptr;
+                        {
+                            std::scoped_lock Guard(Mutex);
+                            Replay = TakeReplayFrameLocked();
+                        }
+                        if (Replay)
+                        {
+                            PushBufferSerialized(Replay);
+                        }
                     }
                 }
                 continue;
             }
 
+            const bool Continuous = std::exchange(PreviousSubmitted, false) && CanvasInitialized &&
+                DxgiSameAdapter && DxgiUnrotated && !DxgiUseStagingBridge &&
+                FrameInfo.AccumulatedFrames == 1 && !FrameInfo.ProtectedContentMaskedOut;
             ComPtr<ID3D11Texture2D> AcquiredTex;
             if (FAILED(Resource.As(&AcquiredTex)))
             {
@@ -626,6 +1142,7 @@ namespace lr::media
             UINT DirtyCount = 0;
             const DXGI_OUTDUPL_MOVE_RECT* Moves = nullptr;
             const RECT* Dirties = nullptr;
+            detail::ScreenBox Dirty;
             std::uint64_t DirtyArea = 0;
             const std::uint64_t FrameArea = std::uint64_t{static_cast<unsigned>(Dimensions.Width)} *
                 static_cast<unsigned>(Dimensions.Height);
@@ -636,8 +1153,9 @@ namespace lr::media
                     MetaBuf.resize(FrameInfo.TotalMetadataBufferSize);
                 }
                 UINT MoveBytes = 0;
-                if (SUCCEEDED(DxgiDupl->GetFrameMoveRects(static_cast<UINT>(MetaBuf.size()),
-                        reinterpret_cast<DXGI_OUTDUPL_MOVE_RECT*>(MetaBuf.data()), &MoveBytes)))
+                const bool HaveMoves = SUCCEEDED(DxgiDupl->GetFrameMoveRects(static_cast<UINT>(MetaBuf.size()),
+                    reinterpret_cast<DXGI_OUTDUPL_MOVE_RECT*>(MetaBuf.data()), &MoveBytes));
+                if (HaveMoves)
                 {
                     MoveCount = MoveBytes / sizeof(DXGI_OUTDUPL_MOVE_RECT);
                     Moves = reinterpret_cast<const DXGI_OUTDUPL_MOVE_RECT*>(MetaBuf.data());
@@ -651,6 +1169,10 @@ namespace lr::media
                     DirtyCount = DirtyBytes / sizeof(RECT);
                     Dirties = reinterpret_cast<const RECT*>(MetaBuf.data() + Offset);
                 }
+                const bool TrustBounds = Continuous && HaveMoves && !MoveBytes && DirtyCount &&
+                    DirtyBytes == FrameInfo.TotalMetadataBufferSize && DirtyBytes % sizeof(RECT) == 0;
+                RECT Bounds{Dimensions.Width, Dimensions.Height, 0, 0};
+                bool ValidRects = TrustBounds;
                 for (UINT I = 0; I < DirtyCount; ++I)
                 {
                     const int L = std::clamp<int>(Dirties[I].left, 0, Dimensions.Width);
@@ -658,6 +1180,22 @@ namespace lr::media
                     const int R = std::clamp<int>(Dirties[I].right, L, Dimensions.Width);
                     const int B = std::clamp<int>(Dirties[I].bottom, T, Dimensions.Height);
                     DirtyArea += static_cast<std::uint64_t>(R - L) * static_cast<std::uint64_t>(B - T);
+                    if (ValidRects)
+                    {
+                        const auto& Input = Dirties[I];
+                        ValidRects = L == Input.left && T == Input.top && R == Input.right &&
+                            B == Input.bottom && R > L && B > T;
+                        Bounds.left = std::min(Bounds.left, Input.left);
+                        Bounds.top = std::min(Bounds.top, Input.top);
+                        Bounds.right = std::max(Bounds.right, Input.right);
+                        Bounds.bottom = std::max(Bounds.bottom, Input.bottom);
+                    }
+                }
+                if (ValidRects)
+                {
+                    Dirty = {static_cast<unsigned>(Bounds.left), static_cast<unsigned>(Bounds.top),
+                        static_cast<unsigned>(Bounds.right - Bounds.left),
+                        static_cast<unsigned>(Bounds.bottom - Bounds.top)};
                 }
             }
 
@@ -715,20 +1253,44 @@ namespace lr::media
                     }
                 }
 
+                LastSubmittedSlot = Slot;
+                const bool DrawCursor = ShowCursorNow && DxgiCursor.Visible && DxgiCursor.Width > 0 &&
+                    DxgiCursor.Height > 0;
                 auto Output = AcquireBuffer();
-                if (!Output || !detail::WriteTexture(gst_buffer_peek_memory(Output.get(), 0),
+                GstMemory* OutMem = Output ? gst_buffer_peek_memory(Output.get(), 0) : nullptr;
+                if (!Output || !detail::WriteTexture(OutMem,
                     [&](ID3D11Texture2D* Target, UINT Index) noexcept
                     {
                         if (WaitFenceVal != 0 && NvencCtx4 && NvencFence)
                             NvencCtx4->Wait(NvencFence.Get(), WaitFenceVal);
                         // 复制和后续 d3d11convert 共用同一上下文，无需单独 Flush。
                         Context->CopySubresourceRegion(Target, Index, 0, 0, 0, SharedDstRing[Slot].Get(), 0, nullptr);
+                        if (DrawCursor && SharedDstSrv[Slot])
+                        {
+                            if (auto* TargetRtv =
+                                    gst_d3d11_memory_get_render_target_view(GST_D3D11_MEMORY_CAST(OutMem), 0))
+                            {
+                                DrawDxgiCursorLocked(TargetRtv, SharedDstSrv[Slot].Get());
+                            }
+                        }
                     }))
                     continue;
+                DxgiCursor.LastRenderedVisible = DrawCursor;
+                if (DrawCursor)
+                {
+                    DxgiCursor.LastRenderedPos = DxgiCursor.Pos;
+                    DxgiCursor.LastRenderedRevision = DxgiCursor.ShapeRevision;
+                }
                 GatePeriod = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
                 Next = detail::AfterCapture(Next, GateNow, GatePeriod);
                 ToPush = FinishCapture(std::move(Output), Now);
-                if (MoveCount && DynamicSaver.load())
+                if (ToPush && LatencyLab().Enabled())
+                {
+                    LatencyLab().Record(LatencyStage::T3CaptureFrame,
+                        static_cast<std::uint64_t>(GST_BUFFER_OFFSET(ToPush)));
+                }
+                PreviousSubmitted = ToPush && !FrameInfo.ProtectedContentMaskedOut;
+                if ((MoveCount || Dirty.W) && DynamicSaver.load())
                 {
                     // 只建议复用最大的一块。其余移动和新露出的像素也必须通过完整纹理比较。
                     detail::ScreenMove Best;
@@ -748,9 +1310,9 @@ namespace lr::media
                             Best = Candidate;
                         }
                     }
-                    std::scoped_lock MoveGuard(MoveMutex);
-                    LastMove = Best;
-                    MoveSequence = CaptureSequence;
+                    std::scoped_lock DamageGuard(DamageMutex);
+                    LastDamage = {Best, Dirty};
+                    DamageSequence = CaptureSequence;
                 }
             }
             if (ToPush)

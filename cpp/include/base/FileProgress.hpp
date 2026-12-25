@@ -51,5 +51,7 @@ namespace lr
         std::uint64_t Transferred = 0;
         /** @brief 当前速率，单位为千比特每秒。 */
         unsigned Kbps = 0;
+        /** @brief 等待顺序发送的队列剩余文件数（V3.4）。 */
+        std::uint32_t QueuedCount = 0;
     };
 } // namespace lr

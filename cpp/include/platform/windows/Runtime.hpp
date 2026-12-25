@@ -7,6 +7,7 @@
 #include <platform/windows/ConnectionInfo.hpp>
 #include <platform/windows/Display.hpp>
 #include <platform/windows/Network.hpp>
+#include <platform/windows/HostAudioControl.hpp>
 #include <platform/windows/System.hpp>
 #include <network/signaling/HubWorkspace.hpp>
 #include <runtime/terminal/TerminalHost.hpp>
@@ -138,6 +139,9 @@ namespace lr::windows
         std::uint64_t ClipboardRevision = 0;
         bool AudioShared = false;
         bool AudioMuted = false;
+        HostMuteIsolationStatus HostAudioIsolation = HostMuteIsolationStatus::Disabled;
+        std::uint64_t AudioHotplugCount = 0;
+        std::uint8_t GamepadMask = 0;
         bool PrivacyBlank = false;
         bool Recording = false;
         unsigned Display = 0;
@@ -249,6 +253,8 @@ namespace lr::windows
         std::function<ClipboardContent()> TestReadClipboard;
         std::function<ClipboardResult(std::span<const std::uint8_t>)> TestWriteClipboard;
         bool ShareAudio = false;
+        bool MuteHostAudio = false;
+        std::uint16_t GamepadDeadzone = 0;
         bool ReceiveAudio = false;
         bool MuteAudio = false;
         bool ListDisplays = false;
@@ -294,6 +300,8 @@ namespace lr::windows
         bool FileReceiving = true;
         /** @brief 安装代理只转交数据，不接收目标路径。 */
         std::shared_ptr<ReceiverFiles> FileRelay;
+        /** @brief 仅合成会话用于标记普通移动送入媒体通道的时刻。回调必须无阻塞且不得抛出。 */
+        std::function<void(std::uint16_t)> TestMotionDispatch;
     };
 
     /** @brief 一次已配对主机的硬件查询结果，成功和失败字段互斥。 */
@@ -456,9 +464,13 @@ namespace lr::windows
         void AllowClipboard(bool Allowed, std::uint64_t Generation);
         void RequestClipboard(bool ReadRemote, std::uint64_t Generation);
         void SyncClipboard(bool Enabled, std::uint64_t Generation);
+        /** @brief 通知本机剪贴板发生变化或会话切回前台，立即唤醒后台富剪贴板同步（支持 Win+V 与文件秒传）。 */
+        void NotifyClipboardChanged(std::uint64_t Generation);
         /** @brief 仅供已聚焦的会话窗口调用。空回调表示刚复制，非空回调表示等待粘贴。 */
         void ClipboardShortcut(std::uint64_t Generation, std::function<void(bool)> ResumePaste);
         void AllowSystemAudio(bool Enabled);
+        void SetMuteHostAudio(bool Enabled);
+        void SetGamepadDeadzone(std::uint16_t Threshold);
         void MuteSystemAudio(bool Muted, std::uint64_t Generation);
         void SelectDisplay(unsigned Display, std::uint64_t Generation);
         void OpenDisplayStream(unsigned Display, void* RenderWindow, std::uint64_t Generation);
@@ -469,6 +481,8 @@ namespace lr::windows
         void SetStreamPerformance(bool FullFps, bool FullBitrate, std::uint64_t Generation);
         /** @brief 立即请求主屏或副屏视频渲染器重绘最近一帧（消除窗口缩放或遮挡恢复时的短暂黑边）。 */
         void ExposeVideo(std::uint64_t Generation, unsigned Display = 0);
+        /** @brief 同步文档模式 1:1 原始像素缩放至主屏与并行副屏呈现器。 */
+        void SetZoomOneToOne(bool Enabled, std::uint64_t Generation = 0);
         /** @brief 开启或关闭双向语音（主控麦克风上行至被控端虚拟麦克风/扬声器）。 */
         void SetVoiceUplinkEnabled(bool Enabled, std::uint64_t Generation);
         /** @brief 设置或清除本机作为被控端时的独立安全访问密码（空字符串表示关闭）。 */
@@ -482,6 +496,7 @@ namespace lr::windows
         void RequestDisplayScreenOptions(unsigned DisplayId, std::uint64_t Generation);
         void ManageDisplay(DisplayCommand Command, std::uint64_t Generation);
         void OfferFile(std::filesystem::path Source, std::uint64_t Generation);
+        void OfferFiles(std::vector<std::filesystem::path> Sources, std::uint64_t Generation);
         void OfferClipboardBitmap(Bytes Bitmap, std::uint64_t Generation);
         void ApproveFile(std::optional<std::filesystem::path> Destination, std::uint64_t Generation,
             std::uint64_t Id);

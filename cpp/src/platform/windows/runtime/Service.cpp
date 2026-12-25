@@ -41,6 +41,7 @@ namespace lr::windows
           Journal(Options.ManagedReceiver ? std::filesystem::path{} : Directory / L"connections.bin"),
           KeepAlive(asio::make_work_guard(Io))
     {
+        RecoverHiddenHostCursors(Directory / "cursor-hidden.flag");
         ValidateInternet(Options.Internet, Options.TestInternet);
         LoadAccountLanCache();
         if (!Trust.Peers().empty())

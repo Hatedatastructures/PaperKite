@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Archive,
     [Parameter(Mandatory)][string]$Wix,
@@ -26,7 +26,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Stage)
     $App = Join-Path $Stage 'PaperKite'
-    $Executables = 'PaperKite.exe', 'PaperKiteReceiverService.exe', 'PaperKiteReceiverAgent.exe'
+    $Executables = 'PaperKite.exe', 'PaperKiteReceiverService.exe', 'PaperKiteReceiverAgent.exe', 'paperkite-cli.exe'
     foreach ($File in $Executables + @('flutter_windows.dll', 'sha256.json', 'runtime-manifest.json')) {
         if (!(Test-Path -LiteralPath (Join-Path $App $File) -PathType Leaf)) {
             throw "The Windows Flutter release archive must contain $File."
@@ -83,6 +83,21 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Windows driver signing validation failed for ${Name}. $Report" }
         }
         $BundleVirtualDriver = 1
+    }
+    $BundleGamepadDriver = 0
+    $GpDriver = Join-Path $App 'drivers\ViGEmBus'
+    if (Test-Path -LiteralPath $GpDriver -PathType Container) {
+        foreach ($File in 'Install-GamepadDriver.ps1', 'drivers\ViGEmBus\vigembus.inf',
+            'drivers\ViGEmBus\ViGEmBus.sys', 'drivers\ViGEmBus\ViGEmBus.cat') {
+            if (!(Test-Path -LiteralPath (Join-Path $App $File) -PathType Leaf)) { throw "Missing gamepad driver file $File." }
+        }
+        $GpCatalog = Join-Path $GpDriver 'ViGEmBus.cat'
+        $SignTool = (Get-Command signtool.exe -ErrorAction Stop).Source
+        foreach ($Name in 'vigembus.inf', 'ViGEmBus.sys') {
+            $Report = & $SignTool verify /kp /c $GpCatalog (Join-Path $GpDriver $Name) 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Windows driver signing validation failed for ${Name}. $Report" }
+        }
+        $BundleGamepadDriver = 1
     }
 
     # 在本次 Stage 内编译原生 Win32 安装动作助手，再由 WiX Binary 嵌入 MSI。
@@ -153,6 +168,7 @@ try {
     $Args = @('build', '-arch', 'x64', '-d', "ProductVersion=$Version", '-d', "ProductCode=$ProductCode",
         '-d', "PayloadDir=$App", '-d', "AppIcon=$(Join-Path $Repo 'windows\runner\Resources\AppIcon.ico')",
         '-d', "BundleVirtualDriver=$BundleVirtualDriver",
+        '-d', "BundleGamepadDriver=$BundleGamepadDriver",
         '-d', "PaperKiteInstallerHelper=$InstallerHelper",
         '-ext', $FirewallExtension, '-ext', $UtilExtension, '-intermediateFolder', (Join-Path $Stage 'wixobj'),
         '-o', $TemporaryMsi, (Join-Path $Repo 'packaging\Windows\Receiver.wxs'), $Payload)

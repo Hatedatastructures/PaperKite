@@ -96,7 +96,7 @@ class ConnectionHistory {
   }
 
   String get Payload =>
-      jsonEncode({'schema': 1, 'version': '0.6.63', 'sessions': Reports});
+      jsonEncode({'schema': 1, 'version': '0.6.65', 'sessions': Reports});
 
   static Uri? Endpoint(String Text) {
     final Url = Uri.tryParse(Text.trim());

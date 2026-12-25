@@ -4,8 +4,10 @@
 #include <media/detail/ScreenTile.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace lr::media::detail
@@ -38,11 +40,58 @@ namespace lr::media::detail
         ScreenMove Move;
         ScreenTile Tile;
 
+    private:
+        /** @brief 常见的光标或选区填充不需要排序。逐个验证坐标、重复项及空洞。 */
+        [[nodiscard]] auto Solid(std::span<const ChangedPixel> Pixels) const -> ScreenRect
+        {
+            const auto Color = Pixels.front().Bgra;
+            unsigned First = Pixels.front().Index, Last = First;
+            for (const auto& Pixel : Pixels)
+            {
+                if (Pixel.Bgra != Color) return {};
+                First = std::min(First, Pixel.Index);
+                Last = std::max(Last, Pixel.Index);
+            }
+            if (Last >= Width * Height) return {};
+            const unsigned L = First % Width, R = Last % Width, T = First / Width, H = Last / Width - T + 1;
+            if (R < L || (R - L + 1) * H != Pixels.size()) return {};
+            const unsigned W = R - L + 1;
+            std::array<std::uint8_t, MaxPixels> Seen{};
+            for (const auto& Pixel : Pixels)
+            {
+                const auto Delta = Pixel.Index - First;
+                const auto X = Delta % Width;
+                if (X >= W || std::exchange(Seen[Delta / Width * W + X], std::uint8_t{1})) return {};
+            }
+            return {L, T, W, H, Color};
+        }
+
+    public:
+        /** @brief 按行追加已校验的同色像素段。竖向相邻的同宽段共用一个矩形。 */
+        [[nodiscard]] auto AppendRun(unsigned X, unsigned Y, unsigned Run, std::uint32_t Color) -> bool
+        {
+            const auto Above = std::ranges::find_if(Rects, [&](const ScreenRect& R)
+            { return R.Left == X && R.Width == Run && R.Top + R.Height == Y && R.Bgra == Color; });
+            if (Above != Rects.end()) ++Above->Height;
+            else if (Rects.size() >= MaxRects) return false;
+            else Rects.push_back({X, Y, Run, 1, Color});
+            return true;
+        }
+
         [[nodiscard]] auto Build(std::span<ChangedPixel> Pixels) -> bool
         {
             if (!Width || !Height || Width > 16384 || Height > 16384 || Pixels.empty() ||
                 Pixels.size() > MaxPixels) return false;
-            std::ranges::sort(Pixels, {}, &ChangedPixel::Index);
+            if (Pixels.size() >= 32 && Rects.empty())
+            {
+                if (const auto SolidRect = Solid(Pixels); SolidRect.Width)
+                {
+                    Rects.push_back(SolidRect);
+                    return true;
+                }
+            }
+            if (!std::ranges::is_sorted(Pixels, {}, &ChangedPixel::Index))
+                std::ranges::sort(Pixels, {}, &ChangedPixel::Index);
             for (std::size_t I = 0; I < Pixels.size();)
             {
                 const auto [Index, Color] = Pixels[I++];
@@ -55,18 +104,17 @@ namespace lr::media::detail
                     ++I;
                     ++Run;
                 }
-                const auto Above = std::ranges::find_if(Rects, [&](const ScreenRect& R)
-                { return R.Left == X && R.Width == Run && R.Top + R.Height == Y && R.Bgra == Color; });
-                if (Above != Rects.end()) ++Above->Height;
-                else if (Rects.size() >= MaxRects) return false;
-                else Rects.push_back({X, Y, Run, 1, Color});
+                if (!AppendRun(X, Y, Run, Color)) return false;
             }
             return true;
         }
 
         [[nodiscard]] auto Pack(std::uint8_t Kind) const -> Bytes
         {
-            Bytes Output{'P', 'K', 1, Kind};
+            Bytes Output;
+            const auto SparseBytes = Header + RectBytes * Rects.size() + (Move.From.W ? 13 : 0);
+            Output.reserve(Kind != Update ? 16 : Tile.Box.W ? 256 : SparseBytes);
+            Output.insert(Output.end(), {'P', 'K', 1, Kind});
             const auto Put = [&](std::uint64_t Value, unsigned Count)
             {
                 while (Count--) Output.push_back(static_cast<std::uint8_t>(Value >> (Count * 8)));
