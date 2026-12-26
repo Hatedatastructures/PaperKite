@@ -4,6 +4,11 @@
 
 **[下载最新版](https://github.com/Hatedatastructures/PaperKite/releases/latest)**　·　[使用指南](QuickStart.md)　·　[第一次连接](#第一次连接)　·　[异地访问](QuickStart.md#异地访问和-clash)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/Media/DesktopDark.png">
+  <img src="docs/Media/DesktopLight.png" width="760" alt="Windows 客户端设备页：左侧是设备列表，右侧显示书房工作站的壁纸，可以选择进入桌面或文件传输。">
+</picture>
+
 ## 主要功能
 
 - **远程桌面**：在手机、平板或另一台电脑上查看并操作 Windows 桌面，支持键盘鼠标、触控和剪贴板。
@@ -50,6 +55,13 @@ Windows 主窗口右上角的 × 会把程序隐藏到托盘。要停止接收�
 - **只看画面。** 在 Android 端选「工具 → 观看模式」，触碰画面不会向对方电脑发送键鼠操作。
 - **收发文件。** Android 端选「工具 → 文件」。Windows 端在「会话控制」里选「文件传输」。如果「我的设备」里已有文件传输入口，也可以直接发送，接收方确认后选择保存位置。
 - **调整画质。** 在「连接详情」查看实际分辨率、帧率和码率，再到「串流画质」调整。两台 Windows 电脑都使用 0.6.63 或更高版本时，还可开启[省流模式](docs/Releases/v0.6.63.md)，减少编辑文档时的重复传输。
+
+远控窗口顶部会显示当前帧率、视频码率、往返延迟、预计每分钟用量和本次累计流量：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/Media/StatsDark.png">
+  <img src="docs/Media/StatsLight.png" width="620" alt="Windows 远控状态栏示例：60 帧每秒，码率 12.3 Mbps，往返延迟 18 ms，预计每分钟 93 MB，本次局域网累计 53.7 MB。">
+</picture>
 
 ## 在不同网络下使用
 
