@@ -201,34 +201,65 @@ extension _DesktopControls on _MobileDesktopPageState {
       alignment: Alignment.topRight,
       child: FittedBox(
         fit: BoxFit.scaleDown,
-        child: Material(
-          color: _Colors.Floating,
-          borderRadius: BorderRadius.circular(25),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(25),
-            onTap: widget.ViewOnly || _ChangingMode
-                ? null
-                : () => unawaited(_SetWatching(false)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.visibility_outlined,
-                    size: 18,
-                    color: _Colors.Accent,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x45000000),
+                blurRadius: 16,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: CustomPaint(
+                foregroundPainter: LuminousEdgePainter(
+                  RadiusValue: 999,
+                  Weight: 2.0,
+                  Dark: _Colors.Dark,
+                ),
+                child: Material(
+                  color: _Colors.Floating,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: widget.ViewOnly || _ChangingMode
+                        ? null
+                        : () => unawaited(_SetWatching(false)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 15,
+                        vertical: 11,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.visibility_outlined,
+                            size: 18,
+                            color: _Colors.Accent,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            _ChangingMode
+                                ? '正在切换…'
+                                : widget.ViewOnly
+                                ? '仅观看'
+                                : '仅观看   ·   恢复控制',
+                            style: TextStyle(
+                              color: _Colors.Ink,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    _ChangingMode
-                        ? '正在切换…'
-                        : widget.ViewOnly
-                        ? '仅观看'
-                        : '仅观看   ·   恢复控制',
-                    style: TextStyle(color: _Colors.Ink, fontSize: 13),
-                  ),
-                ],
+                ),
               ),
             ),
           ),

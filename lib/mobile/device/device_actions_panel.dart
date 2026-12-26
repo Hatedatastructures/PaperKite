@@ -17,30 +17,65 @@ class _DeviceActionsPanel extends StatelessWidget {
   final ValueChanged<String> OnOpenMode;
 
   Future<void> _ChooseTool(BuildContext Context) async {
-    const Tools = [
-      ('只看', '观看模式', Icons.visibility_outlined),
-      ('副屏', '无线副屏', Icons.add_to_queue_rounded),
-      ('文件', '文件', Icons.folder_outlined),
-      ('终端', '终端', Icons.terminal_rounded),
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Tools = [
+      ('只看', '观看模式', PaperKiteSymbols.Eye, Accent),
+      (
+        '副屏',
+        '无线副屏',
+        PaperKiteSymbols.PictureInPicture2,
+        ColorOsPalette.AccentViolet(Dark),
+      ),
+      (
+        '文件',
+        '文件',
+        PaperKiteSymbols.FolderOpen,
+        ColorOsPalette.AccentAmber(Dark),
+      ),
+      (
+        '终端',
+        '终端',
+        PaperKiteSymbols.SquareTerminal,
+        ColorOsPalette.AccentMint(Dark),
+      ),
     ];
     final Mode = await showModalBottomSheet<String>(
       context: Context,
       useSafeArea: true,
       isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: Surface,
+      backgroundColor: Colors.transparent,
       builder: (Sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-          children: [
-            for (final Tool in Tools)
-              ListTile(
-                leading: Icon(Tool.$3, color: Accent),
-                title: Text(Tool.$2),
-                onTap: () => Navigator.pop(Sheet, Tool.$1),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+          child: Material(
+            color: ColorOsPalette.SurfaceElevated(Dark),
+            shape: const ColorOsSquircleShape(RadiusValue: 30, Weight: 3.0),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (var I = 0; I < Tools.length; ++I) ...[
+                    if (I > 0)
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 48,
+                        endIndent: 12,
+                        color: ColorOsPalette.Hairline(Dark),
+                      ),
+                    ColorOsSettingRow(
+                      Symbol: Tools[I].$3,
+                      Tone: Tools[I].$4,
+                      Title: Tools[I].$2,
+                      OnTap: () => Navigator.pop(Sheet, Tools[I].$1),
+                    ),
+                  ],
+                ],
               ),
-          ],
+            ),
+          ),
         ),
       ),
     );
@@ -51,43 +86,118 @@ class _DeviceActionsPanel extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext Context) => ColoredBox(
-    color: Surface,
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        children: [
-          Expanded(
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Accent,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(0, 48),
+  Widget build(BuildContext Context) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Muted = ColorOsPalette.Muted(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Amber = ColorOsPalette.AccentAmber(Dark);
+    final Violet = ColorOsPalette.AccentViolet(Dark);
+
+    Widget OrbAction({
+      required IconData Symbol,
+      required String Label,
+      required Color Tone,
+      required VoidCallback OnTap,
+      bool Highlighted = false,
+    }) => Expanded(
+      child: SpringPressable(
+        OnTap: OnTap,
+        PressedScale: 0.90,
+        BorderRadiusValue: 20,
+        Child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Highlighted
+                ? Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: ColorOsPalette.AccentSubtle(Dark),
+                      border: Border.all(
+                        color: Accent.withValues(alpha: Dark ? 0.50 : 0.34),
+                        width: 0.9,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Accent.withValues(alpha: Dark ? 0.28 : 0.18),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Icon(Symbol, size: 22, color: Accent),
+                    ),
+                  )
+                : LuminousSurface(
+                    MaterialKind: LuminousMaterial.TopBarButton,
+                    Width: 50,
+                    Height: 50,
+                    RadiusValue: 999,
+                    Weight: 2.0,
+                    EnableBlur: false,
+                    Child: Center(
+                      child: Icon(Symbol, size: 21, color: Tone),
+                    ),
+                  ),
+            const SizedBox(height: 6),
+            Text(
+              Label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: Highlighted ? FontWeight.w600 : FontWeight.w500,
+                color: Highlighted ? ColorOsPalette.AccentText(Dark) : Muted,
               ),
-              onPressed: () {
-                HapticCue.Confirm();
-                OnOpenMode('桌面');
-              },
-              child: const Text('进入远程桌面'),
             ),
-          ),
-          const SizedBox(width: 8),
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              backgroundColor: Subtle,
-              foregroundColor: Ink,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              minimumSize: const Size(0, 48),
-            ),
-            onPressed: () => _ChooseTool(Context),
-            icon: const Icon(Icons.grid_view_rounded, size: 18),
-            label: const Text('工具'),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+
+    // 直接参考 ColorOS 17 `OPPO Enco Free4` 四圆快捷控制球（`07_blur_more_2.jpg`）。
+    // 「终端」按既有产品契约收口于「工具」浮层内，不在主详情首屏直接暴露。
+    return Row(
+      children: [
+        OrbAction(
+          Symbol: PaperKiteSymbols.Monitor,
+          Label: '远程桌面',
+          Tone: Accent,
+          Highlighted: true,
+          OnTap: () {
+            HapticCue.Confirm();
+            OnOpenMode('桌面');
+          },
+        ),
+        OrbAction(
+          Symbol: PaperKiteSymbols.Eye,
+          Label: '观看',
+          Tone: Mint,
+          OnTap: () {
+            HapticCue.Confirm();
+            OnOpenMode('只看');
+          },
+        ),
+        OrbAction(
+          Symbol: PaperKiteSymbols.PictureInPicture2,
+          Label: '副屏',
+          Tone: Amber,
+          OnTap: () {
+            HapticCue.Confirm();
+            OnOpenMode('副屏');
+          },
+        ),
+        OrbAction(
+          Symbol: PaperKiteSymbols.LayoutGrid,
+          Label: '工具',
+          Tone: Violet,
+          OnTap: () => _ChooseTool(Context),
+        ),
+      ],
+    );
+  }
 }
 
 /// 低频维护操作（局域网唤醒、备注与 MAC、移除设备）收口至顶部「更多」菜单。
@@ -102,89 +212,81 @@ Future<void> _ShowDeviceMoreSheet({
   final Ink = ColorOsPalette.Ink(Dark);
   final Red = ColorOsPalette.AccentRed(Dark);
   final Accent = ColorOsPalette.Accent(Dark);
-  final Hairline = ColorOsPalette.Hairline(Dark);
 
   await showModalBottomSheet<void>(
     context: Context,
-    backgroundColor: ColorOsPalette.Surface(Dark),
-    showDragHandle: true,
+    backgroundColor: Colors.transparent,
     builder: (Sheet) => SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
-              child: Text('更多操作', style: Theme.of(Sheet).textTheme.titleLarge),
-            ),
-            ListTile(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              leading: Icon(
-                Icons.power_settings_new_rounded,
-                color: Accent,
-                size: 21,
-              ),
-              title: Text(
-                '局域网唤醒 (WoL)',
-                style: TextStyle(
-                  color: Ink,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+        child: Material(
+          color: ColorOsPalette.SurfaceElevated(Dark),
+          shape: const ColorOsSquircleShape(RadiusValue: 30, Weight: 3.0),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 18, 14, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                  child: Text(
+                    '更多操作',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: Ink,
+                    ),
+                  ),
                 ),
-              ),
-              subtitle: Text(
-                Labels.MacAddress.isEmpty
-                    ? '需先在备注中登记 MAC 地址'
-                    : Labels.MacAddress,
-                style: Theme.of(Sheet).textTheme.bodySmall,
-              ),
-              onTap: () {
-                Navigator.pop(Sheet);
-                OnWake();
-              },
-            ),
-            ListTile(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              leading: Icon(Icons.edit_outlined, color: Ink, size: 21),
-              title: Text(
-                '编辑备注与 MAC',
-                style: TextStyle(
-                  color: Ink,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
+                ColorOsSettingRow(
+                  Symbol: PaperKiteSymbols.Power,
+                  Tone: Accent,
+                  Title: '局域网唤醒 (WoL)',
+                  Subtitle: Labels.MacAddress.isEmpty
+                      ? '需先在备注中登记 MAC 地址'
+                      : Labels.MacAddress,
+                  OnTap: () {
+                    Navigator.pop(Sheet);
+                    OnWake();
+                  },
                 ),
-              ),
-              onTap: () {
-                Navigator.pop(Sheet);
-                OnEdit();
-              },
-            ),
-            Divider(height: 12, thickness: 0.5, color: Hairline),
-            ListTile(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              leading: Icon(Icons.delete_outline_rounded, color: Red, size: 21),
-              title: Text(
-                '移除此设备',
-                style: TextStyle(
-                  color: Red,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  indent: 48,
+                  endIndent: 12,
+                  color: ColorOsPalette.Hairline(Dark),
                 ),
-              ),
-              onTap: () {
-                Navigator.pop(Sheet);
-                OnRemove();
-              },
+                ColorOsSettingRow(
+                  Symbol: PaperKiteSymbols.Pencil,
+                  Tone: Ink,
+                  Title: '编辑备注与 MAC',
+                  OnTap: () {
+                    Navigator.pop(Sheet);
+                    OnEdit();
+                  },
+                ),
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  indent: 48,
+                  endIndent: 12,
+                  color: ColorOsPalette.Hairline(Dark),
+                ),
+                ColorOsSettingRow(
+                  Symbol: PaperKiteSymbols.X,
+                  Tone: Red,
+                  Title: '移除此设备',
+                  OnTap: () {
+                    Navigator.pop(Sheet);
+                    OnRemove();
+                  },
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     ),

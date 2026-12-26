@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../desktop/core/os_icons.dart';
 import '../settings/account_page.dart';
 import '../pairing/add_device.dart';
 import '../tools/clipboard_page.dart';
 import '../theme/coloros_icons.dart';
 import '../theme/coloros_style.dart';
+import '../motion/detail_drawer.dart';
+import '../motion/pane_transition.dart';
 import '../desktop/desktop_page.dart';
 import '../tools/dev_preview_page.dart';
 import '../device/device_detail_page.dart';
@@ -16,8 +19,10 @@ import '../core/device_identity.dart';
 import '../core/device_index.dart';
 import '../tools/files_page.dart';
 import '../core/lan_link.dart';
+import '../core/live_island.dart';
 import '../core/mobile_pairing.dart';
 import '../core/native_bridges.dart';
+import '../core/recent_connections.dart';
 import '../phone_host/phone_host_bridge.dart';
 import '../phone_host/phone_host_page.dart';
 import '../pairing/nearby_devices.dart';
@@ -36,25 +41,42 @@ part 'home_device_sync.dart';
 part 'home_devices_tab.dart';
 part 'home_dialogs.dart';
 part 'home_profile_tab.dart';
+part 'home_resume.dart';
+part 'home_workbench.dart';
+part 'home_workbench_panel.dart';
 
-/// 移动端极简 3 栏架构（我的设备 / 远程协助 / 我的），对标网易 UU远程移动端排版与交互体验。
+/// 设备首页、远程协助与个人设置共用的移动端入口。
 class MobileHome extends StatefulWidget {
   const MobileHome({
     super.key,
     required this.LockedOnLeave,
     required this.ToggleLock,
+    this.CreateDirectory = DeviceDirectory.new,
+    this.Store,
+    this.DiscoverNearby = true,
   });
 
   final bool LockedOnLeave;
   final Future<String?> Function() ToggleLock;
+
+  /// 首页拥有并释放该目录，状态与壁纸都按设备指纹读取。
+  final DeviceDirectory Function() CreateDirectory;
+  final MobileStore? Store;
+  final bool DiscoverNearby;
 
   @override
   State<MobileHome> createState() => _MobileHomeState();
 }
 
 class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
-  final _Store = MobileStore();
-  final _Directory = DeviceDirectory();
+  late final _Store = widget.Store ?? MobileStore();
+  late final _Directory = widget.CreateDirectory();
+  final _NearbyKey = GlobalKey();
+  final _Recent = RecentConnections();
+  String? _SelectedPeer;
+  bool _BrowsingDevices = false;
+  final _SearchFocus = FocusNode();
+  final _ResumeScroll = ScrollController(keepScrollOffset: false);
   late final TaskCenterController _Tasks = TaskCenterController(_Store);
   late final TransferQueueController _Transfers = TransferQueueController(
     Store: _Store,
@@ -68,16 +90,19 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   MobilePairing? _AssistAttempt;
 
   bool _SettingsOpen = false;
+  bool _TabletMode = false;
+  bool _SavingLayout = false;
   Widget? _DetailPage;
   int _DetailId = 0;
   int _TabIndex = 0; // 0: 我的设备, 1: 远程协助, 2: 我的
-  String? _InspectedPeerFingerprint; // 平板方案 A 右侧悬浮设备详情抽屉当前选中的设备
-  PairedDevice? _LastInspectedPeer; // 抽屉滑出动画期间保留内容，彻底杜绝关闭瞬间闪白抽搐
-  double _DrawerDragDx = 0.0;
-  String _ProfileSubPane = 'settings'; // 平板「我的」右侧分栏当前子页
+  bool _AssistHelpOther = true; // true: 协助别人, false: 请别人协助
+  String? _InspectedPeerFingerprint; // 详情抽屉与主页当前目标分别保存。
+  _ProfileSection _ProfileSubPane = _ProfileSection.Settings;
+  final _ProfilePaneKey = GlobalKey();
+  bool _KeepProfilePane = false;
   final _SearchText = TextEditingController();
   String _Query = '';
-  final _CollapsedGroups = <String>{};
+  String _DeviceFilter = 'all'; // 'all' | 'online' | 'offline'
   bool _Confirming = false;
   bool _TasksReady = false;
   String? _PendingLink;
@@ -95,13 +120,14 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   String _AccountSecretHex = '';
   List<int>? _AccountSecret;
   String _AccountTag = '';
-  String? _RecentPeer, _RecentTask;
   DeviceIdentity? _Identity;
   RelayProfile? _Relay;
   List<PairedDevice> _Devices = [];
   String? _Issue;
   bool _Busy = false;
   bool _HapticsEnabled = true;
+  bool _AllowNotifications = true;
+  bool _SavingHaptics = false;
 
   static const _NavItems = [
     (Glyph: ColorOsGlyph.Devices, Label: '我的设备'),
@@ -117,9 +143,21 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _Directory.StatusRevision.addListener(_StatusChanged);
     TaskNotificationBridge.RegisterDeepLinkHandler(_HandleDeepLink);
     _StartStatusHeartbeat();
     unawaited(_Load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 展开宽屏时直接接管窄屏设置页。声明式移除页面不会触发用户返回回调。
+    final Wide = _UsesProfileColumns(MediaQuery.sizeOf(context));
+    if (Wide && _TabIndex == 2) {
+      _SettingsOpen = false;
+      _KeepProfilePane = true;
+    }
   }
 
   void _StartStatusHeartbeat() {
@@ -135,6 +173,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState State) {
     if (State == AppLifecycleState.resumed) {
       _AppForeground = true;
+      unawaited(_Tasks.RefreshPermission());
       _StartStatusHeartbeat();
       unawaited(_QuickStatusSweep());
       unawaited(_ProbeDevicesSilently());
@@ -153,7 +192,10 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     _AssistAttempt = null;
     TaskNotificationBridge.UnregisterDeepLinkHandler(_HandleDeepLink);
     WidgetsBinding.instance.removeObserver(this);
+    _Directory.StatusRevision.removeListener(_StatusChanged);
     _Directory.Dispose();
+    _ResumeScroll.dispose();
+    _SearchFocus.dispose();
     _SearchText.dispose();
     _AssistCode.dispose();
     _Transfers.dispose();
@@ -161,12 +203,97 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _StatusChanged() {
+    if (!mounted) return;
+    setState(() {
+      final SelectedStatus = _Directory.Status[_SelectedPeer];
+      if (!_TabletMode && SelectedStatus != null && SelectedStatus != '在线')
+        _SelectedPeer = null;
+    });
+  }
+
+  Future<void> _SetTabletMode(bool Next) async {
+    if (_SavingLayout || Next == _TabletMode) return;
+    HapticCue.Toggle(Next);
+    setState(() {
+      _SavingLayout = true;
+      _TabletMode = Next;
+      _EndBrowse();
+    });
+    try {
+      await _Store.UpdateMap(
+        'preferences',
+        (Fields) => Fields['tabletMode'] = Next,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _TabletMode = !Next;
+      ShowMobileNotice(context, '未能保存首页模式，已恢复原来的布局。', 2400);
+    } finally {
+      _SetState(() => _SavingLayout = false);
+    }
+  }
+
+  Future<void> _SetHaptics(bool Next) async {
+    if (_SavingHaptics || Next == _HapticsEnabled) return;
+    _SavingHaptics = true;
+    setState(() => _HapticsEnabled = HapticCue.Enabled = Next);
+    if (Next) HapticCue.Toggle(true);
+    try {
+      await _Store.UpdateMap(
+        'preferences',
+        (Fields) => Fields['haptics'] = Next,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _HapticsEnabled = HapticCue.Enabled = !Next);
+      ShowMobileNotice(context, '未能保存触感设置，已恢复。', 2200);
+    } finally {
+      _SetState(() => _SavingHaptics = false);
+    }
+  }
+
+  Future<void> _SetNotifications(bool Next) async {
+    await _Store.UpdateMap(
+      'preferences',
+      (Fields) => Fields['activityNotifications'] = Next,
+    );
+    LiveIslandController.Instance.SetNotificationsEnabled(Next);
+    if (!Next) {
+      for (final Task in _Tasks.AllTasks.where((Item) => Item.Active)) {
+        unawaited(TaskNotificationBridge.Cancel(Task.Id));
+      }
+    }
+    _SetState(() => _AllowNotifications = Next);
+  }
+
+  bool _UsesProfileColumns(Size Window) =>
+      Window.width >= 840 &&
+      Window.height >= 460 &&
+      Window.width > Window.height;
+
+  void _BackFromProfile() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final Wide = _UsesProfileColumns(MediaQuery.sizeOf(context));
+    setState(() {
+      _ProfileSubPane = _ProfileSection.Settings;
+      _KeepProfilePane = Wide;
+    });
+  }
+
   void _SelectTab(int Next) {
-    if (Next == _TabIndex && _DetailPage == null && !_SettingsOpen) return;
+    if (Next == _TabIndex && _DetailPage == null && !_SettingsOpen) {
+      if (Next == 0 && _BrowsingDevices) setState(_EndBrowse);
+      if (Next == 2) _BackFromProfile();
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _DetailPage = null;
       _SettingsOpen = false;
+      _ProfileSubPane = _ProfileSection.Settings;
+      _KeepProfilePane =
+          Next == 2 && _UsesProfileColumns(MediaQuery.sizeOf(context));
       _TabIndex = Next;
       _InspectedPeerFingerprint = null;
       _Issue = null;
@@ -186,93 +313,92 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       _PendingLink = Link;
       return;
     }
-    unawaited(_ShowTasks(Target.pathSegments.single));
+    unawaited(_ShowTaskDetail(Target.pathSegments.single));
   }
 
-  Future<void> _ShowTasks([String? Selected]) async {
-    final Key = Selected ?? '';
-    if (!mounted || !_OpenTaskLinks.add(Key)) return;
+  Future<void> _ShowTaskDetail(String Id) async {
+    if (!mounted || !_OpenTaskLinks.add(Id)) return;
     try {
       await Navigator.of(context).push<void>(
         ColorOsPageRoute(
-          (Page) => Scaffold(
-            appBar: AppBar(title: Text(Selected == null ? '任务中心' : '任务详情')),
-            body: MobileContent(
-              child: ListenableBuilder(
-                listenable: Listenable.merge([_Tasks, _Transfers]),
-                builder: (Context, _) {
-                  final Items = Selected == null
-                      ? _Tasks.AllTasks
-                      : [?_Tasks.Find(Selected)];
-                  final Transfers = Selected == null
-                      ? _Transfers.All
-                      : [?_Transfers.Find(Selected)];
-                  final Extra = Transfers.where(
-                    (Entry) => _Tasks.Find(Entry.Id) == null,
-                  );
-                  if (Items.isEmpty && Extra.isEmpty)
-                    return Center(
-                      child: Text(Selected == null ? '暂无任务' : '任务已移除或已过期'),
-                    );
-                  Widget RowFor(
-                    String Id,
-                    String Name,
-                    String Title,
-                    String Detail,
-                    IconData IconValue,
-                    double Progress,
-                  ) => Card(
-                    child: Column(
+          (Page) => ColorOsBackdrop(
+            Child: Scaffold(
+              backgroundColor: Colors.transparent,
+              appBar: MobilePageBar(Page, const Text('任务详情')),
+              body: MobileContent(
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([_Tasks, _Transfers]),
+                  builder: (Context, _) {
+                    final Task = _Tasks.Find(Id);
+                    final Transfer = Task == null ? _Transfers.Find(Id) : null;
+                    if (Task == null && Transfer == null) {
+                      return Center(
+                        child: Text(
+                          '任务已移除或已过期',
+                          style: Theme.of(Context).textTheme.bodySmall,
+                        ),
+                      );
+                    }
+                    final Dark =
+                        Theme.of(Context).brightness == Brightness.dark;
+                    final Accent = ColorOsPalette.Accent(Dark);
+                    final Name = Task?.DeviceName ?? Transfer!.DeviceName;
+                    final Detail = Task?.Detail ?? Transfer!.Message;
+                    final Progress = Task?.Progress ?? Transfer!.Progress;
+                    return ListView(
+                      padding: const EdgeInsets.all(16),
                       children: [
-                        ListTile(
-                          leading: Icon(IconValue),
-                          title: Text(Title),
-                          subtitle: Text('$Name\n$Detail'),
-                          onTap: Selected == null
-                              ? () => unawaited(_ShowTasks(Id))
-                              : null,
+                        LuminousGlassCard(
+                          Radius: 24,
+                          Padding: EdgeInsets.zero,
+                          Child: Column(
+                            children: [
+                              ColorOsSettingRow(
+                                Glyph: switch (Task?.Kind) {
+                                  TaskKind.Terminal => ColorOsGlyph.Terminal,
+                                  TaskKind.Session => ColorOsGlyph.Desktop,
+                                  TaskKind.Batch => ColorOsGlyph.Tasks,
+                                  TaskKind.Transfer ||
+                                  null => ColorOsGlyph.Files,
+                                },
+                                Tone: Accent,
+                                Title: Task?.Title ?? Transfer!.FileName,
+                                Subtitle: [
+                                  Name,
+                                  Detail,
+                                ].where((Part) => Part.isNotEmpty).join(' · '),
+                                Trailing: const SizedBox.shrink(),
+                              ),
+                              if (Progress > 0 && Progress < 1)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    14,
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: LinearProgressIndicator(
+                                      value: Progress,
+                                      minHeight: 5,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                        if (Progress > 0 && Progress < 1)
-                          LinearProgressIndicator(value: Progress),
                       ],
-                    ),
-                  );
-                  return ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      for (final Task in Items)
-                        RowFor(
-                          Task.Id,
-                          Task.DeviceName,
-                          Task.Title,
-                          Task.Detail,
-                          switch (Task.Kind) {
-                            TaskKind.Terminal => Icons.terminal_rounded,
-                            TaskKind.Transfer => Icons.swap_vert_rounded,
-                            TaskKind.Session => Icons.desktop_windows_outlined,
-                            TaskKind.Batch => Icons.checklist_rounded,
-                          },
-                          Task.Progress,
-                        ),
-                      for (final Entry in Extra)
-                        RowFor(
-                          Entry.Id,
-                          Entry.DeviceName,
-                          Entry.FileName,
-                          Entry.Message,
-                          Icons.swap_vert_rounded,
-                          Entry.Progress,
-                        ),
-                    ],
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
           ),
         ),
       );
     } finally {
-      _OpenTaskLinks.remove(Key);
+      _OpenTaskLinks.remove(Id);
     }
   }
 
@@ -286,9 +412,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         _Directory.Load(),
         DeviceIdentity.Load(_Store),
         _Store.Read('relay'),
-        _Store.Read('recent'),
+        _Store.ReadAfterWrites('recent'),
         _Store.Read('account'),
-        _Store.Read('preferences'),
+        _Store.ReadAfterWrites('preferences'),
       ]);
       if (!mounted || Version != _LoadVersion) return;
       final Saved = Loaded[0] as String?;
@@ -316,7 +442,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       final Relay = Profile == null || Profile.isEmpty
           ? null
           : RelayProfile.FromJson(jsonDecode(Profile));
-      final Last = Recent == null ? null : jsonDecode(Recent) as Map;
+      _Recent.Restore(Recent);
       if (AccountRaw != null && AccountRaw.isNotEmpty) {
         try {
           final AccountData = jsonDecode(AccountRaw) as Map<String, dynamic>;
@@ -338,26 +464,28 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
           );
         } catch (_) {}
       }
-      if (PrefRaw != null && PrefRaw.isNotEmpty) {
+      if (!_InitialLoaded && PrefRaw != null && PrefRaw.isNotEmpty) {
         try {
           final Pref = jsonDecode(PrefRaw) as Map<String, dynamic>;
-          _HapticsEnabled = Pref['haptics'] as bool? ?? true;
-          HapticCue.Enabled = _HapticsEnabled;
+          _TabletMode = Pref['tabletMode'] == true;
+          _AllowNotifications = Pref['activityNotifications'] != false;
+          _HapticsEnabled = Pref['haptics'] != false;
         } catch (_) {}
+      }
+      if (!_InitialLoaded) {
+        HapticCue.Enabled = _HapticsEnabled;
+        LiveIslandController.Instance.SetNotificationsEnabled(
+          _AllowNotifications,
+        );
       }
 
       // Only the authenticated probe can turn an unverified cold-start device online.
-      final ValidRecent = Devices.any((D) => D.Fingerprint == Last?['peer']);
-      if (Last != null && Last.isNotEmpty && !ValidRecent) {
-        unawaited(_Store.Write('recent', '{}').catchError((Object _) {}));
-      }
+      _RetainHistory(Devices);
       if (mounted) {
         setState(() {
           _Identity = Identity;
           _Devices = Devices;
           _Relay = Relay;
-          _RecentPeer = ValidRecent ? (Last?['peer']) : null;
-          _RecentTask = ValidRecent ? (Last?['task']) : null;
           _InitialLoaded = true;
           _Busy = false;
         });
@@ -403,9 +531,30 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     if (mounted && Version == _WriteVersion) {
       setState(() {
         _Devices = Cleaned;
+        _RetainHistory(Cleaned);
+        if (Cleaned.isEmpty) _EndBrowse();
         _Issue = null;
       });
     }
+  }
+
+  void _RetainHistory(List<PairedDevice> Devices) {
+    final Known = {for (final Device in Devices) Device.Fingerprint};
+    if (!Known.contains(_SelectedPeer)) _SelectedPeer = null;
+    if (!Known.contains(_InspectedPeerFingerprint))
+      _InspectedPeerFingerprint = null;
+    if (_Recent.Retain(Known)) _SaveRecent();
+  }
+
+  void _SaveRecent() => unawaited(
+    _Store.WriteCurrent('recent', _Recent.Encode).catchError((Object _) {}),
+  );
+
+  // 探测时可能已经预取壁纸。首次桌面成功前和身份异常时均不显示该缓存。
+  Uint8List? _Wallpaper(PairedDevice Peer) {
+    final Id = Peer.Fingerprint;
+    if (!_Recent.HasDesktop(Id) || _Directory.HasVerifiedError(Id)) return null;
+    return _Directory.Thumbnails[Id];
   }
 
   PairedDevice _WithAccountSecret(PairedDevice Peer) {
@@ -436,15 +585,11 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         return;
       Recorded = true;
       setState(() {
-        _RecentPeer = Peer.Fingerprint;
-        _RecentTask = Mode;
+        _SelectedPeer = Peer.Fingerprint;
+        _Recent.Connected(Peer.Fingerprint, Mode, DateTime.now());
+        if (_BrowsingDevices) _EndBrowse();
       });
-      unawaited(
-        _Store.Write(
-          'recent',
-          jsonEncode({'peer': Peer.Fingerprint, 'task': Mode}),
-        ).catchError((Object _) {}),
-      );
+      _SaveRecent();
     }
 
     final Flag = switch (Mode) {
@@ -497,7 +642,8 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         Capabilities: Supported,
         ViewOnly: Mode == '只看',
         ExtendSecondScreen: Mode == '副屏',
-        BackdropBytes: _Directory.Thumbnails[ActivePeer.Fingerprint],
+        FirstDesktop: !_Recent.HasDesktop(ActivePeer.Fingerprint),
+        BackdropBytes: _Wallpaper(ActivePeer),
         InitialVirtualDisplayReady:
             _Directory.HostSpecs[ActivePeer.Fingerprint]?.VirtualDisplayReady ??
             false,
@@ -599,9 +745,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       Online: _Directory.Status[Peer.Fingerprint] == '在线',
       StatusRevision: _Directory.StatusRevision,
       ReadStatus: () => _Directory.DisplayStatus(Peer.Fingerprint),
-      ReadThumbnail: () => _Directory.Thumbnails[Peer.Fingerprint],
+      ReadThumbnail: () => _Wallpaper(Peer),
       ReadOnline: () => _Directory.Status[Peer.Fingerprint] == '在线',
-      Thumbnail: _Directory.Thumbnails[Peer.Fingerprint],
+      Thumbnail: _Wallpaper(Peer),
       Specs: _Directory.HostSpecs[Peer.Fingerprint],
       OnRefreshSpecs: Identity == null || Identity.Certificate == 'fixture'
           ? null
@@ -641,11 +787,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   }) async {
     if (TabletDrawer) {
       HapticCue.Detent();
-      setState(() {
-        _LastInspectedPeer = Peer;
-        _InspectedPeerFingerprint = Peer.Fingerprint;
-        _DrawerDragDx = 0.0;
-      });
+      setState(() => _InspectedPeerFingerprint = Peer.Fingerprint);
       return;
     }
     await Navigator.push<void>(
@@ -657,163 +799,220 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext Context) => LayoutBuilder(
     builder: (Context, Bounds) {
-      final IsLandscapeTablet =
-          Bounds.maxWidth >= 840 && Bounds.maxHeight >= 460;
+      final IsLandscapeTablet = _UsesProfileColumns(Bounds.biggest);
       final IsTabletGrid = Bounds.maxWidth >= 600 && Bounds.maxHeight >= 460;
       final CompactLandscape = Bounds.maxWidth >= 540 && Bounds.maxHeight < 460;
+      final SafeWidth =
+          Bounds.maxWidth - MediaQuery.viewPaddingOf(Context).horizontal;
+      final Split =
+          _TabletMode &&
+          IsLandscapeTablet &&
+          SafeWidth >= 840 &&
+          MediaQuery.textScalerOf(Context).scale(16) <= 21.6;
+      final Side = Split && _TabIndex == 2
+          ? (SafeWidth * .29).clamp(292.0, 344.0)
+          : (SafeWidth * .265).clamp(260.0, 344.0);
+      final PanelWidth = Split ? SafeWidth - Side - 14 : null;
+      final WideAssist =
+          IsLandscapeTablet && (PanelWidth == null || PanelWidth >= 760);
+      final ShowBottomBar =
+          (IsLandscapeTablet && !Split) ||
+          !IsTabletGrid ||
+          (!Split && _DetailPage == null) ||
+          _DetailPage is PhoneHostPage;
       final Inspected = _InspectedPeerFingerprint == null
           ? null
           : _Devices.where(
               (D) => D.Fingerprint == _InspectedPeerFingerprint,
             ).firstOrNull;
-      if (Inspected != null) {
-        _LastInspectedPeer = Inspected;
-      }
 
-      if (!IsLandscapeTablet) {
-        final Tabs = IndexedStack(
+      // 同一个导航器跨方向保留文件、终端与设置子页。只有首页让壁纸延伸到浮岛下方。
+      Widget Tabs(Widget Devices) => PaneTransition(
+        key: const ValueKey('home-tab-motion'),
+        Selection: _TabIndex,
+        Travel: const Offset(0, 10),
+        Child: IndexedStack(
           index: _TabIndex,
           children: [
-            _DevicesTab(
-              Context,
-              IsGrid: IsTabletGrid,
-              CompactLandscape: CompactLandscape,
+            TickerMode(enabled: _TabIndex == 0, child: Devices),
+            TickerMode(
+              enabled: _TabIndex == 1,
+              child: _AssistTab(
+                Context,
+                IsWide: WideAssist,
+                IsMedium: IsTabletGrid && !WideAssist,
+              ),
             ),
-            _AssistTab(Context, IsMedium: IsTabletGrid),
-            _ProfileTab(Context, IsMedium: IsTabletGrid),
+            if (_TabIndex == 2)
+              _ProfileTab(Context, IsWide: IsLandscapeTablet, Workbench: Split)
+            else
+              const SizedBox.shrink(),
           ],
-        );
-        // Keep primary navigation outside the settings stack on portrait tablets.
-        // File and terminal workspaces retain the full screen.
-        final ProfileDetail = _SettingsOpen || _DetailPage is PhoneHostPage;
-        final HomeScaffold = ColorOsBackdrop(
-          Child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Scaffold(
-                backgroundColor: Colors.transparent,
-                extendBody: !CompactLandscape && !ProfileDetail,
-                body: IsTabletGrid ? _DetailNavigator(BaseChild: Tabs) : Tabs,
-                bottomNavigationBar:
-                    !IsTabletGrid || _DetailPage == null || ProfileDetail
-                    ? LiquidGlassTabBar(
-                        Items: _NavItems,
-                        SelectedIndex: _TabIndex,
-                        OnSelected: _SelectTab,
-                      )
-                    : null,
-              ),
-              if (IsTabletGrid || Inspected != null)
-                _TabletDetailOverlay(
-                  Context,
-                  Peer: Inspected,
-                  DrawerWidth: 380,
-                ),
-            ],
-          ),
-        );
-        return IsTabletGrid
-            ? HomeScaffold
-            : _DetailNavigator(BaseChild: HomeScaffold);
-      }
-
-      // 平板横屏（方案 A）：单一统一 ColorOsBackdrop + 左侧居中悬浮胶囊 + 全幅自适应主舞台
-      final TabletStage = Stack(
-        fit: StackFit.expand,
-        children: [
-          IndexedStack(
-            index: _TabIndex,
-            children: [
-              _DevicesTab(Context, IsGrid: true, IsWide: true),
-              _AssistTab(Context, IsWide: true, IsMedium: false),
-              _ProfileTab(Context, IsWide: true, IsMedium: false),
-            ],
-          ),
-          _TabletDetailOverlay(Context, Peer: Inspected, DrawerWidth: 404),
-        ],
-      );
-
-      return ColorOsBackdrop(
-        Child: Scaffold(
-          backgroundColor: Colors.transparent,
-          body: Row(
-            children: [
-              ColorOsTabletRail(
-                Items: _NavItems,
-                SelectedIndex: _TabIndex,
-                OnSelected: _SelectTab,
-              ),
-              Expanded(child: _DetailNavigator(BaseChild: TabletStage)),
-            ],
-          ),
         ),
       );
+      final Main = _TabletMode
+          ? _Workbench(
+              Context,
+              Tabs,
+              Side: Split ? Side : null,
+              Tablet: IsTabletGrid,
+            )
+          : Tabs(
+              _DevicesTab(
+                Context,
+                IsGrid: IsTabletGrid,
+                IsWide: IsLandscapeTablet,
+                CompactLandscape: CompactLandscape,
+              ),
+            );
+      final HomeScaffold = ColorOsBackdrop(
+        Child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Scaffold(
+              backgroundColor: Colors.transparent,
+              extendBody: _TabIndex == 0 && _DetailPage == null,
+              body: IsTabletGrid
+                  ? _DetailNavigator(
+                      BaseChild: Main,
+                      Split: Split,
+                      ProfileWide: IsLandscapeTablet,
+                    )
+                  : Main,
+              bottomNavigationBar:
+                  ShowBottomBar && MediaQuery.viewInsetsOf(Context).bottom == 0
+                  ? LiquidGlassTabBar(
+                      Items: _NavItems,
+                      SelectedIndex: _TabIndex,
+                      OnSelected: _SelectTab,
+                    )
+                  : null,
+            ),
+            if (IsTabletGrid || Inspected != null)
+              _TabletDetailOverlay(
+                Peer: Inspected,
+                DrawerWidth: IsLandscapeTablet ? 412 : 388,
+              ),
+          ],
+        ),
+      );
+      return IsTabletGrid
+          ? HomeScaffold
+          : _DetailNavigator(BaseChild: HomeScaffold);
     },
   );
 
-  Widget _DetailNavigator({required Widget BaseChild}) =>
-      NavigatorPopHandler<Object?>(
-        enabled:
-            _SettingsOpen ||
-            _DetailPage != null ||
-            _InspectedPeerFingerprint != null,
-        onPopWithResult: (Result) {
-          if (_DetailPage != null || _SettingsOpen) {
-            _Navigator.currentState?.maybePop(Result);
-          } else if (_InspectedPeerFingerprint != null && mounted) {
+  Widget _DetailNavigator({
+    required Widget BaseChild,
+    bool Split = false,
+    bool ProfileWide = false,
+  }) {
+    final BackToProfile =
+        _TabIndex == 2 &&
+        (_ProfileSubPane != _ProfileSection.Settings ||
+            (!ProfileWide && _KeepProfilePane));
+    final SearchOpen =
+        (_BrowsingDevices && _TabIndex == 0) ||
+        (_TabletMode &&
+            _Query.isNotEmpty &&
+            (_TabIndex == 0 || (Split && _TabIndex == 1)));
+    // 目录和抽屉只是首页的局部状态，即使内部导航器只有一页也要截获返回手势。
+    return PopScope<Object?>(
+      canPop:
+          !_SettingsOpen &&
+          _DetailPage == null &&
+          _InspectedPeerFingerprint == null &&
+          !SearchOpen &&
+          !(Split && _TabIndex != 0) &&
+          _TabIndex != 2,
+      onPopInvokedWithResult: (DidPop, Result) {
+        if (DidPop || !mounted) return;
+        if (_DetailPage != null || _SettingsOpen) {
+          _Navigator.currentState?.maybePop(Result);
+        } else if (_InspectedPeerFingerprint != null && mounted) {
+          setState(() => _InspectedPeerFingerprint = null);
+        } else if (BackToProfile) {
+          _BackFromProfile();
+        } else if (SearchOpen) {
+          setState(_EndBrowse);
+        } else if (_TabIndex == 2 || Split && _TabIndex != 0) {
+          _SelectTab(0);
+        }
+      },
+      child: Navigator(
+        key: _Navigator,
+        pages: [
+          // 横竖屏只更新布局，不让旧主页脱离 Scaffold 后继续执行退场动画。
+          ColorOsTransitionPage<void>(
+            key: const ValueKey('home'),
+            Child: BaseChild,
+          ),
+          if (_SettingsOpen)
+            ColorOsTransitionPage<void>(
+              key: const ValueKey('settings'),
+              Child: _BuildSettingsPage(Embedded: false),
+            ),
+          if (_DetailPage != null)
+            ColorOsTransitionPage<void>(
+              key: ValueKey(_DetailId),
+              Child: _DetailPage!,
+            ),
+        ],
+        onDidRemovePage: (Page) {
+          if (!mounted) return;
+          if (Page.key == const ValueKey('settings') && _SettingsOpen) {
             setState(() {
-              _InspectedPeerFingerprint = null;
-              _DrawerDragDx = 0.0;
+              _SettingsOpen = false;
+              _KeepProfilePane = false;
             });
+          } else if (Page.key == ValueKey(_DetailId) && _DetailPage != null) {
+            setState(() => _DetailPage = null);
           }
         },
-        child: Navigator(
-          key: _Navigator,
-          pages: [
-            // 横竖屏只更新布局，不让旧主页脱离 Scaffold 后继续执行退场动画。
-            ColorOsTransitionPage<void>(
-              key: const ValueKey('home'),
-              Child: BaseChild,
-            ),
-            if (_SettingsOpen)
-              ColorOsTransitionPage<void>(
-                key: const ValueKey('settings'),
-                Child: _BuildSettingsPage(Embedded: false),
-              ),
-            if (_DetailPage != null)
-              ColorOsTransitionPage<void>(
-                key: ValueKey(_DetailId),
-                Child: _DetailPage!,
-              ),
-          ],
-          onDidRemovePage: (Page) {
-            if (!mounted) return;
-            if (Page.key == const ValueKey('settings') && _SettingsOpen) {
-              setState(() => _SettingsOpen = false);
-            } else if (Page.key == ValueKey(_DetailId) && _DetailPage != null) {
-              setState(() => _DetailPage = null);
-            }
-          },
-        ),
-      );
+      ),
+    );
+  }
 
   Widget _NoticeBanner(BuildContext Context, Color Accent) {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: ColorOsPalette.Surface(Dark),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Accent.withValues(alpha: 0.28)),
-      ),
-      child: Row(
+    return LuminousGlassCard(
+      Radius: 24,
+      Padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      Margin: EdgeInsets.zero,
+      Child: Row(
         children: [
-          Icon(Icons.info_outline_rounded, color: Accent, size: 18),
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: ColorOsPalette.AccentSubtle(Dark),
+            ),
+            child: Icon(
+              Icons.info_outline_rounded,
+              color: ColorOsPalette.AccentText(Dark),
+              size: 17,
+            ),
+          ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(_Issue!, style: Theme.of(Context).textTheme.bodyMedium),
+            child: Text(
+              _Issue!,
+              style: Theme.of(
+                Context,
+              ).textTheme.bodySmall?.copyWith(color: ColorOsPalette.Ink(Dark)),
+            ),
           ),
-          TextButton(
+          const SizedBox(width: 8),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(52, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              textStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             onPressed: () => setState(() => _Issue = null),
             child: const Text('知道了'),
           ),

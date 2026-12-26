@@ -5,12 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'native_bridges.dart';
 
 /// 系统实况通知任务类型（严格通过系统官方 Live Updates 接口呈现，不自绘悬浮窗）。
-enum LiveIslandKind {
-  Reconnecting,
-  Session,
-  Transfer,
-  Terminal,
-}
+enum LiveIslandKind { Reconnecting, Session, Transfer, Terminal }
 
 /// 单条系统实况活动快照。
 class LiveIslandItem {
@@ -74,6 +69,19 @@ class LiveIslandController extends ChangeNotifier {
   final _Items = <String, LiveIslandItem>{};
   Timer? _DemoTimer;
   String? _LastSyncedSignature;
+  bool _NotificationsEnabled = true;
+
+  bool get NotificationsEnabled => _NotificationsEnabled;
+  bool get Testing => _Items.containsKey('live_test');
+
+  /// 暂停系统提醒时仍跟踪任务，重新开启后可以恢复最新进度。
+  void SetNotificationsEnabled(bool Enabled) {
+    if (Enabled == _NotificationsEnabled) return;
+    _NotificationsEnabled = Enabled;
+    if (!Enabled) StopSystemNotificationTest();
+    _SyncNative();
+    notifyListeners();
+  }
 
   bool get HasActive => _Items.isNotEmpty;
   int get ActiveCount => _Items.length;
@@ -90,6 +98,11 @@ class LiveIslandController extends ChangeNotifier {
   }
 
   void Upsert(LiveIslandItem Item, {bool SyncNative = true}) {
+    if (Item.Id != 'live_test' && Testing) {
+      _DemoTimer?.cancel();
+      _DemoTimer = null;
+      _Items.remove('live_test');
+    }
     _Items[Item.Id] = Item;
     notifyListeners();
     if (SyncNative) _SyncNative();
@@ -112,7 +125,9 @@ class LiveIslandController extends ChangeNotifier {
   }
 
   void _HandleNativeAction(String Action, String Id) {
-    final Target = _Items[Id] ?? Active;
+    // 已结束的预览和旧通知不能对当前会话执行「断开」。
+    if (!_NotificationsEnabled) return;
+    final Target = Id.isEmpty ? Active : _Items[Id];
     if (Target == null) return;
     if (Action == 'disconnect' || Action == 'cancel') {
       Target.OnSecondary?.call();
@@ -123,7 +138,7 @@ class LiveIslandController extends ChangeNotifier {
   }
 
   void _SyncNative() {
-    final Current = Active;
+    final Current = _NotificationsEnabled ? Active : null;
     if (Current == null) {
       if (_LastSyncedSignature != null) {
         _LastSyncedSignature = null;
@@ -131,76 +146,80 @@ class LiveIslandController extends ChangeNotifier {
       }
       return;
     }
-    final Sig =
-        '${Current.Id}|${Current.WireKindName}|${Current.Title}|${Current.Body}|${Current.ShortText}|${Current.Progress}/${Current.Max}';
-    if (Sig == _LastSyncedSignature) return;
-    _LastSyncedSignature = Sig;
-    unawaited(
-      TaskNotificationBridge.UpdateLiveActivity(
-        Id: Current.Id,
-        Kind: Current.WireKindName,
-        Title: Current.Title,
-        Body: Current.Body,
-        ShortText: Current.ShortText,
-        Progress: Current.Progress,
-        Max: Current.Max,
-        StartedAtMs: Current.StartedAtMs,
-        ShowChronometer: Current.ShowChronometer,
-        PrimaryLabel: Current.PrimaryLabel,
-        SecondaryLabel: Current.SecondaryLabel,
-        DeepLink: Current.DeepLink,
-      ),
-    );
+    unawaited(_Publish(Current));
   }
 
-  /// 向系统实况通知接口发送一条 6 秒三态实况测试（远控计时 → 文件传输进度 → 结束），供用户在系统状态栏/通知栏验收。
-  void StartSystemNotificationTest() {
+  Future<bool> _Publish(LiveIslandItem Current) async {
+    final Sig =
+        '${Current.Id}|${Current.WireKindName}|${Current.Title}|${Current.Body}|${Current.ShortText}|${Current.Progress}/${Current.Max}';
+    if (Sig == _LastSyncedSignature) return true;
+    _LastSyncedSignature = Sig;
+    final Accepted = await TaskNotificationBridge.UpdateLiveActivity(
+      Id: Current.Id,
+      Kind: Current.WireKindName,
+      Title: Current.Title,
+      Body: Current.Body,
+      ShortText: Current.ShortText,
+      Progress: Current.Progress,
+      Max: Current.Max,
+      StartedAtMs: Current.StartedAtMs,
+      ShowChronometer: Current.ShowChronometer,
+      PrimaryLabel: Current.PrimaryLabel,
+      SecondaryLabel: Current.SecondaryLabel,
+      DeepLink: Current.DeepLink,
+    );
+    if (!Accepted && _LastSyncedSignature == Sig) _LastSyncedSignature = null;
+    return Accepted;
+  }
+
+  /// 测试只在没有真实任务时运行，首条消息被系统拒绝时立即结束。
+  Future<bool> StartSystemNotificationTest() async {
+    if (!_NotificationsEnabled || HasActive) return false;
     _DemoTimer?.cancel();
     final Started = DateTime.now().millisecondsSinceEpoch;
-    var Step = 0;
-
-    void Emit() {
-      if (Step == 0) {
-        Upsert(
-          LiveIslandItem(
-            Id: 'live_test',
-            Kind: LiveIslandKind.Session,
-            Title: '正在远控 WANG',
-            Body: '局域网免中继直连 · 键鼠触控已就绪',
-            ShortText: 'WANG',
-            StartedAtMs: Started,
-            ShowChronometer: true,
-            PrimaryLabel: '回到画面',
-            SecondaryLabel: '结束测试',
-            OnSecondary: StopSystemNotificationTest,
-          ),
-        );
-      } else if (Step >= 1 && Step <= 3) {
-        final Pct = Step * 30;
-        Upsert(
-          LiveIslandItem(
-            Id: 'live_test',
-            Kind: LiveIslandKind.Transfer,
-            Title: '正在传输 PaperKite.zip',
-            Body: '局域网直传 · $Pct%',
-            ShortText: '↓ $Pct%',
-            Progress: Pct,
-            Max: 100,
-            StartedAtMs: Started,
-            PrimaryLabel: '查看传输',
-            SecondaryLabel: '取消测试',
-            OnSecondary: StopSystemNotificationTest,
-          ),
-        );
-      } else {
+    final Demo = LiveIslandItem(
+      Id: 'live_test',
+      Kind: LiveIslandKind.Session,
+      Title: '纸鸢 · 通知测试',
+      Body: '远控计时预览',
+      ShortText: '测试',
+      StartedAtMs: Started,
+      ShowChronometer: true,
+      PrimaryLabel: '返回纸鸢',
+      SecondaryLabel: '结束测试',
+      OnSecondary: StopSystemNotificationTest,
+    );
+    Upsert(Demo, SyncNative: false);
+    final Accepted = await _Publish(Demo);
+    if (!identical(_Items[Demo.Id], Demo)) return false;
+    if (!Accepted) {
+      StopSystemNotificationTest();
+      return false;
+    }
+    _DemoTimer = Timer.periodic(const Duration(milliseconds: 1500), (
+      TimerValue,
+    ) {
+      if (TimerValue.tick >= 4) {
         StopSystemNotificationTest();
         return;
       }
-      Step++;
-    }
-
-    Emit();
-    _DemoTimer = Timer.periodic(const Duration(milliseconds: 1600), (_) => Emit());
+      final Percent = TimerValue.tick * 30;
+      Upsert(
+        LiveIslandItem(
+          Id: Demo.Id,
+          Kind: LiveIslandKind.Transfer,
+          Title: Demo.Title,
+          Body: '传输进度预览 · $Percent%',
+          ShortText: '$Percent%',
+          Progress: Percent,
+          StartedAtMs: Started,
+          PrimaryLabel: Demo.PrimaryLabel,
+          SecondaryLabel: Demo.SecondaryLabel,
+          OnSecondary: StopSystemNotificationTest,
+        ),
+      );
+    });
+    return true;
   }
 
   void StopSystemNotificationTest() {

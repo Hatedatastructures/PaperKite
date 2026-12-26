@@ -49,6 +49,8 @@ flutter:
     - assets/icons/paperkite.svg
     - assets/icons/Lucide-LICENSE.txt
     - assets/desktop/
+    - assets/mobile/windows_light.jpg
+    - assets/mobile/windows_dark.jpg
     - assets/terminal/
     - assets/terminal/vendor/xterm-6.0.0/
     - assets/terminal/vendor/addon-fit-0.11.0/

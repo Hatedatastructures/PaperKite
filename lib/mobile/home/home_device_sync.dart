@@ -25,6 +25,11 @@ extension _HomeDeviceSync on _MobileHomeState {
           ),
           ..._Devices.where((Other) => Other.Fingerprint != Peer.Fingerprint),
         ]);
+        _SetState(() {
+          _EndBrowse();
+          _SelectedPeer = Peer.Fingerprint;
+          if (_TabletMode || _TabIndex == 2) _TabIndex = 0;
+        });
         unawaited(_ProbeDevicesSilently());
       }
     } catch (_) {

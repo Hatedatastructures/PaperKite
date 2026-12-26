@@ -38,6 +38,8 @@ import 'performance_hud.dart';
 import 'session_ink.dart';
 import 'session_style.dart';
 import 'session_viewport.dart';
+import '../theme/coloros_luminous.dart';
+import '../theme/coloros_style.dart' show DeviceWallpaper;
 
 part 'desktop_controls.dart';
 part 'desktop_display_sheet.dart';
@@ -102,6 +104,7 @@ class MobileDesktopPage extends StatefulWidget {
     this.Capabilities,
     this.ViewOnly = false,
     this.BackdropBytes,
+    this.FirstDesktop = false,
     this.InitialVirtualDisplayReady = false,
     this.AutoLandscape = true,
     this.ExtendSecondScreen = false,
@@ -115,6 +118,7 @@ class MobileDesktopPage extends StatefulWidget {
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final Uint8List? BackdropBytes;
+  final bool FirstDesktop;
   final bool InitialVirtualDisplayReady;
   final bool AutoLandscape;
   final bool ExtendSecondScreen;
@@ -368,7 +372,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _BackdropBytes = widget.BackdropBytes;
+    _BackdropBytes = widget.FirstDesktop ? null : widget.BackdropBytes;
     _Status = '正在连接 ${widget.Peer.Name}…';
     unawaited(_ApplySessionOrientation(Landscape: _Landscape));
     _PipSub = DisplayModeBridge.SessionPipChanges().listen(_OnPipChanged);
@@ -439,7 +443,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   }
 
   Future<void> _LoadCachedBackdropIfMissing() async {
-    if (_BackdropBytes != null) return;
+    if (widget.FirstDesktop || _BackdropBytes != null) return;
     try {
       final Raw = await _Store.Read('wallpapers_v2');
       if (Raw == null || Raw.isEmpty) return;

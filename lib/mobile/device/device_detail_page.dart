@@ -210,68 +210,136 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     final Ink = ColorOsPalette.Ink(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
 
+    final Mint = ColorOsPalette.AccentMint(Dark);
     final HeroSubtitle = (_Specs?.Os.isNotEmpty ?? false)
         ? _Specs!.Os
         : ((_Specs?.Uptime.isNotEmpty ?? false)
               ? 'Windows · 已运行 ${_Specs!.Uptime}'
               : 'Windows');
 
-    final Hero = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: Dark ? 0.30 : 0.065),
-            blurRadius: 24,
-            spreadRadius: -4,
-            offset: const Offset(0, 8),
+    final IdentityBlock = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            widget.Peer.Name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.w700,
+              color: Ink,
+              letterSpacing: -0.45,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _Online ? Mint : Muted,
+                  boxShadow: _Online
+                      ? [
+                          BoxShadow(
+                            color: Mint.withValues(alpha: 0.72),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                _View.Status,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _Online ? Mint : Muted,
+                ),
+              ),
+              Text(
+                '  |  ',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: ColorOsPalette.Tertiary(Dark),
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  HeroSubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: Muted),
+                ),
+              ),
+            ],
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _DeviceHeroHeader(
-              PeerName: widget.Peer.Name,
-              HeroSubtitle: HeroSubtitle,
-              Online: _Online,
-              Status: _View.Status,
-              Thumbnail: _View.Thumbnail,
-              OnTapPreview: !_Online
-                  ? null
-                  : () {
-                      HapticCue.Confirm();
-                      _Dismiss();
-                      widget.OnOpenMode('桌面');
-                    },
-            ),
-            _DeviceActionsPanel(
-              Surface: Surface,
-              Subtle: Subtle,
-              Ink: Ink,
-              Accent: Accent,
-              OnOpenMode: (Mode) {
-                _Dismiss();
-                widget.OnOpenMode(Mode);
-              },
-            ),
-          ],
+    );
+
+    void LaunchDesktop() {
+      HapticCue.Confirm();
+      _Dismiss();
+      widget.OnOpenMode('桌面');
+    }
+
+    final Window = MediaQuery.sizeOf(Context);
+    final Compact =
+        !widget.Embedded && Window.width >= 600 && Window.height < 460;
+    final ActionsPanel = _DeviceActionsPanel(
+      Surface: Surface,
+      Subtle: Subtle,
+      Ink: Ink,
+      Accent: Accent,
+      OnOpenMode: (Mode) {
+        _Dismiss();
+        widget.OnOpenMode(Mode);
+      },
+    );
+    final PreviewStage = _DeviceHeroHeader(
+      Online: _Online,
+      Thumbnail: _View.Thumbnail,
+      OnTapPreview: !_Online ? null : LaunchDesktop,
+    );
+    final Hero = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IdentityBlock,
+        PreviewStage,
+        if (!Compact) ...[const SizedBox(height: 14), ActionsPanel],
+      ],
+    );
+    final PrimaryCta = Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: SpringPressable(
+        OnTap: LaunchDesktop,
+        PressedScale: 0.96,
+        BorderRadiusValue: 999,
+        Child: LuminousPrimaryButton(
+          Label: '进入远程桌面',
+          Height: 48,
+          Tone: Accent,
+          FontSize: 15,
+          Trailing: const PaperKiteEnterArrow(
+            ColorValue: Colors.white,
+            SizeValue: Size(15, 10),
+          ),
+          OnPressed: LaunchDesktop,
         ),
       ),
     );
     final Info = _InfoCards(Dark);
-    final Window = MediaQuery.sizeOf(Context);
-    final Compact =
-        !widget.Embedded && Window.width >= 600 && Window.height < 460;
     final ContentList = ListView(
       padding: EdgeInsets.fromLTRB(
-        16,
-        widget.Embedded ? 4 : 6,
-        16,
-        widget.Embedded ? 20 : 28,
+        18,
+        widget.Embedded ? 4 : 8,
+        18,
+        widget.Embedded ? 22 : 28,
       ),
       children: [
         if (Compact)
@@ -279,14 +347,25 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(child: Hero),
-              const SizedBox(width: 14),
-              Expanded(child: Column(children: Info)),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ActionsPanel,
+                    PrimaryCta,
+                    const SizedBox(height: 14),
+                    ...Info,
+                  ],
+                ),
+              ),
             ],
           )
         else ...[
           Hero,
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           ...Info,
+          PrimaryCta,
         ],
       ],
     );
@@ -296,28 +375,41 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+            padding: const EdgeInsets.fromLTRB(16, 14, 14, 8),
             child: Row(
               children: [
-                Text(
-                  '设备详情',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: Ink,
-                    letterSpacing: -0.2,
+                SpringPressable(
+                  OnTap: _Dismiss,
+                  PressedScale: 0.92,
+                  BorderRadiusValue: 999,
+                  Child: Tooltip(
+                    message: '关闭',
+                    child: LuminousSurface(
+                      MaterialKind: LuminousMaterial.TopBarButton,
+                      EnableBlur: false,
+                      Height: 36,
+                      RadiusValue: 999,
+                      Weight: 2.0,
+                      Padding: const EdgeInsets.symmetric(horizontal: 16),
+                      Child: Center(
+                        child: Text(
+                          '关闭',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Ink,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
                 const Spacer(),
-                IconButton(
-                  tooltip: '更多操作',
-                  onPressed: _ShowMoreSheet,
-                  icon: Icon(Icons.more_horiz_rounded, color: Ink, size: 21),
-                ),
-                IconButton(
-                  tooltip: '关闭',
-                  onPressed: _Dismiss,
-                  icon: Icon(Icons.close_rounded, color: Muted, size: 21),
+                GlassCircleAction(
+                  Symbol: PaperKiteSymbols.Ellipsis,
+                  TooltipText: '更多操作',
+                  EnableBlur: false,
+                  OnPressed: _ShowMoreSheet,
                 ),
               ],
             ),
@@ -336,11 +428,11 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
           OnBack: _Dismiss,
           Actions: [
             Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: IconButton(
-                tooltip: '更多操作',
-                onPressed: _ShowMoreSheet,
-                icon: Icon(Icons.more_horiz_rounded, color: Ink, size: 22),
+              padding: const EdgeInsets.only(right: 12),
+              child: GlassCircleAction(
+                Glyph: ColorOsGlyph.More,
+                TooltipText: '更多操作',
+                OnPressed: _ShowMoreSheet,
               ),
             ),
           ],

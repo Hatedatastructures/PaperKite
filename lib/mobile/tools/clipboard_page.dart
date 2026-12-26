@@ -158,23 +158,44 @@ class _MobileClipboardPageState extends State<MobileClipboardPage>
   }
 
   @override
-  Widget build(BuildContext Context) => Scaffold(
-    appBar: AppBar(title: Text('${widget.Peer.Name} · 剪贴板')),
-    body: MobileContent(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          FilledButton(
-            onPressed: _Operation == null ? () => _Run(false) : null,
-            child: const Text('发送本机剪贴板文字'),
-          ),
-          OutlinedButton(
-            onPressed: _Operation == null ? () => _Run(true) : null,
-            child: const Text('取回主机剪贴板文字'),
-          ),
-          if (_Status.isNotEmpty)
-            Semantics(liveRegion: true, child: Text(_Status)),
-        ],
+  Widget build(BuildContext Context) => ColorOsBackdrop(
+    Child: Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: MobilePageBar(Context, Text('${widget.Peer.Name} · 剪贴板')),
+      body: MobileContent(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            LuminousGlassCard(
+              Radius: 24,
+              Padding: const EdgeInsets.all(18),
+              Child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton(
+                    onPressed: _Operation == null ? () => _Run(false) : null,
+                    child: const Text('发送本机剪贴板文字'),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton(
+                    onPressed: _Operation == null ? () => _Run(true) : null,
+                    child: const Text('取回主机剪贴板文字'),
+                  ),
+                  if (_Status.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _Status,
+                        style: Theme.of(Context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

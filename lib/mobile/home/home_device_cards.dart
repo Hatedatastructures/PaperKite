@@ -1,361 +1,749 @@
 part of 'mobile_home.dart';
 
 extension _HomeDeviceCards on _MobileHomeState {
-  double _CardHeight(BuildContext Context, bool Compact) =>
-      (Compact ? 78.0 : 92.0) +
-      (MediaQuery.textScalerOf(Context).scale(16) - 16).clamp(0, 48) * 3;
+  Widget _SetupOptions(BuildContext Context) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Accent = ColorOsPalette.Accent(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Scale = MediaQuery.textScalerOf(Context).scale(1);
 
-  Widget _DeviceAddress(
-    PairedDevice Peer,
-    bool Online,
-    Color Accent,
-    Color Muted, {
-    required bool Tablet,
-  }) {
-    final Owner = _Directory.For(Peer).Owner;
-    final Edge = Tablet ? 15.0 : 16.0;
-    return Row(
+    final AccountBento = _ConnectivityBentoCard(
+      Symbol: PaperKiteSymbols.User,
+      Tone: Mint,
+      Title: '同账号直连',
+      Subtitle: _AccountTag.isNotEmpty ? '已登录 $_AccountName' : '同局域网免批准自动发现',
+      OnTap: _Busy ? null : _SaveAccountName,
+    );
+    final ReceiveBento = PhoneHostChannel.Supported
+        ? _ConnectivityBentoCard(
+            Symbol: PaperKiteSymbols.Inbox,
+            Tone: Accent,
+            Title: '让电脑远控本机',
+            Subtitle: '开启接收与局域网共享策略',
+            OnTap: () => _ShowDetail(const PhoneHostPage()),
+          )
+        : _ConnectivityBentoCard(
+            Symbol: PaperKiteSymbols.ShieldCheck,
+            Tone: Accent,
+            Title: '端到端身份校验',
+            Subtitle: '查看本机 TLS 证书指纹',
+            OnTap: _Identity == null
+                ? null
+                : () => Navigator.push(
+                    Context,
+                    ColorOsPageRoute(
+                      (_) => FingerprintPage(Identity: _Identity!),
+                    ),
+                  ),
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          width: Edge,
-          height: Edge,
-          decoration: BoxDecoration(
-            color: Online
-                ? Accent
-                : Muted.withValues(alpha: Tablet ? 0.42 : 0.45),
-            borderRadius: BorderRadius.circular(Tablet ? 4 : 4.5),
-          ),
-          child: Icon(
-            Icons.window_rounded,
-            size: Tablet ? 10 : 10.5,
-            color: Colors.white,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            Owner.isEmpty ? Peer.Address : '${Peer.Address} · $Owner',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: Tablet ? 12 : 12.5,
-              color: Muted,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
+        LayoutBuilder(
+          builder: (Context, Bounds) {
+            if (Bounds.maxWidth < 340 * Scale) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AccountBento,
+                  const SizedBox(height: 10),
+                  ReceiveBento,
+                ],
+              );
+            }
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: AccountBento),
+                  const SizedBox(width: 12),
+                  Expanded(child: ReceiveBento),
+                ],
+              ),
+            );
+          },
         ),
       ],
     );
   }
 
-  /// 两种排版共享设备身份和点击行为。平板把状态放在壁纸上，手机放在名称旁。
-  Widget _DeviceCard(
+  /// 平板单台在线电脑：紧凑横向两段式 `R=20dp` 白卡（约 180dp 高，零冗余信息）。
+  Widget _OnlineFeatureCard(
+    BuildContext Context,
+    PairedDevice Peer, {
+    required bool TabletDrawer,
+  }) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Accent = ColorOsPalette.Accent(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Ink = ColorOsPalette.Ink(Dark);
+    final Muted = ColorOsPalette.Muted(Dark);
+    final Specs = _Directory.HostSpecs[Peer.Fingerprint];
+    final OsText = Specs?.Os.trim() ?? '';
+
+    void OpenDetails() =>
+        unawaited(_OpenDeviceDetail(Peer, TabletDrawer: TabletDrawer));
+    void EnterDesktop() {
+      HapticCue.Confirm();
+      _Open(Peer, '桌面');
+    }
+
+    const InnerShape = ColorOsSquircleShape(RadiusValue: 14, Weight: 2.5);
+    final WallpaperBox = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: EnterDesktop,
+      child: ClipPath(
+        clipper: const ShapeBorderClipper(shape: InnerShape),
+        child: AspectRatio(
+          aspectRatio: 16 / 10,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              DeviceWallpaper(
+                Bytes: _Wallpaper(Peer),
+                Online: true,
+                UseAmbientFallback: true,
+              ),
+              Positioned(
+                left: 10,
+                top: 10,
+                child: ColorOsFluidBadge(
+                  Label: '在线',
+                  DotColor: Mint,
+                  Compact: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final Buttons = Row(
+      children: [
+        Expanded(
+          child: SpringPressable(
+            OnTap: () => _ShowQuickToolsSheet(Peer),
+            PressedScale: 0.95,
+            BorderRadiusValue: 999,
+            Child: LuminousSurface(
+              MaterialKind: LuminousMaterial.SecondaryCapsule,
+              Height: 42,
+              RadiusValue: 999,
+              Weight: 2.0,
+              EnableBlur: false,
+              Padding: const EdgeInsets.symmetric(horizontal: 12),
+              Child: Center(
+                child: Text(
+                  '工具',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Ink,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          flex: 2,
+          child: SpringPressable(
+            OnTap: EnterDesktop,
+            PressedScale: 0.96,
+            BorderRadiusValue: 999,
+            Child: LuminousPrimaryButton(
+              Label: '进入桌面',
+              Height: 42,
+              Tone: Accent,
+              FontSize: 14,
+              Trailing: const PaperKiteEnterArrow(
+                ColorValue: Colors.white,
+                SizeValue: Size(13, 9),
+              ),
+              OnPressed: EnterDesktop,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return LuminousGlassCard(
+      Radius: 22,
+      Padding: const EdgeInsets.all(12),
+      Margin: EdgeInsets.zero,
+      Child: LayoutBuilder(
+        builder: (Context, Bounds) {
+          final Scale = MediaQuery.textScalerOf(Context).scale(1);
+          final StackVertically = Bounds.maxWidth < 500 * Scale || Scale > 1.25;
+          final InfoPane = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisSize: StackVertically ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: OpenDetails,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            Peer.Name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w600,
+                              color: Ink,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            OsText.isEmpty
+                                ? Peer.Address
+                                : '${Peer.Address} · $OsText',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Muted,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Tooltip(
+                    message: '设备详情',
+                    child: SpringPressable(
+                      OnTap: OpenDetails,
+                      PressedScale: 0.90,
+                      BorderRadiusValue: 999,
+                      Child: LuminousSurface(
+                        MaterialKind: LuminousMaterial.TopBarButton,
+                        Width: 36,
+                        Height: 36,
+                        RadiusValue: 999,
+                        Weight: 2.0,
+                        EnableBlur: false,
+                        Child: Center(
+                          child: Icon(
+                            PaperKiteSymbols.Ellipsis,
+                            color: Muted,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: StackVertically ? 14 : 20),
+              Buttons,
+            ],
+          );
+
+          if (StackVertically) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                WallpaperBox,
+                const SizedBox(height: 12),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: InfoPane,
+                ),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(flex: 44, child: WallpaperBox),
+              const SizedBox(width: 16),
+              Expanded(
+                flex: 56,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 2, 4, 2),
+                  child: InfoPane,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// 平板多台在线电脑：紧凑 2~3 列 `R=20dp` 实时壁纸卡片。
+  Widget _OnlineGridCard(BuildContext Context, PairedDevice Peer) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Accent = ColorOsPalette.Accent(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Ink = ColorOsPalette.Ink(Dark);
+    final Muted = ColorOsPalette.Muted(Dark);
+
+    void OpenDetails() =>
+        unawaited(_OpenDeviceDetail(Peer, TabletDrawer: true));
+    void EnterDesktop() {
+      HapticCue.Confirm();
+      _Open(Peer, '桌面');
+    }
+
+    const InnerShape = ColorOsSquircleShape(RadiusValue: 14, Weight: 2.5);
+    return LuminousGlassCard(
+      Radius: 22,
+      Padding: const EdgeInsets.all(8),
+      Margin: EdgeInsets.zero,
+      OnTap: OpenDetails,
+      Child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onTap: EnterDesktop,
+            child: ClipPath(
+              clipper: const ShapeBorderClipper(shape: InnerShape),
+              child: AspectRatio(
+                aspectRatio: 16 / 10,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    DeviceWallpaper(
+                      Bytes: _Wallpaper(Peer),
+                      Online: true,
+                      UseAmbientFallback: true,
+                    ),
+                    Positioned(
+                      left: 8,
+                      top: 8,
+                      child: ColorOsFluidBadge(
+                        Label: '在线',
+                        DotColor: Mint,
+                        Compact: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 10, 4, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        Peer.Name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          color: Ink,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        Peer.Address,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 32,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      elevation: 0,
+                      backgroundColor: Accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(52, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: const StadiumBorder(),
+                      textStyle: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: EnterDesktop,
+                    child: const Text('连接'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 手机在线电脑：紧凑单列 `R=20dp` 横向卡片（`84×56` 缩略图 + `连接` 胶囊）。
+  Widget _OnlinePhoneCard(BuildContext Context, PairedDevice Peer) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Accent = ColorOsPalette.Accent(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Ink = ColorOsPalette.Ink(Dark);
+    final Muted = ColorOsPalette.Muted(Dark);
+
+    void OpenDetails() =>
+        unawaited(_OpenDeviceDetail(Peer, TabletDrawer: false));
+    void EnterDesktop() {
+      HapticCue.Confirm();
+      _Open(Peer, '桌面');
+    }
+
+    const ThumbShape = ColorOsSquircleShape(RadiusValue: 12, Weight: 2.5);
+    return LuminousGlassCard(
+      Radius: 22,
+      Padding: const EdgeInsets.all(10),
+      Margin: EdgeInsets.zero,
+      OnTap: OpenDetails,
+      Child: Row(
+        children: [
+          GestureDetector(
+            onTap: EnterDesktop,
+            child: ClipPath(
+              clipper: const ShapeBorderClipper(shape: ThumbShape),
+              child: SizedBox(
+                width: 84,
+                height: 56,
+                child: DeviceWallpaper(
+                  Bytes: _Wallpaper(Peer),
+                  Online: true,
+                  UseAmbientFallback: true,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  Peer.Name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: Ink,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Mint,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '在线 · ${Peer.Address}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            height: 32,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                elevation: 0,
+                backgroundColor: Accent,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(52, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: const StadiumBorder(),
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onPressed: EnterDesktop,
+              child: const Text('连接'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 紧凑设备目录卡片：零方框图标，无缩略图用裸 22dp 线性图标，有缩略图用 `52×36` `R=8dp` 预览。
+  Widget _CompactDeviceTile(
     BuildContext Context,
     PairedDevice Peer, {
     required bool Tablet,
-    required bool Compact,
   }) {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
     final Accent = ColorOsPalette.Accent(Dark);
     final Ink = ColorOsPalette.Ink(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
-    final Surface = ColorOsPalette.Surface(Dark);
     final Status = _Directory.DisplayStatus(Peer.Fingerprint);
     final Online = Status == '在线';
-    final Selected = Tablet && _InspectedPeerFingerprint == Peer.Fingerprint;
-    final Badge = _DeviceBadge(Status, Online, Tablet, Dark);
-    final Wallpaper = DeviceWallpaper(
-      Bytes: _Directory.Thumbnails[Peer.Fingerprint],
-      Online: Online,
-    );
+    final Owner = _Directory.For(Peer).Owner;
+    final ThumbBytes = _Wallpaper(Peer);
 
-    void ShowDetails() =>
-        unawaited(_OpenDeviceDetail(Peer, TabletDrawer: Tablet));
-    void Connect() {
-      if (!Online) return ShowDetails();
-      HapticCue.Confirm();
-      _Open(Peer, '桌面');
-    }
-
-    final Name = Text(
-      Peer.Name,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontSize: Tablet ? 15.5 : 16.5,
-        fontWeight: Tablet ? FontWeight.w600 : FontWeight.w700,
-        color: Online
-            ? Ink
-            : Tablet
-            ? Ink.withValues(alpha: 0.62)
-            : Muted,
-        letterSpacing: Tablet ? null : -0.2,
-      ),
-    );
-    final Arrow = ColorOsIcon(
-      ColorOsGlyph.ChevronRight,
-      ColorValue: Selected ? Accent : Muted,
-      Size: Tablet ? 16 : 17,
-      Filled: false,
-    );
-    final Details = InkWell(
-      onTap: ShowDetails,
-      child: Padding(
-        padding: Tablet
-            ? const EdgeInsets.fromLTRB(14, 11, 11, 12)
-            : Compact
-            ? const EdgeInsets.all(6)
-            : const EdgeInsets.fromLTRB(12, 13, 14, 13),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                mainAxisSize: Tablet ? MainAxisSize.min : MainAxisSize.max,
-                mainAxisAlignment: Tablet
-                    ? MainAxisAlignment.start
-                    : MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (Tablet)
-                    Name
-                  else
-                    Row(
-                      children: [
-                        Flexible(child: Name),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: FittedBox(fit: BoxFit.scaleDown, child: Badge),
-                        ),
-                      ],
-                    ),
-                  SizedBox(height: Tablet ? 4 : 7),
-                  _DeviceAddress(Peer, Online, Accent, Muted, Tablet: Tablet),
-                ],
+    const MiniShape = ColorOsSquircleShape(RadiusValue: 10, Weight: 2.5);
+    final Leading = ThumbBytes != null
+        ? SizedBox(
+            width: 52,
+            height: 36,
+            child: ClipPath(
+              clipper: const ShapeBorderClipper(shape: MiniShape),
+              child: DeviceWallpaper(Bytes: ThumbBytes, Online: Online),
+            ),
+          )
+        : SizedBox(
+            width: 28,
+            child: Center(
+              child: Icon(
+                PaperKiteSymbols.Monitor,
+                size: 22,
+                color: Online ? Accent : Muted,
               ),
             ),
-            const SizedBox(width: 8),
-            if (Tablet)
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: Selected
-                      ? Accent.withValues(alpha: Dark ? 0.22 : 0.12)
-                      : ColorOsPalette.SurfaceSubtle(Dark),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Center(child: Arrow),
-              )
-            else
-              Arrow,
-          ],
-        ),
-      ),
-    );
-    final Shadow = BoxShadow(
-      color: Selected
-          ? Accent.withValues(alpha: Dark ? 0.24 : 0.16)
-          : Colors.black.withValues(
-              alpha: Dark
-                  ? 0.24
-                  : Tablet
-                  ? 0.055
-                  : 0.045,
-            ),
-      blurRadius: Selected ? 22 : 18,
-      spreadRadius: -3,
-      offset: Offset(0, Tablet ? 7 : 6),
-    );
-    final Shape = BoxDecoration(
-      color: Tablet ? null : Surface,
-      borderRadius: BorderRadius.circular(20),
-      boxShadow: [Shadow],
-    );
+          );
 
-    Widget Framed(Widget Content) {
-      final Radius = BorderRadius.circular(Tablet ? 20 : 12);
-      final Edge = Dark
-          ? Colors.white.withValues(alpha: Tablet ? 0.08 : 0.10)
-          : Colors.black.withValues(alpha: Tablet ? 0.055 : 0.06);
-      return ClipRRect(
-        borderRadius: Radius,
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            borderRadius: Radius,
-            border: Border.all(
-              color: Selected ? Accent.withValues(alpha: 0.72) : Edge,
-              width: Selected
-                  ? 1.4
-                  : Tablet
-                  ? 0.7
-                  : 0.6,
-            ),
-          ),
-          child: Content,
-        ),
-      );
-    }
-
-    if (Tablet) {
-      final Preview = GestureDetector(
-        onTap: Connect,
-        child: AspectRatio(
-          aspectRatio: 16 / 9.5,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              const ColoredBox(color: Color(0xFF0F172A)),
-              Wallpaper,
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: [0, 0.45, 1],
-                    colors: [
-                      Color(0x28000000),
-                      Color(0x00000000),
-                      Color(0x3D000000),
-                    ],
+    return LuminousGlassCard(
+      Radius: 22,
+      Padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+      Margin: EdgeInsets.zero,
+      OnTap: () => Online
+          ? _ChoosePeer(Peer)
+          : unawaited(_OpenDeviceDetail(Peer, TabletDrawer: Tablet)),
+      Child: Row(
+        children: [
+          Leading,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  Peer.Name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: Online ? Ink : Ink.withValues(alpha: 0.85),
                   ),
                 ),
-              ),
-              Positioned(left: 11, top: 10, child: Badge),
-            ],
-          ),
-        ),
-      );
-      return TactilePressFrame(
-        PressedScale: 0.974,
-        BorderRadiusValue: 20,
-        Child: DecoratedBox(
-          decoration: Shape,
-          child: Framed(
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Preview,
-                Material(color: Surface, child: Details),
+                const SizedBox(height: 2),
+                Text(
+                  Owner.isEmpty ? Peer.Address : '${Peer.Address} · $Owner',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
               ],
             ),
           ),
-        ),
-      );
-    }
-    final Preview = Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
-      child: SizedBox(
-        width: Compact ? 76 : 100,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: Connect,
-          child: Framed(Wallpaper),
-        ),
-      ),
-    );
-    return TactilePressFrame(
-      PressedScale: 0.98,
-      BorderRadiusValue: 20,
-      Child: Container(
-        decoration: Shape,
-        clipBehavior: Clip.antiAlias,
-        child: Material(
-          color: Colors.transparent,
-          child: SizedBox(
-            height: _CardHeight(Context, Compact),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Preview,
-                Expanded(child: Details),
-              ],
+          const SizedBox(width: 8),
+          Text(
+            Status,
+            style: TextStyle(
+              fontSize: 12,
+              color: Online
+                  ? ColorOsPalette.AccentMint(Dark)
+                  : ColorOsPalette.SecondaryVariant(Dark),
             ),
           ),
-        ),
+          const SizedBox(width: 4),
+          Icon(
+            PaperKiteSymbols.ChevronRight,
+            size: 16,
+            color: ColorOsPalette.Tertiary(Dark),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _DeviceBadge(String Status, bool Online, bool Tablet, bool Dark) {
-    final (Dot, TextColor, Background, BorderColor) = switch ((
-      Tablet,
-      Online,
-      Dark,
-    )) {
-      (true, _, _) => (
-        switch (Status) {
-          '在线' => const Color(0xFF39DC96),
-          '检测中' => const Color(0xFF87BAFF),
-          '离线' => const Color(0xFFCCD5E2),
-          _ => const Color(0xFFFFBD69),
-        },
-        Colors.white,
-        Colors.black.withValues(alpha: 0.48),
-        Colors.white.withValues(alpha: 0.16),
+  /// 「全部设备」单台在线卡片的快速工具浮窗。
+  Future<void> _ShowQuickToolsSheet(PairedDevice Peer) async {
+    final Dark = Theme.of(context).brightness == Brightness.dark;
+    final Accent = ColorOsPalette.Accent(Dark);
+    final Mint = ColorOsPalette.AccentMint(Dark);
+    final Violet = ColorOsPalette.AccentViolet(Dark);
+    final Amber = ColorOsPalette.AccentAmber(Dark);
+    final Tools = [
+      ('只看', '观看模式', '只浏览画面，不发送键鼠操作', PaperKiteSymbols.Eye, Accent),
+      (
+        '副屏',
+        '无线副屏',
+        '将此设备作为电脑的扩展屏幕',
+        PaperKiteSymbols.PictureInPicture2,
+        Violet,
       ),
-      (_, true, true) => const (
-        Color(0xFF22C55E),
-        Color(0xFF34D399),
-        Color(0x2B22C55E),
-        Color(0x5522C55E),
-      ),
-      (_, true, false) => const (
-        Color(0xFF22C55E),
-        Color(0xFF15803D),
-        Color(0x1E16A34A),
-        Color(0x3D16A34A),
-      ),
-      (_, false, true) => const (
-        Color(0xFF64748B),
-        Color(0xFF94A3B8),
-        Color(0x2694A3B8),
-        Color(0x3394A3B8),
-      ),
-      (_, false, false) => const (
-        Color(0xFF94A3B8),
-        Color(0xFF64748B),
-        Color(0x1A64748B),
-        Color(0x2964748B),
-      ),
-    };
-    final Diameter = Tablet ? 6.0 : 6.5;
-    final Glow = BoxShadow(
-      color: Tablet ? Dot.withValues(alpha: 0.65) : const Color(0x8022C55E),
-      blurRadius: 5,
-      spreadRadius: Tablet ? 0 : 1,
-    );
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: Tablet ? 8.5 : 8,
-        vertical: Tablet ? 3.5 : 2.5,
-      ),
-      decoration: BoxDecoration(
-        color: Background,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: BorderColor, width: Tablet ? 0.6 : 0.8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: Diameter,
-            height: Diameter,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Dot,
-              boxShadow: Online ? [Glow] : null,
+      ('文件', '文件', '收发电脑文件与管理传输队列', PaperKiteSymbols.FolderOpen, Amber),
+      ('终端', '终端', '打开远程交互命令行会话', PaperKiteSymbols.SquareTerminal, Mint),
+    ];
+    final Mode = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (Sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Material(
+              color: ColorOsPalette.SurfaceElevated(Dark),
+              shape: const ColorOsSquircleShape(RadiusValue: 30, Weight: 3.0),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
+                      child: Text(
+                        '${Peer.Name} · 工具',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: ColorOsPalette.Ink(Dark),
+                        ),
+                      ),
+                    ),
+                    for (var I = 0; I < Tools.length; ++I) ...[
+                      if (I > 0)
+                        Divider(
+                          height: 0.5,
+                          thickness: 0.5,
+                          indent: 48,
+                          endIndent: 8,
+                          color: ColorOsPalette.Hairline(Dark),
+                        ),
+                      ColorOsSettingRow(
+                        Symbol: Tools[I].$4,
+                        Tone: Tools[I].$5,
+                        Title: Tools[I].$2,
+                        Subtitle: Tools[I].$3,
+                        OnTap: () => Navigator.pop(Sheet, Tools[I].$1),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
-          SizedBox(width: Tablet ? 5 : 4.5),
+        ),
+      ),
+    );
+    if (mounted && Mode != null) {
+      HapticCue.Confirm();
+      _Open(Peer, Mode);
+    }
+  }
+}
+
+/// 官方 ColorOS 17 `09_privacy_ui.jpg` 风格双列功能卡：
+/// `R=22dp` 海石卡片 + 裸 24dp 彩色图标 + 右上角极淡 `>` + 16sp 半粗标题 + 13sp 简介。
+class _ConnectivityBentoCard extends StatelessWidget {
+  const _ConnectivityBentoCard({
+    required this.Symbol,
+    required this.Tone,
+    required this.Title,
+    required this.Subtitle,
+    required this.OnTap,
+  });
+
+  final IconData Symbol;
+  final Color Tone;
+  final String Title;
+  final String Subtitle;
+  final VoidCallback? OnTap;
+
+  @override
+  Widget build(BuildContext Context) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Ink = ColorOsPalette.Ink(Dark);
+    final Muted = ColorOsPalette.Muted(Dark);
+    return LuminousGlassCard(
+      Radius: 22,
+      Padding: const EdgeInsets.all(18),
+      Margin: EdgeInsets.zero,
+      OnTap: OnTap,
+      Child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Symbol, size: 24, color: Tone),
+              const Spacer(),
+              Icon(
+                PaperKiteSymbols.ChevronRight,
+                size: 15,
+                color: ColorOsPalette.Tertiary(Dark),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
           Text(
-            Status,
+            Title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
-              fontWeight: Tablet ? FontWeight.w600 : FontWeight.w700,
-              color: TextColor,
-              height: 1.1,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: Ink,
             ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            Subtitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, height: 1.38, color: Muted),
           ),
         ],
       ),

@@ -75,8 +75,9 @@ internal class TaskNotifications(private val HostActivity: Activity) : MethodCha
         when (Call.method) {
             "hasPermission" -> Result.success(HasPermission())
             "requestPermission" -> {
-                if (Build.VERSION.SDK_INT < 33 || HasPermission()) {
-                    Result.success(true)
+                val Allowed = HasPermission()
+                if (Build.VERSION.SDK_INT < 33 || Allowed) {
+                    Result.success(Allowed)
                     return
                 }
                 PendingPermissionReply?.success(false)
@@ -196,6 +197,7 @@ internal class TaskNotifications(private val HostActivity: Activity) : MethodCha
     }
 
     private fun HasPermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !Manager.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT < 33) return true
         return HostActivity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED

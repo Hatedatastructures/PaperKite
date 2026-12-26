@@ -3,13 +3,14 @@ import 'dart:async';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../theme/coloros_icons.dart';
-import '../theme/coloros_style.dart';
 import '../core/live_island.dart';
 import '../core/native_bridges.dart';
-import '../phone_host/phone_host_bridge.dart';
+import '../theme/coloros_icons.dart';
+import '../theme/coloros_style.dart';
 
-/// 移动端独立「设置」二级页：集中收纳外观显示、安全认证、细腻触觉反馈与系统实况通知（ColorOS 17 分组风格）。
+part 'settings_layout_preview.dart';
+
+/// 手机独立页和平板右侧面板共用一套设置及状态来源。
 class MobileSettingsPage extends StatefulWidget {
   const MobileSettingsPage({
     super.key,
@@ -20,6 +21,10 @@ class MobileSettingsPage extends StatefulWidget {
     required this.OnToggleHaptics,
     required this.NotificationsEnabled,
     required this.OnToggleNotifications,
+    this.SaveNotifications,
+    this.HapticsBusy = false,
+    this.TabletMode = false,
+    this.OnTabletModeChanged,
     this.Embedded = false,
   });
 
@@ -27,9 +32,13 @@ class MobileSettingsPage extends StatefulWidget {
   final bool LockedOnLeave;
   final Future<String?> Function() OnToggleLock;
   final bool HapticsEnabled;
+  final bool HapticsBusy;
   final ValueChanged<bool> OnToggleHaptics;
   final bool NotificationsEnabled;
   final Future<void> Function() OnToggleNotifications;
+  final Future<void> Function(bool)? SaveNotifications;
+  final bool TabletMode;
+  final ValueChanged<bool>? OnTabletModeChanged;
   final bool Embedded;
 
   @override
@@ -38,13 +47,11 @@ class MobileSettingsPage extends StatefulWidget {
 
 class _MobileSettingsPageState extends State<MobileSettingsPage>
     with WidgetsBindingObserver {
-  late bool _Locked = widget.LockedOnLeave;
-  late bool _Haptics = widget.HapticsEnabled;
-  late bool _Notifications = widget.NotificationsEnabled;
   LiveActivityCapabilities _Caps = const LiveActivityCapabilities();
-  bool _AuthSupported = true;
-  bool _Busy = false;
-  DateTime? _LastRejectToastAt;
+  bool? _AuthSupported;
+  bool _CheckingLock = false;
+  bool _ChangingNotifications = false;
+  int _ReadVersion = 0;
 
   @override
   void initState() {
@@ -61,253 +68,391 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState State) {
-    if (State == AppLifecycleState.resumed) {
-      unawaited(_LoadSystemState());
-    }
+    if (State == AppLifecycleState.resumed) unawaited(_LoadSystemState());
   }
 
   Future<void> _LoadSystemState() async {
+    final Version = ++_ReadVersion;
     final Caps = await TaskNotificationBridge.ReadLiveCapabilities();
-    var Supported = true;
+    if (!mounted || Version != _ReadVersion) return;
+    setState(() => _Caps = Caps);
+    var Supported = false;
     try {
       Supported = await LocalAuthPlatform.instance.isDeviceSupported();
-    } catch (_) {
-      Supported = false;
-    }
-    if (mounted) {
-      setState(() {
-        _Caps = Caps;
-        _AuthSupported = Supported;
-        if (!Caps.HasNotificationPermission) {
-          _Notifications = false;
-        }
-      });
-    }
+    } catch (_) {}
+    if (mounted && Version == _ReadVersion)
+      setState(() => _AuthSupported = Supported);
   }
 
-  void _ShowToast(String Message) {
-    if (mounted) ShowMobileNotice(context, Message, 2200);
+  void _Notice(String Message) {
+    if (mounted) ShowMobileNotice(context, Message, 2300);
   }
 
-  Future<void> _HandleLock(bool _) async {
-    if (_Busy) return;
-    if (!_AuthSupported) {
-      final Now = DateTime.now();
-      if (_LastRejectToastAt == null ||
-          Now.difference(_LastRejectToastAt!) >
-              const Duration(milliseconds: 900)) {
-        _LastRejectToastAt = Now;
-        HapticCue.ErrorReject();
-        _ShowToast('未检测到系统锁屏密码或生物识别，请先在系统设置中开启。');
-      }
-      return;
-    }
-    setState(() => _Busy = true);
+  Future<void> _ToggleLock(bool Next) async {
+    if (_CheckingLock || _AuthSupported != true) return;
+    setState(() => _CheckingLock = true);
     try {
       final Issue = await widget.OnToggleLock();
       if (!mounted) return;
       if (Issue != null) {
         HapticCue.ErrorReject();
-        _ShowToast(Issue);
+        _Notice(Issue);
       } else {
-        final Next = !_Locked;
         HapticCue.Toggle(Next);
-        setState(() => _Locked = Next);
       }
+    } catch (_) {
+      _Notice('无法验证身份，原设置已保留。');
     } finally {
-      if (mounted) setState(() => _Busy = false);
+      if (mounted) setState(() => _CheckingLock = false);
     }
   }
 
-  Future<void> _HandleNotifications(bool Next) async {
-    if (!Next) {
-      HapticCue.Toggle(false);
-      setState(() => _Notifications = false);
-      LiveIslandController.Instance.ClearAll();
-      return;
-    }
-    await widget.OnToggleNotifications();
-    await _LoadSystemState();
-    if (mounted && _Caps.HasNotificationPermission) {
-      HapticCue.Toggle(true);
-      setState(() => _Notifications = true);
+  // 系统授权和用户在应用内的选择分别记录。仅显式开启时请求授权。
+  Future<void> _ToggleNotifications(bool Next) async {
+    if (_ChangingNotifications) return;
+    setState(() => _ChangingNotifications = true);
+    try {
+      if (Next && !_Caps.HasNotificationPermission) {
+        if (_Caps.SdkInt > 0 && _Caps.SdkInt < 33) {
+          await _GoToPermissions();
+          return;
+        }
+        await widget.OnToggleNotifications();
+        if (!mounted) return;
+        await _LoadSystemState();
+        if (!mounted) return;
+        if (!_Caps.HasNotificationPermission) {
+          _Notice('未获得通知权限，请在系统设置中允许纸鸢发送通知。');
+          return;
+        }
+      }
+      await widget.SaveNotifications?.call(Next);
+      if (mounted) HapticCue.Toggle(Next);
+    } catch (_) {
+      _Notice('未能保存通知设置，请重试。');
+    } finally {
+      if (mounted) setState(() => _ChangingNotifications = false);
     }
   }
 
-  Future<void> _SendLiveTest() async {
-    if (!_Notifications) {
-      await widget.OnToggleNotifications();
-      await _LoadSystemState();
+  Future<void> _GoToPermissions() async {
+    if (!await TaskNotificationBridge.OpenNotificationSettings()) {
+      _Notice('请在系统设置中打开纸鸢的通知权限。');
     }
-    if (!_Notifications) {
-      HapticCue.ErrorReject();
-      _ShowToast('请先允许通知权限，再体验系统实况通知。');
+  }
+
+  Future<void> _TestNotification() async {
+    final Live = LiveIslandController.Instance;
+    if (Live.Testing) {
+      Live.StopSystemNotificationTest();
       return;
     }
+    if (!_Caps.HasNotificationPermission ||
+        !widget.NotificationsEnabled ||
+        Live.HasActive)
+      return;
     HapticCue.Confirm();
-    LiveIslandController.Instance.StartSystemNotificationTest();
-    _ShowToast(
-      _Caps.PromotedSupported
-          ? '已通过系统 Live Updates 接口发送实况测试，请查看状态栏与锁屏。'
-          : '已通过系统通知接口发送 6 秒实况测试，下拉状态栏或锁屏即可查看。',
+    if (!await Live.StartSystemNotificationTest() && !Live.HasActive) {
+      _Notice('系统未接受测试通知，请检查通知权限。');
+    }
+  }
+
+  Widget _Switch({
+    required String Id,
+    required String Title,
+    String? Note,
+    required bool Value,
+    required ValueChanged<bool>? Change,
+    bool Pending = false,
+    Widget? Leading,
+  }) {
+    final Dark = Theme.of(context).brightness == Brightness.dark;
+    final Action = Pending ? null : Change;
+    return MergeSemantics(
+      child: InkWell(
+        key: ValueKey('row-$Id'),
+        onTap: Action == null ? null : () => Action(!Value),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: widget.Embedded ? 11 : 14,
+          ),
+          child: Row(
+            children: [
+              if (Leading != null) ...[Leading, const SizedBox(width: 14)],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      Title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                        color: ColorOsPalette.Ink(Dark),
+                      ),
+                    ),
+                    if (Note != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        Note,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: Dark
+                              ? const Color(0xffaeb7c5)
+                              : const Color(0xff606b7c),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (Pending)
+                const SizedBox(
+                  width: 44,
+                  height: 24,
+                  child: Center(
+                    child: SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              else
+                ColorOsSwitch(
+                  key: ValueKey(Id),
+                  Value: Value,
+                  AutoHaptic: false,
+                  OnChanged: Action,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ThemeChoice(
+    BuildContext Context,
+  ) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: MobileThemeMode,
+    builder: (Context, Mode, _) {
+      const Modes = [ThemeMode.system, ThemeMode.light, ThemeMode.dark];
+      const Labels = ['跟随系统', '浅色', '深色'];
+      void Select(int Index) {
+        if (Modes[Index] == Mode) return;
+        HapticCue.Detent();
+        unawaited(
+          SetMobileThemeMode(
+            Modes[Index],
+            OnFailure: () => _Notice('未能保存主题，已恢复原来的外观。'),
+          ),
+        );
+      }
+
+      final Picker = ColorOsSegmentedPill(
+        Labels: Labels,
+        SelectedIndex: Modes.indexOf(Mode),
+        OnChanged: Select,
+      );
+      return Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: widget.Embedded ? 9 : 12,
+        ),
+        child: LayoutBuilder(
+          builder: (Context, Bounds) {
+            const Title = Text(
+              '主题',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+            );
+            final Scale = MediaQuery.textScalerOf(Context);
+            if (Bounds.maxWidth < Scale.scale(210) || Scale.scale(14) > 22) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (Index, Label) in Labels.indexed)
+                    Semantics(
+                      selected: Modes[Index] == Mode,
+                      button: true,
+                      child: InkWell(
+                        onTap: () => Select(Index),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(Label)),
+                              if (Modes[Index] == Mode)
+                                const Icon(PaperKiteSymbols.Check, size: 19),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            }
+            if (Bounds.maxWidth < Scale.scale(370)) return Picker;
+            return Row(
+              children: [
+                const Expanded(child: Title),
+                SizedBox(width: Bounds.maxWidth * .70, child: Picker),
+              ],
+            );
+          },
+        ),
+      );
+    },
+  );
+
+  Widget _Notifications(BuildContext Context) {
+    final Enabled =
+        widget.NotificationsEnabled && _Caps.HasNotificationPermission;
+    final Note = switch (_Caps.HasNotificationPermission) {
+      false when _Caps.SdkInt < 33 => '通知已被系统关闭，点此前往设置',
+      false => '开启时将请求系统通知权限',
+      true when !Enabled => '开启后显示会话和任务进度',
+      true when _Caps.PromotedSupported && _Caps.CanPostPromoted =>
+        '在状态栏和通知栏显示会话与任务进度',
+      true => '在通知栏显示会话与任务进度',
+    };
+    return ColorOsCardGroup(
+      Margin: EdgeInsets.zero,
+      Children: [
+        _Switch(
+          Id: 'activity-notifications',
+          Title: '会话与任务通知',
+          Note: Note,
+          Value: Enabled,
+          Change: _ToggleNotifications,
+          Pending: _ChangingNotifications,
+        ),
+        ListenableBuilder(
+          listenable: LiveIslandController.Instance,
+          builder: (Context, _) {
+            final Live = LiveIslandController.Instance;
+            final Busy = Live.HasActive && !Live.Testing;
+            return Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: widget.Embedded ? 4 : 8,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _GoToPermissions,
+                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                      label: const Text('系统通知设置'),
+                    ),
+                    if (Enabled)
+                      OutlinedButton.icon(
+                        onPressed: Busy || _ChangingNotifications
+                            ? null
+                            : _TestNotification,
+                        icon: Icon(
+                          Live.Testing
+                              ? PaperKiteSymbols.X
+                              : PaperKiteSymbols.Bell,
+                          size: 17,
+                        ),
+                        label: Text(
+                          Live.Testing
+                              ? '结束测试'
+                              : Busy
+                              ? '任务进行中'
+                              : '测试通知',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext Context) {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
-    final Accent = ColorOsPalette.Accent(Dark);
-    final Mint = ColorOsPalette.AccentMint(Dark);
-    final Red = ColorOsPalette.AccentRed(Dark);
-    final Hairline = ColorOsPalette.Hairline(Dark);
-
-    final LiveSubtitle = _Caps.PromotedSupported
-        ? (_Caps.CanPostPromoted
-              ? '已接入 Android 16 原生实况通知（状态栏胶囊已启用）'
-              : '系统支持原生实况通知，可在系统通知设置中开启')
-        : (_Notifications
-              ? '已开启系统实况卡片与后台前台保活（Android 16+ 自动升级胶囊）'
-              : '开启后可展示锁屏实况与传输进度，防后台断连');
-
+    final BigType = MediaQuery.textScalerOf(Context).scale(16) > 21;
+    Widget Section(String Label) => Padding(
+      padding: widget.Embedded
+          ? const EdgeInsets.fromLTRB(5, 12, 5, 6)
+          : const EdgeInsets.fromLTRB(5, 18, 5, 9),
+      child: Text(
+        Label,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: Dark ? const Color(0xffb4becd) : const Color(0xff586478),
+        ),
+      ),
+    );
     return MobileSettingsList(
       Context,
       Title: '设置',
       Embedded: widget.Embedded,
-      Top: 10,
+      CompactHeader: true,
+      Top: 0,
       Children: [
-        const ColorOsSectionTitle('外观显示'),
-        LuminousGlassCard(
-          Radius: 22,
-          Padding: const EdgeInsets.all(14),
-          Child: ValueListenableBuilder<ThemeMode>(
-            valueListenable: MobileThemeMode,
-            builder: (Context, Mode, _) {
-              final Selected = switch (Mode) {
-                ThemeMode.system => 0,
-                ThemeMode.light => 1,
-                ThemeMode.dark => 2,
-              };
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ColorOsSegmentedPill(
-                    Labels: const ['跟随系统', '浅色', '深色'],
-                    SelectedIndex: Selected,
-                    OnChanged: (Index) {
-                      if (Index != Selected) HapticCue.Detent();
-                      final Next = switch (Index) {
-                        1 => ThemeMode.light,
-                        2 => ThemeMode.dark,
-                        _ => ThemeMode.system,
-                      };
-                      unawaited(SetMobileThemeMode(Next));
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Text(switch (Mode) {
-                      ThemeMode.system => '随系统深浅色模式自动切换',
-                      ThemeMode.light => '始终使用 ColorOS 浅色天光主题',
-                      ThemeMode.dark => '始终使用 ColorOS 深邃暗色主题',
-                    }, style: Theme.of(Context).textTheme.bodySmall),
-                  ),
-                ],
-              );
-            },
-          ),
+        Section('外观与交互'),
+        ColorOsCardGroup(
+          Margin: EdgeInsets.zero,
+          Children: [
+            _Switch(
+              Id: 'tablet-mode-switch',
+              Title: '平板模式',
+              Note: widget.TabletMode ? '宽屏双栏，窄屏按状态分组' : '正常模式，优先显示最近连接',
+              Value: widget.TabletMode,
+              Change: widget.OnTabletModeChanged,
+              Leading: BigType
+                  ? null
+                  : _LayoutPreview(Tablet: widget.TabletMode),
+            ),
+            _ThemeChoice(Context),
+            _Switch(
+              Id: 'haptics-switch',
+              Title: '触感反馈',
+              Value: widget.HapticsEnabled,
+              Change: widget.HapticsBusy ? null : widget.OnToggleHaptics,
+            ),
+          ],
         ),
-        const ColorOsSectionTitle('隐私与安全'),
-        LuminousGlassCard(
-          Radius: 22,
-          Padding: EdgeInsets.zero,
-          Child: Column(
-            children: [
+        Section('安全与设备'),
+        ColorOsCardGroup(
+          Margin: EdgeInsets.zero,
+          Children: [
+            _Switch(
+              Id: 'verify-on-return',
+              Title: '离开后验证身份',
+              Note: switch (_AuthSupported) {
+                null => '正在检查本机验证方式',
+                false => '请先在系统中设置锁屏密码或指纹',
+                true => '从后台返回时使用本机身份验证',
+              },
+              Value: widget.LockedOnLeave,
+              Change: _AuthSupported == true ? _ToggleLock : null,
+              Pending: _CheckingLock,
+            ),
+            if (Theme.of(Context).platform == TargetPlatform.android)
               ColorOsSettingRow(
-                Glyph: ColorOsGlyph.Lock,
-                Tone: Mint,
-                Title: '离开后验证身份',
-                Subtitle: _AuthSupported ? '切后台或锁屏后需本机认证' : '需先在系统设置中开启锁屏密码或指纹',
-                Trailing: ColorOsSwitch(
-                  Value: _Locked,
-                  AutoHaptic: false,
-                  OnChanged: _Busy ? null : _HandleLock,
-                ),
+                ShowIcon: false,
+                Tone: ColorOsPalette.Accent(Dark),
+                Title: '电脑远控本机',
+                Subtitle: '管理接收、授权和局域网共享',
+                OnTap: widget.OnOpenPhoneHost,
               ),
-              if (PhoneHostChannel.Supported) ...[
-                Divider(
-                  height: 0.5,
-                  thickness: 0.5,
-                  indent: 64,
-                  color: Hairline,
-                ),
-                ColorOsSettingRow(
-                  Glyph: ColorOsGlyph.Desktop,
-                  Tone: Accent,
-                  Title: '电脑远控本机',
-                  Subtitle: '允许同账号或局域网共享的电脑远控本机并核验来源 IP',
-                  OnTap: widget.OnOpenPhoneHost,
-                ),
-              ],
-            ],
-          ),
+          ],
         ),
-        const ColorOsSectionTitle('触感与实况通知'),
-        LuminousGlassCard(
-          Radius: 22,
-          Padding: EdgeInsets.zero,
-          Child: Column(
-            children: [
-              ColorOsSettingRow(
-                Glyph: ColorOsGlyph.Haptics,
-                Tone: Accent,
-                Title: '清脆触觉反馈',
-                Subtitle: '仅在开关、导航切页与主操作时触发线性马达反馈',
-                Trailing: ColorOsSwitch(
-                  Value: _Haptics,
-                  OnChanged: (V) {
-                    setState(() => _Haptics = V);
-                    widget.OnToggleHaptics(V);
-                  },
-                ),
-              ),
-              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
-              ColorOsSettingRow(
-                Glyph: ColorOsGlyph.Bell,
-                Tone: Red,
-                Title: '系统实况通知',
-                Subtitle: LiveSubtitle,
-                Trailing: ColorOsSwitch(
-                  Value: _Notifications,
-                  OnChanged: _HandleNotifications,
-                ),
-              ),
-              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
-              ColorOsSettingRow(
-                Glyph: ColorOsGlyph.Settings,
-                Tone: Mint,
-                Title: '系统通知与流体云权限',
-                Subtitle: '前往系统设置管理实况通知权限',
-                OnTap: () => unawaited(
-                  TaskNotificationBridge.OpenNotificationSettings(),
-                ),
-              ),
-              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
-              ColorOsSettingRow(
-                Glyph: ColorOsGlyph.Terminal,
-                Tone: const Color(0xFF6366F1),
-                Title: '发送系统实况通知测试',
-                Subtitle: '通过系统接口预览远控计时与传输进度',
-                Trailing: Icon(
-                  Icons.play_circle_outline_rounded,
-                  color: Accent,
-                  size: 22,
-                ),
-                OnTap: _SendLiveTest,
-              ),
-            ],
-          ),
-        ),
+        if (_Caps.SdkInt > 0) ...[Section('通知'), _Notifications(Context)],
       ],
     );
   }

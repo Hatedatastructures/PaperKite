@@ -8,5 +8,6 @@ class ColorOsTabletRail extends LiquidGlassTabBar {
     required super.Items,
     required super.SelectedIndex,
     required super.OnSelected,
+    super.TrailingAction,
   }) : super(Direction: Axis.vertical);
 }

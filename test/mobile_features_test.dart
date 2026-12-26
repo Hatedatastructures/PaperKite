@@ -220,7 +220,7 @@ void main() {
     expect(Tasks.AllTasks, isEmpty);
   });
 
-  testWidgets('MobileHome adapts between Phone 3-tab bar, Portrait Tablet compact bar & Landscape Tablet rail (C01/M04)', (Tester) async {
+  testWidgets('MobileHome keeps a floating bottom bar on phones and tablets (C01/M04)', (Tester) async {
     // Phone viewport (412x915)
     Tester.view.physicalSize = const Size(412, 915);
     Tester.view.devicePixelRatio = 1.0;
@@ -246,11 +246,12 @@ void main() {
     expect(find.byType(LiquidGlassTabBar), findsOneWidget);
     expect(find.byType(ColorOsTabletRail), findsNothing);
 
-    // Landscape Tablet viewport (1200x800): unified ColorOsTabletRail
+    // Landscape tablet keeps the same three tabs and leaves room on the right for switching devices.
     Tester.view.physicalSize = const Size(1200, 800);
     await Tester.pumpAndSettle(const Duration(milliseconds: 100));
-    expect(find.byType(ColorOsTabletRail), findsOneWidget);
-    expect(find.byType(LiquidGlassTabBar), findsNothing);
+    expect(find.byType(ColorOsTabletRail), findsNothing);
+    expect(find.byType(LiquidGlassTabBar), findsOneWidget);
+    expect(Tester.getCenter(find.byType(LiquidGlassTabBar)).dy, greaterThan(700));
   });
 
   test('QrScannerPage corner mapping fits small/large QR codes accurately within viewport', () {

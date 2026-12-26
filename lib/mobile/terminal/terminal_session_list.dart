@@ -68,7 +68,7 @@ extension _TerminalSessionList on _TerminalsPageState {
               if (_Controller.Tabs.isNotEmpty) ...[
                 const ColorOsSectionTitle('进行中的标签'),
                 LuminousGlassCard(
-                  Radius: 22,
+                  Radius: 24,
                   Padding: EdgeInsets.zero,
                   Margin: EdgeInsets.zero,
                   Child: Column(
@@ -187,7 +187,7 @@ extension _TerminalSessionList on _TerminalsPageState {
                 ),
               ),
               LuminousGlassCard(
-                Radius: 22,
+                Radius: 24,
                 Padding: EdgeInsets.zero,
                 Margin: EdgeInsets.zero,
                 Child: _HostDirectory.isEmpty
@@ -245,7 +245,7 @@ extension _TerminalSessionList on _TerminalsPageState {
               if (_Saved != null && _Items.isNotEmpty) ...[
                 const ColorOsSectionTitle('可续接会话'),
                 LuminousGlassCard(
-                  Radius: 22,
+                  Radius: 24,
                   Padding: EdgeInsets.zero,
                   Margin: EdgeInsets.zero,
                   Child: Column(
@@ -344,40 +344,28 @@ class _TerminalHeroCard extends StatelessWidget {
   final VoidCallback OnLaunch;
 
   @override
-  Widget build(BuildContext Context) => Container(
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(22),
-      color: const Color(0xFF141A26),
-      border: Border.all(
-        color: Colors.white.withValues(alpha: 0.10),
-        width: 0.85,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: Dark ? 0.34 : 0.14),
-          blurRadius: 20,
-          offset: const Offset(0, 8),
-        ),
-      ],
-    ),
-    child: Column(
+  Widget build(BuildContext Context) => LuminousGlassCard(
+    HeroGradient: true,
+    Radius: 24,
+    Padding: const EdgeInsets.all(20),
+    Margin: EdgeInsets.zero,
+    Child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
             Container(
-              width: 36,
-              height: 36,
+              width: 38,
+              height: 38,
               decoration: BoxDecoration(
-                color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(11),
+                color: const Color(0xFF1A8CFF).withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(13),
               ),
               child: const Center(
                 child: ColorOsIcon(
                   ColorOsGlyph.Terminal,
-                  ColorValue: Color(0xFF38BDF8),
-                  Size: 19,
+                  ColorValue: Color(0xFF5C9DFF),
+                  Size: 20,
                 ),
               ),
             ),
@@ -392,8 +380,8 @@ class _TerminalHeroCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -402,7 +390,7 @@ class _TerminalHeroCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.62),
+                      color: Colors.white.withValues(alpha: 0.65),
                       fontSize: 12,
                     ),
                   ),
@@ -411,22 +399,20 @@ class _TerminalHeroCard extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         SizedBox(
           height: 44,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF007AFF),
+              backgroundColor: const Color(0xFF1A8CFF),
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(13),
-              ),
+              shape: const StadiumBorder(),
             ),
             onPressed: Enabled ? OnLaunch : null,
             icon: const Icon(Icons.terminal_rounded, size: 18),
             label: const Text(
               '新建交互终端',
-              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -497,12 +483,10 @@ class _HostSessionRow extends StatelessWidget {
         FilledButton(
           style: FilledButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
             backgroundColor: Accent,
             foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
+            shape: const StadiumBorder(),
           ),
           onPressed: OnTakeover,
           child: const Text('接管', style: TextStyle(fontSize: 12.5)),

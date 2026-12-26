@@ -149,11 +149,10 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
                 Padding: const EdgeInsets.all(16),
                 Child: Row(
                   children: [
-                    LuminousIconBadge(
-                      Glyph: ColorOsGlyph.Add,
-                      Tone: Accent,
-                      Size: 44,
-                      Circle: true,
+                    Icon(
+                      PaperKiteSymbols.QrCode,
+                      color: Accent,
+                      size: 26,
                     ),
                     const SizedBox(width: 14),
                     Expanded(

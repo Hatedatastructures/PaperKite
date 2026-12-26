@@ -10,12 +10,13 @@ extension _DeviceInformation on _DeviceDetailPageState {
       height: 0.5,
       thickness: 0.5,
       indent: 16,
+      endIndent: 16,
       color: ColorOsPalette.Hairline(Dark),
     );
 
     Widget Card(List<Widget> Items) => LuminousGlassCard(
       Radius: 22,
-      Padding: EdgeInsets.zero,
+      Padding: const EdgeInsets.symmetric(vertical: 2),
       Margin: EdgeInsets.zero,
       Child: Column(children: Items),
     );
@@ -135,14 +136,56 @@ extension _DeviceInformation on _DeviceDetailPageState {
 
     return [
       Card([
-        Field('连接地址', Peer.Address),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Row(
+            children: [
+              Icon(PaperKiteSymbols.Network, size: 17, color: Accent),
+              const SizedBox(width: 10),
+              Text('连接地址', style: TextStyle(fontSize: 14.5, color: Ink)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  Peer.Address,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
         Line,
-        Field('连接方式', Peer.Relay != null ? '局域网直连 · 可中继' : '局域网免中继直连'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Row(
+            children: [
+              Icon(PaperKiteSymbols.Globe, size: 17, color: Accent),
+              const SizedBox(width: 10),
+              Text('连接方式', style: TextStyle(fontSize: 14.5, color: Ink)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  Peer.Relay != null ? '局域网直连 · 可中继' : '局域网免中继直连',
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13.5, color: Muted),
+                ),
+              ),
+            ],
+          ),
+        ),
       ]),
       const SizedBox(height: 12),
       Card([
         InkWell(
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(24),
           onTap: _ToggleDetails,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

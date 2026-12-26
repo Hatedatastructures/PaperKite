@@ -13,7 +13,7 @@ import '../core/mobile_pairing.dart';
 import '../core/task_center.dart';
 import '../core/transfer_queue.dart';
 
-/// 移动端双向文件传输页：支持多文件持久化队列、暂停/断点续传、源文件变更重确认及任务中心同步（覆盖 O02）。
+/// 移动端双向文件传输页支持多文件持久化队列、暂停与断点续传、源文件变更重确认和进度通知（覆盖 O02）。
 class MobileFilesPage extends StatefulWidget {
   const MobileFilesPage(
     this.Peer,
@@ -295,51 +295,68 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   }
 
   @override
-  Widget build(BuildContext Context) => Scaffold(
-    appBar: AppBar(title: Text('${widget.Peer.Name} · 文件与传输队列')),
-    body: MobileContent(
-      child: ListenableBuilder(
-        listenable: _Queue,
-        builder: (Context, _) {
-          final QueueItems = _Queue.ForDevice(widget.Peer.Fingerprint);
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Semantics(liveRegion: true, child: Text(_Status)),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [
-                  FilledButton.icon(
-                    onPressed: !_Picking && _Session?.Ready == true
-                        ? _Pick
-                        : null,
-                    icon: const Icon(Icons.upload_file),
-                    label: const Text('选择文件入队发送'),
+  Widget build(BuildContext Context) => ColorOsBackdrop(
+    Child: Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: MobilePageBar(Context, Text('${widget.Peer.Name} · 文件与传输队列')),
+      body: MobileContent(
+        child: ListenableBuilder(
+          listenable: _Queue,
+          builder: (Context, _) {
+            final QueueItems = _Queue.ForDevice(widget.Peer.Fingerprint);
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                LuminousGlassCard(
+                  Radius: 24,
+                  Padding: const EdgeInsets.all(18),
+                  Child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _Status,
+                          style: Theme.of(Context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: !_Picking && _Session?.Ready == true
+                                ? _Pick
+                                : null,
+                            icon: const Icon(Icons.upload_file),
+                            label: const Text('选择文件入队发送'),
+                          ),
+                          if (!_Running)
+                            OutlinedButton(
+                              onPressed: _Connect,
+                              child: const Text('重新连接'),
+                            ),
+                          if (_Running && _Session?.Ready == true)
+                            TextButton(
+                              onPressed: () {
+                                _Session?.Close();
+                                _Report('文件会话已结束。');
+                              },
+                              child: const Text('结束会话'),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
-                  if (!_Running)
-                    OutlinedButton(
-                      onPressed: _Connect,
-                      child: const Text('重新连接'),
-                    ),
-                  if (_Running && _Session?.Ready == true)
-                    TextButton(
-                      onPressed: () {
-                        _Session?.Close();
-                        _Report('文件会话已结束。');
-                      },
-                      child: const Text('结束会话'),
-                    ),
-                ],
-              ),
-              if (QueueItems.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text('传输队列', style: Theme.of(Context).textTheme.titleSmall),
-                for (final Entry in QueueItems)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
+                ),
+                if (QueueItems.isNotEmpty) ...[
+                  const ColorOsSectionTitle('传输队列'),
+                  for (final Entry in QueueItems)
+                    LuminousGlassCard(
+                      Radius: 24,
+                      Padding: const EdgeInsets.all(14),
+                      Child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           ListTile(
@@ -393,29 +410,47 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
                           ),
                           if (Entry.State == TransferState.Running ||
                               Entry.State == TransferState.Paused)
-                            LinearProgressIndicator(value: Entry.Progress),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(999),
+                              child: LinearProgressIndicator(
+                                value: Entry.Progress,
+                                minHeight: 5,
+                              ),
+                            ),
                         ],
                       ),
                     ),
-                  ),
-              ],
-              if (_Saved.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Text('已接收文件', style: Theme.of(Context).textTheme.titleSmall),
-                for (final Received in _Saved)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.insert_drive_file_outlined),
-                    title: Text(Received.uri.pathSegments.last),
-                    trailing: TextButton(
-                      onPressed: () => _Export(Received),
-                      child: const Text('导出'),
+                ],
+                if (_Saved.isNotEmpty) ...[
+                  const ColorOsSectionTitle('已接收文件'),
+                  LuminousGlassCard(
+                    Radius: 24,
+                    Padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 4,
+                    ),
+                    Child: Column(
+                      children: [
+                        for (final Received in _Saved)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(
+                              Icons.insert_drive_file_outlined,
+                            ),
+                            title: Text(Received.uri.pathSegments.last),
+                            trailing: TextButton(
+                              onPressed: () => _Export(Received),
+                              child: const Text('导出'),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
+                ],
               ],
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     ),
   );

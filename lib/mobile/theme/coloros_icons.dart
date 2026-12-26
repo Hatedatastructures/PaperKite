@@ -1,6 +1,197 @@
 import 'dart:math' as math;
 
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// 与 Windows 端共享的 Lucide 0.468.0 工作区线性图标字形（引用已打包的 `WorkspaceLucide` 字体）。
+abstract final class PaperKiteSymbols {
+  static const _Family = 'WorkspaceLucide';
+  static const Activity = IconData(0xe038, fontFamily: _Family);
+  static const ArrowLeft = IconData(0xe04c, fontFamily: _Family);
+  static const ArrowRight = IconData(0xe04d, fontFamily: _Family);
+  static const Check = IconData(0xe070, fontFamily: _Family);
+  static const ChevronRight = IconData(0xe073, fontFamily: _Family);
+  static const Copy = IconData(0xe0a2, fontFamily: _Family);
+  static const Ellipsis = IconData(0xe0ba, fontFamily: _Family);
+  static const Eye = IconData(0xe0be, fontFamily: _Family);
+  static const FolderOpen = IconData(0xe246, fontFamily: _Family);
+  static const Globe = IconData(0xe0eb, fontFamily: _Family);
+  static const HandHeart = IconData(0xe5bd, fontFamily: _Family);
+  static const Inbox = IconData(0xe0fa, fontFamily: _Family);
+  static const Info = IconData(0xe0fe, fontFamily: _Family);
+  static const KeyRound = IconData(0xe4a7, fontFamily: _Family);
+  static const Laptop = IconData(0xe1cc, fontFamily: _Family);
+  static const LayoutGrid = IconData(0xe104, fontFamily: _Family);
+  static const LockKeyhole = IconData(0xe535, fontFamily: _Family);
+  static const Monitor = IconData(0xe120, fontFamily: _Family);
+  static const MonitorSmartphone = IconData(0xe3a5, fontFamily: _Family);
+  static const Network = IconData(0xe128, fontFamily: _Family);
+  static const Palette = IconData(0xe1dc, fontFamily: _Family);
+  static const Pencil = IconData(0xe1f8, fontFamily: _Family);
+  static const PictureInPicture2 = IconData(0xe3b2, fontFamily: _Family);
+  static const Plus = IconData(0xe140, fontFamily: _Family);
+  static const Power = IconData(0xe143, fontFamily: _Family);
+  static const QrCode = IconData(0xe1de, fontFamily: _Family);
+  static const RefreshCw = IconData(0xe148, fontFamily: _Family);
+  static const ScreenShare = IconData(0xe152, fontFamily: _Family);
+  static const Search = IconData(0xe154, fontFamily: _Family);
+  static const Send = IconData(0xe155, fontFamily: _Family);
+  static const Settings = IconData(0xe157, fontFamily: _Family);
+  static const ShieldCheck = IconData(0xe1fe, fontFamily: _Family);
+  static const SlidersHorizontal = IconData(0xe299, fontFamily: _Family);
+  static const Smartphone = IconData(0xe166, fontFamily: _Family);
+  static const SquareTerminal = IconData(0xe209, fontFamily: _Family);
+  static const Tablet = IconData(0xe181, fontFamily: _Family);
+  static const User = IconData(0xe19e, fontFamily: _Family);
+  static const X = IconData(0xe1b1, fontFamily: _Family);
+  static const Bell = Icons.notifications_none_rounded;
+}
+
+/// PaperKite 纸鸢品牌徽标（与 Windows 端顶栏共用同一矢量资产）。
+class PaperKiteBrandMark extends StatelessWidget {
+  const PaperKiteBrandMark({super.key, this.SizeValue = 24});
+  final double SizeValue;
+
+  @override
+  Widget build(BuildContext Context) => SvgPicture.asset(
+    'assets/icons/paperkite.svg',
+    width: SizeValue,
+    height: SizeValue,
+    excludeFromSemantics: true,
+  );
+}
+
+/// ColorOS 17 通透玻璃感线性图标底座，替代吵闹的高饱和实心色块。
+class PaperKiteIconWell extends StatelessWidget {
+  const PaperKiteIconWell({
+    super.key,
+    required this.Symbol,
+    required this.Tone,
+    this.Size = 38,
+    this.Circle = false,
+    this.AccentFill = false,
+  });
+
+  final IconData Symbol;
+  final Color Tone;
+  final double Size;
+  final bool Circle;
+  final bool AccentFill;
+
+  @override
+  Widget build(BuildContext Context) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Radius = Circle ? Size * 0.5 : Size * 0.34;
+    final IconColor = AccentFill
+        ? Colors.white
+        : (Dark ? Color.lerp(Tone, Colors.white, 0.24)! : Tone);
+    return Container(
+      width: Size,
+      height: Size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(Radius),
+        gradient: AccentFill
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.lerp(Tone, Colors.white, Dark ? 0.12 : 0.20)!,
+                  Tone,
+                ],
+              )
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Tone.withValues(alpha: Dark ? 0.22 : 0.14),
+                  Tone.withValues(alpha: Dark ? 0.10 : 0.06),
+                ],
+              ),
+        border: Border.all(
+          color: AccentFill
+              ? Colors.white.withValues(alpha: Dark ? 0.22 : 0.35)
+              : Tone.withValues(alpha: Dark ? 0.32 : 0.20),
+          width: 0.75,
+        ),
+        boxShadow: AccentFill
+            ? [
+                BoxShadow(
+                  color: Tone.withValues(alpha: Dark ? 0.34 : 0.24),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ]
+            : null,
+      ),
+      child: Center(
+        child: Icon(Symbol, size: Size * 0.50, color: IconColor),
+      ),
+    );
+  }
+}
+
+/// 与 Windows 端封面交互一致的极简「进入桌面 →」矢量箭头。
+class PaperKiteEnterArrow extends StatelessWidget {
+  const PaperKiteEnterArrow({
+    super.key,
+    this.ColorValue = Colors.white,
+    this.SizeValue = const Size(18, 12),
+    this.Shadow = false,
+  });
+
+  final Color ColorValue;
+  final Size SizeValue;
+  final bool Shadow;
+
+  @override
+  Widget build(BuildContext Context) => CustomPaint(
+    size: SizeValue,
+    painter: _PaperKiteEnterArrowPainter(ColorValue, Shadow),
+  );
+}
+
+class _PaperKiteEnterArrowPainter extends CustomPainter {
+  const _PaperKiteEnterArrowPainter(this.Ink, this.Shadow);
+  final Color Ink;
+  final bool Shadow;
+
+  @override
+  void paint(Canvas CanvasValue, Size SizeValue) {
+    final Y = SizeValue.height / 2;
+    final End = SizeValue.width - 1;
+    final Arrow = Path()
+      ..moveTo(1, Y)
+      ..lineTo(End, Y)
+      ..moveTo(End - 4.5, Y - 4.5)
+      ..lineTo(End, Y)
+      ..lineTo(End - 4.5, Y + 4.5);
+    if (Shadow) {
+      CanvasValue.drawPath(
+        Arrow,
+        Paint()
+          ..color = Colors.black54
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
+      );
+    }
+    CanvasValue.drawPath(
+      Arrow,
+      Paint()
+        ..color = Ink
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.65
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PaperKiteEnterArrowPainter Old) =>
+      Old.Ink != Ink || Old.Shadow != Shadow;
+}
 
 /// OPPO ColorOS 风格扁平双色几何图标类型。
 enum ColorOsGlyph {

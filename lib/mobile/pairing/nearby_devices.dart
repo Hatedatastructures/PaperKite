@@ -291,22 +291,16 @@ class _NearbyDevicesState extends State<NearbyDevices>
                 OnTap: _Searching
                     ? null
                     : (Scanning ? () => setState(_Stop) : _Start),
-                PressedScale: 0.93,
+                PressedScale: 0.94,
                 BorderRadiusValue: 999,
                 Child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10.5,
-                    vertical: 5,
+                    horizontal: 12,
+                    vertical: 6,
                   ),
                   decoration: BoxDecoration(
-                    color: Surface.withValues(alpha: Dark ? 0.84 : 0.90),
+                    color: ColorOsPalette.ControlBg(Dark),
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: Dark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.055),
-                      width: 0.7,
-                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -317,8 +311,10 @@ class _NearbyDevicesState extends State<NearbyDevices>
                         curve: Curves.easeInOutCubic,
                         child: Icon(
                           Icons.refresh_rounded,
-                          color: Scanning ? Accent : Muted,
-                          size: 14.5,
+                          color: Scanning
+                              ? ColorOsPalette.AccentText(Dark)
+                              : Muted,
+                          size: 15,
                         ),
                       ),
                       const SizedBox(width: 4),
@@ -327,7 +323,9 @@ class _NearbyDevicesState extends State<NearbyDevices>
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Scanning ? Accent : Muted,
+                          color: Scanning
+                              ? ColorOsPalette.AccentText(Dark)
+                              : Muted,
                         ),
                       ),
                     ],
@@ -397,7 +395,10 @@ class _NearbyDevicesState extends State<NearbyDevices>
         ? '可信局域网免批准'
         : '需同账号或配对';
 
-    return SpringPressable(
+    return LuminousGlassCard(
+      Radius: 20,
+      Padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+      Margin: EdgeInsets.zero,
       OnTap: () {
         if (widget.OnSelectLanHost != null) {
           widget.OnSelectLanHost!(Host);
@@ -405,109 +406,61 @@ class _NearbyDevicesState extends State<NearbyDevices>
           widget.OnSelect(Host.Fingerprint);
         }
       },
-      PressedScale: 0.985,
-      BorderRadiusValue: 20,
-      Child: Container(
-        padding: const EdgeInsets.fromLTRB(15, 14, 13, 14),
-        decoration: BoxDecoration(
-          color: Surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: CanDirect
-                ? Mint.withValues(alpha: Dark ? 0.30 : 0.24)
-                : (Dark
-                      ? Colors.white.withValues(alpha: 0.07)
-                      : Colors.black.withValues(alpha: 0.05)),
-            width: CanDirect ? 0.9 : 0.7,
+      Child: Row(
+        children: [
+          Icon(
+            CanDirect ? PaperKiteSymbols.ShieldCheck : PaperKiteSymbols.Monitor,
+            color: CanDirect ? Mint : Accent,
+            size: 24,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: Dark ? 0.20 : 0.042),
-              blurRadius: 16,
-              spreadRadius: -3,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: (CanDirect ? Mint : Accent).withValues(
-                  alpha: Dark ? 0.18 : 0.10,
-                ),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Center(
-                child: ColorOsIcon(
-                  CanDirect ? ColorOsGlyph.TeamShield : ColorOsGlyph.Desktop,
-                  ColorValue: CanDirect ? Mint : Accent,
-                  Size: 20,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    Host.Name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: Ink,
-                    ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  Host.Name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: Ink,
                   ),
-                  const SizedBox(height: 3.5),
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          '${Host.Address} · $StatusLabel',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: CanDirect ? Mint : Muted,
-                            fontWeight: CanDirect
-                                ? FontWeight.w500
-                                : FontWeight.w400,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 13,
-                vertical: 6.5,
-              ),
-              decoration: BoxDecoration(
-                color: CanDirect ? Mint : Subtle,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                CanDirect ? '直连' : '连接',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: CanDirect ? Colors.white : Ink,
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  '${Host.Address} · $StatusLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: CanDirect ? Mint : Muted,
+                    fontWeight: CanDirect ? FontWeight.w500 : FontWeight.w400,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: CanDirect ? Mint : ColorOsPalette.ControlBg(Dark),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              CanDirect ? '直连' : '连接',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: CanDirect ? Colors.white : Ink,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -521,91 +474,57 @@ class _NearbyDevicesState extends State<NearbyDevices>
     required Color Subtle,
     required Color Ink,
     required Color Muted,
-  }) => SpringPressable(
+  }) => LuminousGlassCard(
+    Radius: 20,
+    Padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+    Margin: EdgeInsets.zero,
     OnTap: () => widget.OnSelect(_Field(Entry, 'id')?.toLowerCase()),
-    PressedScale: 0.985,
-    BorderRadiusValue: 20,
-    Child: Container(
-      padding: const EdgeInsets.fromLTRB(15, 14, 13, 14),
-      decoration: BoxDecoration(
-        color: Surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: Dark
-              ? Colors.white.withValues(alpha: 0.07)
-              : Colors.black.withValues(alpha: 0.05),
-          width: 0.7,
+    Child: Row(
+      children: [
+        Icon(PaperKiteSymbols.Monitor, color: Accent, size: 24),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _Field(Entry, 'name') ?? Entry.name ?? '电脑',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                  color: Ink,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                Entry.addresses?.firstOrNull?.address ?? '正在解析地址',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: Muted),
+              ),
+            ],
+          ),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: Dark ? 0.20 : 0.042),
-            blurRadius: 16,
-            spreadRadius: -3,
-            offset: const Offset(0, 6),
+        const SizedBox(width: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: ColorOsPalette.ControlBg(Dark),
+            borderRadius: BorderRadius.circular(999),
           ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: Accent.withValues(alpha: Dark ? 0.18 : 0.10),
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: Center(
-              child: ColorOsIcon(
-                ColorOsGlyph.Desktop,
-                ColorValue: Accent,
-                Size: 20,
-              ),
+          child: Text(
+            '连接',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: Ink,
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _Field(Entry, 'name') ?? Entry.name ?? '电脑',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: Ink,
-                  ),
-                ),
-                const SizedBox(height: 3.5),
-                Text(
-                  Entry.addresses?.firstOrNull?.address ?? '正在解析地址',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: Muted),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
-            decoration: BoxDecoration(
-              color: Subtle,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              '连接',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: Ink,
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     ),
   );
 

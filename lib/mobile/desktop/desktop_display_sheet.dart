@@ -19,7 +19,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
             context: context,
             barrierDismissible: true,
             barrierLabel: '关闭控制面板',
-            barrierColor: const Color(0x200D223B),
+            barrierColor: const Color(0x33000000),
             transitionDuration: MediaQuery.disableAnimationsOf(context)
                 ? Duration.zero
                 : const Duration(milliseconds: 200),
@@ -30,8 +30,12 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                   final Wide = SizeValue.width > SizeValue.height;
                   final Reduced = MediaQuery.disableAnimationsOf(PanelCtx);
                   final Roomy = Wide && SizeValue.height >= 460;
-                  final Gap = Roomy ? 18.0 : 8.0;
-                  final Shape = BorderRadius.circular(Roomy ? 26 : 22);
+                  final Gap = Roomy ? 16.0 : 10.0;
+                  const PanelRadius = 28.0;
+                  const PanelShape = ColorOsSquircleShape(
+                    RadiusValue: PanelRadius,
+                    Weight: 3.0,
+                  );
                   final Style = SessionStyle.of(PanelCtx);
                   return SafeArea(
                     minimum: EdgeInsets.all(Gap),
@@ -46,7 +50,11 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                                 ? const Offset(1.1, 0)
                                 : const Offset(0, 1.1),
                             end: Offset.zero,
-                          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+                          ).chain(
+                            CurveTween(
+                              curve: const Cubic(0.3, 0.1, 0.3, 1.0),
+                            ),
+                          ),
                         ),
                         child: ConstrainedBox(
                           constraints: BoxConstraints(
@@ -57,37 +65,49 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                           ),
                           child: Theme(
                             data: Style.PanelTheme(Theme.of(PanelCtx)),
-                            child: DecoratedBox(
+                            child: Container(
                               decoration: BoxDecoration(
-                                borderRadius: Shape,
+                                borderRadius: BorderRadius.circular(
+                                  PanelRadius,
+                                ),
                                 boxShadow: const [
                                   BoxShadow(
-                                    color: Color(0x260D203A),
-                                    blurRadius: 26,
-                                    offset: Offset(0, 3),
+                                    color: Color(0x5A000000),
+                                    blurRadius: 36,
+                                    spreadRadius: -4,
+                                    offset: Offset(0, 14),
                                   ),
                                 ],
                               ),
-                              child: ClipRRect(
-                                borderRadius: Shape,
+                              child: ClipPath(
+                                clipper: const ShapeBorderClipper(
+                                  shape: PanelShape,
+                                ),
                                 child: BackdropFilter(
                                   filter: ImageFilter.blur(
-                                    sigmaX: 10,
-                                    sigmaY: 10,
+                                    sigmaX: 24,
+                                    sigmaY: 24,
                                   ),
-                                  child: Material(
-                                    color: Style.Panel,
-                                    child: AnimatedSize(
-                                      duration: Reduced
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 190),
-                                      alignment: Wide
-                                          ? Alignment.topCenter
-                                          : Alignment.bottomCenter,
-                                      curve: Curves.easeOutCubic,
-                                      child: _BuildControlPanelBody(
-                                        PanelCtx,
-                                        IsDrawer: Wide,
+                                  child: CustomPaint(
+                                    foregroundPainter: LuminousEdgePainter(
+                                      RadiusValue: PanelRadius,
+                                      Weight: 3.0,
+                                      Dark: Style.Dark,
+                                    ),
+                                    child: Material(
+                                      color: Style.Panel,
+                                      child: AnimatedSize(
+                                        duration: Reduced
+                                            ? Duration.zero
+                                            : const Duration(milliseconds: 210),
+                                        alignment: Wide
+                                            ? Alignment.topCenter
+                                            : Alignment.bottomCenter,
+                                        curve: const Cubic(0.3, 0.1, 0.3, 1.0),
+                                        child: _BuildControlPanelBody(
+                                          PanelCtx,
+                                          IsDrawer: Wide,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -257,7 +277,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: _Colors.Rail,
-        borderRadius: BorderRadius.circular(15),
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
         children: [
@@ -267,7 +287,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                 selected: Selected == Item.$1,
                 button: true,
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(999),
                   onTap: () => OnSelect(Item.$1),
                   child: AnimatedContainer(
                     duration: MediaQuery.disableAnimationsOf(context)
@@ -279,7 +299,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                       color: Selected == Item.$1
                           ? _Colors.Thumb
                           : Colors.transparent,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     alignment: Alignment.center,
                     child: Row(
@@ -464,7 +484,7 @@ extension _DesktopDisplaySheet on _MobileDesktopPageState {
                   Material(
                     color: _Colors.Surface,
                     clipBehavior: Clip.antiAlias,
-                    borderRadius: BorderRadius.circular(17),
+                    borderRadius: BorderRadius.circular(20),
                     child: Column(
                       children: [
                         _BuildVirtualDisplayCard(PanelCtx, SetLocal),

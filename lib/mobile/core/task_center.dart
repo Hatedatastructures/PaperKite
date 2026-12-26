@@ -11,7 +11,7 @@ enum TaskKind { Transfer, Terminal, Batch, Session }
 
 enum TaskStatus { Running, Paused, Detached, Completed, Failed, Cancelled }
 
-/// 统一任务中心单条记录（覆盖 O01/O02/T03/T06/M01/M02）。
+/// 供系统通知与会话使用的单条任务记录（覆盖 O01/O02/T03/T06/M01/M02）。
 class TaskItem {
   const TaskItem({
     required this.Id,
@@ -79,7 +79,7 @@ class TaskItem {
   );
 }
 
-/// 持久化任务中心控制器：统一聚合传输、离线保留终端与批量作业，按事件版本去重并联动系统通知。
+/// 保存传输、离线保留终端和批量作业的状态，按事件版本去重并联动系统通知。
 class TaskCenterController extends ChangeNotifier {
   TaskCenterController([MobileStore? Store]) : _Store = Store ?? MobileStore();
 
@@ -87,7 +87,10 @@ class TaskCenterController extends ChangeNotifier {
   final _Items = <String, TaskItem>{};
   bool _NotificationsEnabled = false;
 
-  bool get NotificationsEnabled => _NotificationsEnabled;
+  bool get NotificationsEnabled =>
+      _NotificationsEnabled &&
+      LiveIslandController.Instance.NotificationsEnabled;
+  int _PermissionRevision = 0;
 
   TaskItem? Find(String Id) => _Items[Id];
 
@@ -108,16 +111,21 @@ class TaskCenterController extends ChangeNotifier {
           if (Item.Id.isNotEmpty) _Items[Item.Id] = Item;
         }
       }
-      _NotificationsEnabled = await TaskNotificationBridge.HasPermission();
+      await RefreshPermission();
       notifyListeners();
     } catch (_) {}
   }
 
-  Future<bool> EnableNotifications() async {
-    _NotificationsEnabled = await TaskNotificationBridge.RequestPermission();
-    notifyListeners();
+  Future<bool> RefreshPermission({bool Request = false}) async {
+    final Revision = ++_PermissionRevision;
+    final Granted = await (Request
+        ? TaskNotificationBridge.RequestPermission()
+        : TaskNotificationBridge.HasPermission());
+    if (Revision == _PermissionRevision) _NotificationsEnabled = Granted;
     return _NotificationsEnabled;
   }
+
+  Future<bool> EnableNotifications() => RefreshPermission(Request: true);
 
   Future<void> Upsert(TaskItem Item, {bool SendNotification = false}) async {
     final Existing = _Items[Item.Id];
@@ -155,7 +163,7 @@ class TaskCenterController extends ChangeNotifier {
     }
     await _Persist();
     if (SendNotification &&
-        _NotificationsEnabled &&
+        NotificationsEnabled &&
         identical(_Items[Item.Id], Item)) {
       final Channel = switch (Item.Kind) {
         TaskKind.Transfer => 'transfer',

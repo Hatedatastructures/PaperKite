@@ -15,21 +15,18 @@ extension _DesktopPerfHud on _MobileDesktopPageState {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (Bytes != null)
-              ImageFiltered(
-                imageFilter: ImageFilter.blur(
-                  sigmaX: 28,
-                  sigmaY: 28,
-                  tileMode: TileMode.clamp,
-                ),
-                child: Image.memory(
-                  Bytes,
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                ),
-              )
-            else
-              const ColoredBox(color: Color(0xFF101722)),
+            ImageFiltered(
+              imageFilter: ImageFilter.blur(
+                sigmaX: Bytes == null ? 9 : 28,
+                sigmaY: Bytes == null ? 9 : 28,
+                tileMode: TileMode.clamp,
+              ),
+              child: DeviceWallpaper(
+                Bytes: Bytes,
+                Online: true,
+                UseAmbientFallback: true,
+              ),
+            ),
             const ColoredBox(color: Color(0x77000000)),
             // 左上角轻量化返回按钮
             Positioned(

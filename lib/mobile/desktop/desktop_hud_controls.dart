@@ -46,15 +46,47 @@ extension _DesktopHudControls on _MobileDesktopPageState {
             _TouchHud();
           },
           onPanCancel: () => _TouchHud(),
-          child: Material(
-            color: _Colors.Floating,
-            shape: CircleBorder(side: BorderSide(color: _Colors.Line)),
-            clipBehavior: Clip.antiAlias,
-            child: IconButton(
-              tooltip: '打开控制面板',
-              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              onPressed: _ShowControlPanel,
-              icon: Icon(Icons.tune_rounded, color: _Colors.Ink, size: 22),
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Color(0x52000000),
+                  blurRadius: 16,
+                  offset: Offset(0, 6),
+                ),
+              ],
+            ),
+            child: ClipOval(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: CustomPaint(
+                  foregroundPainter: LuminousEdgePainter(
+                    RadiusValue: 999,
+                    Weight: 2.0,
+                    Dark: _Colors.Dark,
+                  ),
+                  child: Material(
+                    color: _Colors.Floating,
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      tooltip: '打开控制面板',
+                      constraints: const BoxConstraints.tightFor(
+                        width: 48,
+                        height: 48,
+                      ),
+                      onPressed: _ShowControlPanel,
+                      icon: Icon(
+                        Icons.tune_rounded,
+                        color: _Colors.Ink,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -80,121 +112,127 @@ extension _DesktopHudControls on _MobileDesktopPageState {
         ),
         child: SingleChildScrollView(
           reverse: true,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-            decoration: BoxDecoration(
-              color: _Colors.Panel,
-              border: Border(top: BorderSide(color: _Colors.Line)),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final KeyItem in const [
-                        ('Esc', [1]),
-                        ('Tab', [15]),
-                        ('Win', [91]),
-                        ('Ctrl+C', [29, 46]),
-                        ('Ctrl+V', [29, 47]),
-                        ('Alt+Tab', [56, 15]),
-                        ('退格', [14]),
-                        ('回车', [28]),
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: InkWell(
-                            onTap: () => unawaited(_SendCombo(KeyItem.$2)),
-                            borderRadius: BorderRadius.circular(7),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _Colors.Surface,
-                                borderRadius: BorderRadius.circular(7),
-                                border: Border.all(color: _Colors.Line),
-                              ),
-                              child: Text(
-                                KeyItem.$1,
-                                style: TextStyle(
-                                  color: _Colors.Ink,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
+          child: ClipRect(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                decoration: BoxDecoration(
+                  color: _Colors.Panel,
+                  border: Border(top: BorderSide(color: _Colors.Line)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final KeyItem in const [
+                            ('Esc', [1]),
+                            ('Tab', [15]),
+                            ('Win', [91]),
+                            ('Ctrl+C', [29, 46]),
+                            ('Ctrl+V', [29, 47]),
+                            ('Alt+Tab', [56, 15]),
+                            ('退格', [14]),
+                            ('回车', [28]),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: InkWell(
+                                onTap: () => unawaited(_SendCombo(KeyItem.$2)),
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 13,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _Colors.Surface,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: _Colors.Line),
+                                  ),
+                                  child: Text(
+                                    KeyItem.$1,
+                                    style: TextStyle(
+                                      color: _Colors.Ink,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _InlineController,
-                        autofocus: true,
-                        style: TextStyle(color: _Colors.Ink, fontSize: 13.5),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          fillColor: _Colors.Surface,
-                          hintText: '输入文字发送到电脑…',
-                          hintStyle: TextStyle(color: _Colors.Muted),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(color: _Colors.Line),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(color: _Colors.Line),
-                          ),
-                        ),
-                        onSubmitted: (Value) async {
-                          if (Value.isNotEmpty && _CanInput) {
-                            await _CommitText(Value);
-                            _InlineController.clear();
-                          }
-                        },
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _UuBlue,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(54, 38),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      onPressed: () async {
-                        final Value = _InlineController.text;
-                        if (Value.isNotEmpty && _CanInput) {
-                          await _CommitText(Value);
-                          _InlineController.clear();
-                        }
-                      },
-                      child: const Text('发送'),
-                    ),
-                    IconButton(
-                      tooltip: '收起键盘',
-                      icon: Icon(
-                        Icons.keyboard_hide_outlined,
-                        color: _Colors.Ink,
-                      ),
-                      onPressed: _HideKeyboard,
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _InlineController,
+                            autofocus: true,
+                            style: TextStyle(color: _Colors.Ink, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: true,
+                              fillColor: _Colors.Surface,
+                              hintText: '输入文字发送到电脑…',
+                              hintStyle: TextStyle(color: _Colors.Muted),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 9,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(999),
+                                borderSide: BorderSide(color: _Colors.Line),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(999),
+                                borderSide: BorderSide(color: _Colors.Line),
+                              ),
+                            ),
+                            onSubmitted: (Value) async {
+                              if (Value.isNotEmpty && _CanInput) {
+                                await _CommitText(Value);
+                                _InlineController.clear();
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0080FF),
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(56, 38),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: () async {
+                            final Value = _InlineController.text;
+                            if (Value.isNotEmpty && _CanInput) {
+                              await _CommitText(Value);
+                              _InlineController.clear();
+                            }
+                          },
+                          child: const Text('发送'),
+                        ),
+                        IconButton(
+                          tooltip: '收起键盘',
+                          icon: Icon(
+                            Icons.keyboard_hide_outlined,
+                            color: _Colors.Ink,
+                          ),
+                          onPressed: _HideKeyboard,
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
           ),
         ),

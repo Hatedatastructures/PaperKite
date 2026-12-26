@@ -182,16 +182,18 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
   Widget build(BuildContext Context) {
     final Active = _Lease;
     final Left = Active?.SecondsLeft(DateTime.now()) ?? 0;
-    return Scaffold(
-      appBar: AppBar(title: Text('${widget.Peer.Name} · 开发预览')),
-      body: MobileContent(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
+    return ColorOsBackdrop(
+      Child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: MobilePageBar(Context, Text('${widget.Peer.Name} · 开发预览')),
+        body: MobileContent(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              LuminousGlassCard(
+                Radius: 24,
+                Padding: const EdgeInsets.all(18),
+                Child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
@@ -199,14 +201,14 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                       style: Theme.of(Context).textTheme.titleMedium,
                     ),
                     const SizedBox(height: 8),
-                    Text(_Status),
-                    const SizedBox(height: 12),
+                    Text(_Status, style: Theme.of(Context).textTheme.bodySmall),
+                    const SizedBox(height: 14),
                     TextField(
                       controller: _LabelInput,
                       enabled: !_Busy && Active == null,
                       decoration: const InputDecoration(labelText: '项目标识'),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     TextField(
                       controller: _PortInput,
                       enabled: !_Busy && Active == null,
@@ -216,9 +218,10 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                         hintText: '例如 3000 / 5173 / 8080',
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 8,
                       children: [
                         for (final Minutes in const [5, 15, 30, 60])
                           ChoiceChip(
@@ -230,7 +233,7 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                           ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     if (Active == null)
                       FilledButton.icon(
                         onPressed: _Busy ? null : _OpenLease,
@@ -257,8 +260,8 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                   ],
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -296,9 +296,14 @@ void main() {
           );
           await Tester.pumpAndSettle();
           expect(find.text('任务详情', skipOffstage: false), findsOneWidget);
+          expect(find.text('任务中心', skipOffstage: false), findsNothing);
           expect(find.text(Title), findsOneWidget);
           expect(find.text('任务 one'), findsNothing);
           expect(find.text('duplicate'), findsNothing);
+          await Tester.binding.handlePopRoute();
+          await Tester.pumpAndSettle();
+          expect(find.text('任务详情'), findsNothing);
+          expect(find.byType(LiquidGlassTabBar), findsOneWidget);
           expect(Store['recent'], isNull);
         },
       );
@@ -329,9 +334,7 @@ void main() {
         );
         await Tester.pumpAndSettle();
         Finder Tab(String Label) => find.descendant(
-          of: Tester.view.physicalSize.width >= 840
-              ? find.byType(ColorOsTabletRail)
-              : find.byType(LiquidGlassTabBar),
+          of: find.byType(LiquidGlassTabBar),
           matching: find.text(Label),
         );
         Future<void> Select(String Label) async {

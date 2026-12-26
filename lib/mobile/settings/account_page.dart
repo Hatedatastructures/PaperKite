@@ -239,11 +239,27 @@ class _AccountPageState extends State<AccountPage> {
         Column(
           children: [
             Container(
-              width: 78,
-              height: 78,
+              width: 82,
+              height: 82,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Ready ? Accent : ColorOsPalette.SurfaceSubtle(Dark),
+                gradient: Ready
+                    ? const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xFF00A1FF), Color(0xFF0072F5)],
+                      )
+                    : null,
+                color: Ready ? null : ColorOsPalette.SurfaceSubtle(Dark),
+                boxShadow: Ready
+                    ? [
+                        BoxShadow(
+                          color: Accent.withValues(alpha: Dark ? 0.38 : 0.28),
+                          blurRadius: 20,
+                          offset: const Offset(0, 8),
+                        ),
+                      ]
+                    : null,
               ),
               child: Center(
                 child: Active
@@ -253,14 +269,14 @@ class _AccountPageState extends State<AccountPage> {
                           color: Ready
                               ? Colors.white
                               : ColorOsPalette.Ink(Dark),
-                          fontSize: 32,
+                          fontSize: 34,
                           fontWeight: FontWeight.w700,
                         ),
                       )
                     : ColorOsIcon(
                         ColorOsGlyph.Account,
                         ColorValue: Gray,
-                        Size: 36,
+                        Size: 38,
                       ),
               ),
             ),
@@ -570,11 +586,10 @@ class _FingerprintPageState extends State<FingerprintPage> {
       Children: [
         Column(
           children: [
-            LuminousIconBadge(
-              Glyph: ColorOsGlyph.Fingerprint,
-              Tone: Accent,
-              Size: 64,
-              Circle: true,
+            Icon(
+              PaperKiteSymbols.ShieldCheck,
+              color: Accent,
+              size: 46,
             ),
             const SizedBox(height: 12),
             Text('端到端 TLS 设备身份', style: Theme.of(Context).textTheme.titleLarge),

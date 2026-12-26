@@ -28,16 +28,24 @@ android {
         versionName = flutter.versionName
     }
 
+    // Flutter 的独立界面帧耗时入口与正式版、开发版分别安装。
+    val flutterTarget = providers.gradleProperty("target").orNull?.replace('\\', '/')
+    val motionProbe = flutterTarget?.substringAfterLast('/') == "mobile_motion_probe.dart"
     val releaseStore = providers.environmentVariable("LR_ANDROID_KEYSTORE")
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".dev"
+        applicationIdSuffix = if (motionProbe) ".motionprobe" else ".dev"
         versionNameSuffix = "-dev"
     }
     buildTypes.getByName("profile") {
-        applicationIdSuffix = ".dev"
+        applicationIdSuffix = if (motionProbe) ".motionprobe" else ".dev"
         versionNameSuffix = "-aot"
     }
-    if (releaseStore.isPresent) {
+    if (motionProbe) {
+        buildTypes.getByName("release").apply {
+            applicationIdSuffix = ".motionprobe"
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    } else if (releaseStore.isPresent) {
         signingConfigs.create("distribution") {
             storeFile = file(releaseStore.get())
             storePassword = providers.environmentVariable("LR_ANDROID_STORE_PASSWORD").get()

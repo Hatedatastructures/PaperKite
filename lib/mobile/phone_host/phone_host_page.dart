@@ -96,7 +96,6 @@ class _PhoneHostPageState extends State<PhoneHostPage>
     final Accent = ColorOsPalette.Accent(Dark);
     final Mint = ColorOsPalette.AccentMint(Dark);
     final Red = ColorOsPalette.AccentRed(Dark);
-    final Hairline = ColorOsPalette.Hairline(Dark);
 
     final StatusHeadline = _State.IsControlled
         ? '正在被 ${_State.ConnectedPcName} 远控'
@@ -124,7 +123,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
                   LuminousGlassCard(
-                    Radius: 22,
+                    Radius: 20,
                     Padding: const EdgeInsets.all(18),
                     Child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -141,6 +140,18 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                                     : (_State.Running && _State.DaemonReady)
                                     ? Mint
                                     : Colors.grey,
+                                boxShadow: (_State.IsControlled ||
+                                        (_State.Running && _State.DaemonReady))
+                                    ? [
+                                        BoxShadow(
+                                          color: (_State.IsControlled
+                                                  ? Accent
+                                                  : Mint)
+                                              .withValues(alpha: 0.65),
+                                          blurRadius: 8,
+                                        ),
+                                      ]
+                                    : null,
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -149,7 +160,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                                 StatusHeadline,
                                 style: TextStyle(
                                   fontSize: 17,
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w600,
                                   color: ColorOsPalette.Ink(Dark),
                                 ),
                               ),
@@ -175,9 +186,8 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                             child: FilledButton(
                               style: FilledButton.styleFrom(
                                 backgroundColor: Red,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
+                                foregroundColor: Colors.white,
+                                shape: const StadiumBorder(),
                               ),
                               onPressed: () async {
                                 HapticCue.Confirm();
@@ -192,161 +202,134 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                     ),
                   ),
                   const ColorOsSectionTitle('被控与安全策略'),
-                  LuminousGlassCard(
-                    Radius: 22,
-                    Padding: EdgeInsets.zero,
-                    Child: Column(
-                      children: [
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Desktop,
-                          Tone: Accent,
-                          Title: '允许电脑局域网远控本机',
-                          Subtitle: '默认仅登录同一账号的电脑可见且免批准直连',
-                          Trailing: ColorOsSwitch(
-                            Value: _State.Running,
-                            AutoHaptic: false,
-                            OnChanged: _Busy ? null : _ToggleHost,
-                          ),
+                  ColorOsCardGroup(
+                    DividerIndent: 16,
+                    Margin: EdgeInsets.zero,
+                    Children: [
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Desktop,
+                        ShowIcon: false,
+                        Tone: Accent,
+                        Title: '允许电脑局域网远控本机',
+                        Subtitle: '默认仅登录同一账号的电脑可见且免批准直连',
+                        Trailing: ColorOsSwitch(
+                          Value: _State.Running,
+                          AutoHaptic: false,
+                          OnChanged: _Busy ? null : _ToggleHost,
                         ),
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 64,
-                          color: Hairline,
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Radar,
+                        ShowIcon: false,
+                        Tone: Mint,
+                        Title: '局域网共享',
+                        Subtitle: '开启后同局域网其他电脑可发现本机；未开免批准时需弹窗核对电脑 IP 后放行',
+                        Trailing: ColorOsSwitch(
+                          Value: _State.LanShareEnabled,
+                          OnChanged: (V) async {
+                            final Next =
+                                await PhoneHostChannel.UpdateSettings(
+                                  LanShareEnabled: V,
+                                );
+                            _Apply(Next);
+                          },
                         ),
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Radar,
-                          Tone: Mint,
-                          Title: '局域网共享',
-                          Subtitle: '开启后同局域网其他电脑可发现本机；未开免批准时需弹窗核对电脑 IP 后放行',
-                          Trailing: ColorOsSwitch(
-                            Value: _State.LanShareEnabled,
-                            OnChanged: (V) async {
-                              final Next =
-                                  await PhoneHostChannel.UpdateSettings(
-                                    LanShareEnabled: V,
-                                  );
-                              _Apply(Next);
-                            },
-                          ),
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Lock,
+                        ShowIcon: false,
+                        Tone: Red,
+                        Title: '局域网免批准直连',
+                        Subtitle: _State.LanShareEnabled
+                            ? '关闭时（推荐）：非同账号电脑连接会弹出真实 IP 审批窗口供核查'
+                            : '需先开启上方「局域网共享」后才可配置',
+                        Trailing: ColorOsSwitch(
+                          Value:
+                              _State.LanShareEnabled &&
+                              _State.TrustedLanDirect,
+                          OnChanged: !_State.LanShareEnabled
+                              ? null
+                              : (V) async {
+                                  final Next =
+                                      await PhoneHostChannel.UpdateSettings(
+                                        TrustedLanDirect: V,
+                                      );
+                                  _Apply(Next);
+                                },
                         ),
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 64,
-                          color: Hairline,
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.ScreenOff,
+                        ShowIcon: false,
+                        Tone: const Color(0xFF6366F1),
+                        Title: '连接时自动真息屏',
+                        Subtitle: '关闭手机物理屏幕背光省电防烧屏，断开自动恢复亮屏',
+                        Trailing: ColorOsSwitch(
+                          Value: _State.AutoScreenOff,
+                          OnChanged: (V) async {
+                            final Next =
+                                await PhoneHostChannel.UpdateSettings(
+                                  AutoScreenOff: V,
+                                );
+                            _Apply(Next);
+                          },
                         ),
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Lock,
-                          Tone: Red,
-                          Title: '局域网免批准直连',
-                          Subtitle: _State.LanShareEnabled
-                              ? '关闭时（推荐）：非同账号电脑连接会弹出真实 IP 审批窗口供核查'
-                              : '需先开启上方「局域网共享」后才可配置',
-                          Trailing: ColorOsSwitch(
-                            Value:
-                                _State.LanShareEnabled &&
-                                _State.TrustedLanDirect,
-                            OnChanged: !_State.LanShareEnabled
-                                ? null
-                                : (V) async {
-                                    final Next =
-                                        await PhoneHostChannel.UpdateSettings(
-                                          TrustedLanDirect: V,
-                                        );
-                                    _Apply(Next);
-                                  },
-                          ),
-                        ),
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 64,
-                          color: Hairline,
-                        ),
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.ScreenOff,
-                          Tone: const Color(0xFF6366F1),
-                          Title: '连接时自动真息屏',
-                          Subtitle: '关闭手机物理屏幕背光省电防烧屏，断开自动恢复亮屏',
-                          Trailing: ColorOsSwitch(
-                            Value: _State.AutoScreenOff,
-                            OnChanged: (V) async {
-                              final Next =
-                                  await PhoneHostChannel.UpdateSettings(
-                                    AutoScreenOff: V,
-                                  );
-                              _Apply(Next);
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                   const ColorOsSectionTitle('真息屏引擎与无线调试'),
-                  LuminousGlassCard(
-                    Radius: 22,
-                    Padding: EdgeInsets.zero,
-                    Child: Column(
-                      children: [
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.WirelessDebug,
-                          Tone: _State.HasWriteSecureSettings ? Mint : Accent,
-                          Title: '自动无线调试授权',
-                          Subtitle: _State.HasWriteSecureSettings
-                              ? (_State.WirelessDebuggingOn
-                                    ? '已获 WRITE_SECURE_SETTINGS 授权 · 无线调试已自动开启'
-                                    : '已获授权，点此自动打开无线调试')
-                              : '首次插 USB 在电脑端本设备页面点「一键激活此手机」后，以后即可由 App 自动开无线调试',
-                          OnTap: () async {
-                            if (_State.HasWriteSecureSettings) {
-                              final Ok =
-                                  await PhoneHostChannel.EnableWirelessDebugging();
-                              await _Refresh();
-                              _Toast(Ok ? '已自动开启系统无线调试' : '未能切换无线调试，请前往开发者选项');
-                            } else {
-                              _Toast('请用数据线连接电脑，在电脑端选中本手机后点击「一键激活此手机」完成首次授权。');
-                            }
-                          },
+                  ColorOsCardGroup(
+                    DividerIndent: 16,
+                    Margin: EdgeInsets.zero,
+                    Children: [
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.WirelessDebug,
+                        ShowIcon: false,
+                        Tone: _State.HasWriteSecureSettings ? Mint : Accent,
+                        Title: '自动无线调试授权',
+                        Subtitle: _State.HasWriteSecureSettings
+                            ? (_State.WirelessDebuggingOn
+                                  ? '已获 WRITE_SECURE_SETTINGS 授权 · 无线调试已自动开启'
+                                  : '已获授权，点此自动打开无线调试')
+                            : '首次插 USB 在电脑端本设备页面点「一键激活此手机」后，以后即可由 App 自动开无线调试',
+                        OnTap: () async {
+                          if (_State.HasWriteSecureSettings) {
+                            final Ok =
+                                await PhoneHostChannel.EnableWirelessDebugging();
+                            await _Refresh();
+                            _Toast(Ok ? '已自动开启系统无线调试' : '未能切换无线调试，请前往开发者选项');
+                          } else {
+                            _Toast('请用数据线连接电脑，在电脑端选中本手机后点击「一键激活此手机」完成首次授权。');
+                          }
+                        },
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Battery,
+                        ShowIcon: false,
+                        Tone: _State.BatteryExempt ? Mint : Accent,
+                        Title: '允许远控期间持续后台运行',
+                        Subtitle: _State.BatteryExempt
+                            ? '已加入系统电池白名单 · 后台常驻与远控期间防冻结保活已开启'
+                            : '点击授权忽略电池优化，防止 ColorOS / HyperOS 在后台冻结或杀进程',
+                        OnTap: () async {
+                          if (_State.BatteryExempt) {
+                            _Toast('已开启后台免冻结白名单，远控期间允许持续后台运行');
+                          } else {
+                            await PhoneHostChannel.RequestBatteryExemption();
+                          }
+                        },
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Developer,
+                        ShowIcon: false,
+                        Tone: Accent,
+                        Title: '打开系统开发者选项',
+                        Subtitle: '一加请开「禁止权限监控」；小米请开「USB 调试（安全设置）」',
+                        OnTap: () => unawaited(
+                          PhoneHostChannel.OpenDeveloperOptions(),
                         ),
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 64,
-                          color: Hairline,
-                        ),
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Battery,
-                          Tone: _State.BatteryExempt ? Mint : Accent,
-                          Title: '允许远控期间持续后台运行',
-                          Subtitle: _State.BatteryExempt
-                              ? '已加入系统电池白名单 · 后台常驻与远控期间防冻结保活已开启'
-                              : '点击授权忽略电池优化，防止 ColorOS / HyperOS 在后台冻结或杀进程',
-                          OnTap: () async {
-                            if (_State.BatteryExempt) {
-                              _Toast('已开启后台免冻结白名单，远控期间允许持续后台运行');
-                            } else {
-                              await PhoneHostChannel.RequestBatteryExemption();
-                            }
-                          },
-                        ),
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 64,
-                          color: Hairline,
-                        ),
-                        ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Developer,
-                          Tone: Accent,
-                          Title: '打开系统开发者选项',
-                          Subtitle: '一加请开「禁止权限监控」；小米请开「USB 调试（安全设置）」',
-                          OnTap: () => unawaited(
-                            PhoneHostChannel.OpenDeveloperOptions(),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ],
               ),

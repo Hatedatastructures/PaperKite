@@ -159,7 +159,7 @@ class _ProjectShelfState extends State<ProjectShelf> {
           ),
         ),
         LuminousGlassCard(
-          Radius: 22,
+          Radius: 24,
           Padding: EdgeInsets.zero,
           Margin: EdgeInsets.zero,
           Child: _Issue != null
@@ -349,7 +349,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               ],
               const ColorOsSectionTitle('基本信息'),
               LuminousGlassCard(
-                Radius: 22,
+                Radius: 24,
                 Padding: const EdgeInsets.all(16),
                 Child: Column(
                   children: [
@@ -402,7 +402,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               ),
               if (_Drafts.isEmpty)
                 LuminousGlassCard(
-                  Radius: 22,
+                  Radius: 24,
                   Padding: const EdgeInsets.all(16),
                   Child: Text(
                     '暂无预设命令，可点击右上角添加构建、日志查看等快捷指令。',
@@ -412,7 +412,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               else
                 for (var I = 0; I < _Drafts.length; ++I)
                   LuminousGlassCard(
-                    Radius: 20,
+                    Radius: 24,
                     Padding: const EdgeInsets.all(14),
                     Margin: const EdgeInsets.only(bottom: 10),
                     Child: Column(

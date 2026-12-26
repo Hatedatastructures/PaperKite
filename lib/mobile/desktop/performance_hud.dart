@@ -167,8 +167,23 @@ class _PerformanceHudState extends State<PerformanceHud> {
               ? Label
               : DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0xB21A2331),
-                    borderRadius: BorderRadius.circular(16),
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xD6151922), Color(0xC21E2430)],
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0x2EFFFFFF),
+                      width: 0.7,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x38000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
                   ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(

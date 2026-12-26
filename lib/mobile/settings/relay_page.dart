@@ -89,11 +89,10 @@ class _RelayPageState extends State<RelayPage> {
                   ),
                   child: Row(
                     children: [
-                      LuminousIconBadge(
-                        Glyph: ColorOsGlyph.Relay,
-                        Tone: Green,
-                        Size: 34,
-                        Circle: true,
+                      Icon(
+                        PaperKiteSymbols.Globe,
+                        color: Green,
+                        size: 22,
                       ),
                       const SizedBox(width: 12),
                       Expanded(

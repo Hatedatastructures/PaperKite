@@ -25,7 +25,10 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
 
     Material(
       color: _Colors.Surface,
-      borderRadius: BorderRadius.circular(17),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: _Colors.Line, width: 0.6),
+      ),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         minTileHeight: 52,
@@ -85,7 +88,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
                       color: _BitrateKbps == Preset.$1
                           ? _Colors.Selected
                           : _Colors.Surface,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(999),
                       border: Border.all(
                         color: _BitrateKbps == Preset.$1
                             ? _Colors.Accent
@@ -263,7 +266,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
                         color: ScaleState.Current == Percent
                             ? _Colors.Selected
                             : _Colors.Surface,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(999),
                         border: Border.all(
                           color: ScaleState.Current == Percent
                               ? _Colors.Accent
@@ -307,7 +310,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
       Material(
         color: _Colors.Surface,
         clipBehavior: Clip.antiAlias,
-        borderRadius: BorderRadius.circular(17),
+        borderRadius: BorderRadius.circular(20),
         child: Column(
           children: [
             if (_Group == _ControlGroup.Sound) ...[
