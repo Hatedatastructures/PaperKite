@@ -88,6 +88,13 @@ try {
             }
         }
         Invoke-BuildTool $Cmake $ConfigureArguments
+        if ($Generator -eq 'Ninja') {
+            # flutter_assemble unpacks flutter_windows.dll.lib without declaring it as an OUTPUT/BYPRODUCTS.
+            # Populate ephemeral engine files before Ninja validates the full runner link graph.
+            $AssembleArguments = @('--build',$Build,'--config','Release','--target','flutter_assemble')
+            if ($MaxJobs -gt 0) { $AssembleArguments += @('--parallel',"$MaxJobs") }
+            Invoke-BuildTool $Cmake $AssembleArguments
+        }
         $BuildArguments = @('--build',$Build,'--config','Release')
         if ($Generator -eq 'Ninja' -and $MaxJobs -gt 0) {
             $BuildArguments += @('--parallel',"$MaxJobs")
