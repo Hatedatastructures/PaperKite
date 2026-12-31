@@ -144,8 +144,8 @@ def late_video(verify):
     ordered(encoder, 'HasProperty(Encoder, "repeat-sequence-header")',
             "Config.Video.Codec != VideoCodec::H264 ||", "Plan.Nvenc && Config.DirectLanKey.has_value()",
             'g_object_set(Encoder, "repeat-sequence-header", Repeat ? TRUE : FALSE')
-    ordered(surface, "GST_D3D11_MEMORY_TRANSFER_NEED_UPLOAD", "gst_memory_map(Mem, &Upload",
-            "GST_MAP_READ | GST_MAP_D3D11", "return false;", "gst_memory_unmap(Mem, &Upload);",
+    ordered(surface, "GST_D3D11_MEMORY_TRANSFER_NEED_UPLOAD", "gst_memory_map(PlaneMem, &Upload",
+            "GST_MAP_READ | GST_MAP_D3D11", "return false;", "gst_memory_unmap(PlaneMem, &Upload);",
             "D3d11DeviceLock DevLock", "gst_d3d11_memory_get_resource_handle(D3dMem)")
     print("CHECKED direct sequence header setting and D3D upload order")
 

@@ -15,8 +15,6 @@ permissions:
   contents: write
 
 env:
-  GOMAXPROCS: '2'
-  GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
   FLUTTER_VERSION: '3.50.1'
   BOOST_VERSION: '1.91.0'
   OPENSSL_VERSION: '3.5.9'
@@ -37,6 +35,31 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Configure parallel build & 80% RAM budget
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cores = [math]::Max(1, [int]$cs.NumberOfLogicalProcessors)
+          $totalMb = [math]::Floor($cs.TotalPhysicalMemory / 1MB)
+          $ramBudgetMb = [math]::Floor($totalMb * 0.8)
+          $jobs = [math]::Max(1, [math]::Min($cores, [math]::Floor(($ramBudgetMb - 2560) / 1800)))
+          $linkJobs = 1
+          $generator = 'NMake Makefiles'
+          $ninjaCmd = Get-Command ninja.exe -ErrorAction SilentlyContinue
+          if (!$ninjaCmd -and $env:VSINSTALLDIR) {
+            $vsNinja = Join-Path $env:VSINSTALLDIR 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
+            if (Test-Path -LiteralPath $vsNinja -PathType Leaf) {
+              Split-Path -Parent $vsNinja | Add-Content -LiteralPath $env:GITHUB_PATH
+              $ninjaCmd = $vsNinja
+            }
+          }
+          if ($ninjaCmd) { $generator = 'Ninja' }
+          "LR_CMAKE_GENERATOR=$generator" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "LR_BUILD_JOBS=$jobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "LR_LINK_JOBS=$linkJobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          Write-Host "Runner: ${cores} cores, ${totalMb} MB RAM (80% budget=${ramBudgetMb} MB) -> generator=$generator, compile_jobs=$jobs, link_jobs=$linkJobs"
 
       - uses: actions/setup-go@v5
         with:
@@ -130,7 +153,7 @@ jobs:
           $crtDir = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |
             Where-Object { Test-Path (Join-Path $_.FullName 'msvcp140.dll') } |
             Select-Object -First 1 -ExpandProperty FullName
-          .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir
+          .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir -Generator $env:LR_CMAKE_GENERATOR -MaxJobs ([int]$env:LR_BUILD_JOBS) -MaxLinkJobs ([int]$env:LR_LINK_JOBS)
 
           $wixRoot = 'C:\deps\wix'
           New-Item -ItemType Directory -Force -Path $wixRoot | Out-Null
@@ -155,7 +178,7 @@ jobs:
           .\scripts\Verify\Test-FlutterProduct.ps1 -Archive $zipArchive -Mode Integrity
           .\scripts\Package\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
 
-          .\scripts\Build\Build-Server.ps1 -Platform Windows -DeveloperShell -VCRedistDirectory $crtDir
+          .\scripts\Build\Build-Server.ps1 -Platform Windows -DeveloperShell -VCRedistDirectory $crtDir -Generator $env:LR_CMAKE_GENERATOR -MaxJobs ([int]$env:LR_BUILD_JOBS) -MaxLinkJobs ([int]$env:LR_LINK_JOBS)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -192,6 +215,26 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "LR_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
+      - name: Configure Gradle parallel workers & 80% RAM cap
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 2048 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          heap_mb=$(( budget_mb * 45 / 100 ))
+          (( heap_mb > 5120 )) && heap_mb=5120
+          (( heap_mb < 1536 )) && heap_mb=1536
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx${heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError
+          org.gradle.workers.max=${jobs}
+          org.gradle.parallel=true
+          EOF
+          echo "GRADLE_OPTS=-Dorg.gradle.workers.max=${jobs}" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> gradle_workers=${jobs}, heap=${heap_mb}m"
+
       - name: Build Android APK
         env:
           LR_ANDROID_STORE_PASSWORD: ${{ secrets.LR_ANDROID_STORE_PASSWORD }}
@@ -218,10 +261,20 @@ jobs:
   build-linux:
     name: Build Linux Viewer (.deb) & Server
     runs-on: ubuntu-24.04
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure parallel build & 80% RAM budget
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 1800 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
+          echo "LR_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> jobs=${jobs}"
 
       - uses: actions/setup-go@v5
         with:
@@ -252,8 +305,10 @@ jobs:
       - name: Build Linux Relay Server (Hub + TURN)
         run: |
           VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
-          cmake -S servers/Hub -B out/hub-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build out/hub-linux
+          cmake -S servers/Hub -B out/hub-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DCMAKE_JOB_POOLS="compile=${LR_BUILD_JOBS};link=1" \
+            -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link
+          cmake --build out/hub-linux --parallel "$LR_BUILD_JOBS"
           (cd servers/Turn && go build -mod=readonly -trimpath -o ../../out/hub-linux/lanremote-turn .)
           mkdir -p dist/server-linux out/stage-server/PaperKite-Server-Linux
           cp out/hub-linux/lanremote-hub out/hub-linux/lanremote-turn out/stage-server/PaperKite-Server-Linux/

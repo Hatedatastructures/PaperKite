@@ -162,11 +162,22 @@ def discovery(verify):
 def directory(verify):
     """Unbounded nonnegative device counts. Flutter renders and measures real rows in separate tests."""
     src = (MOBILE / "home/home_devices_tab.dart").read_text(encoding="utf-8")
-    ordered(src, "final Columns = Tablet", "(Width >= 900 ? 3 : 2)", "Scale <= 20 ? 2 : 1",
-            "final Rows = (Peers.length + Columns - 1) ~/ Columns;",
-            "if (I >= Peers.length) return const SizedBox.shrink();", "final Peer = Peers[I];",
-            "key: ValueKey(Peer.Fingerprint)", "Card(Index * Columns + I)", "childCount: Rows",
-            "if (Tablet) return SliverList", "_CardHeight(Context, Compact) + Gap")
+    ordered(src,
+            "final Columns = IsGrid", "(IsWide && Width >= 980 && Scale <= 1.2 ? 3 : 2)",
+            "final Rows = (Items.length + Columns - 1) ~/ Columns;",
+            "return SliverList(",
+            "if (I >= Items.length) return const SizedBox.shrink();", "final Peer = Items[I];",
+            "key: ValueKey(Peer.Fingerprint),",
+            "Expanded(child: Tile(RowIndex * Columns + C)),",
+            "childCount: Rows",
+            "final Columns = IsWide",
+            "Width >= 980 && Scale <= 1.15 ? 3 : (Width >= 560 ? 2 : 1)",
+            "final Rows = (Items.length + Columns - 1) ~/ Columns;",
+            "return SliverList(",
+            "if (I >= Items.length) return const SizedBox.shrink();", "final Peer = Items[I];",
+            "key: ValueKey(Peer.Fingerprint),",
+            "Expanded(child: Tile(RowIndex * Columns + C)),",
+            "childCount: Rows")
     cards = (MOBILE.parent / "desktop/features/devices/device_cards.dart").read_text(encoding="utf-8")
     model = (MOBILE.parent / "desktop/core/workspace.dart").read_text(encoding="utf-8")
     ordered(model, "final Fields = (Item.Id, Item.Name, Item.Address, Item.System);",

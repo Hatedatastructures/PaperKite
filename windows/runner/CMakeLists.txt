@@ -53,4 +53,4 @@ target_include_directories(${BINARY_NAME} PRIVATE
 )
 
 # Run the Flutter tool portions of the build. This must not be removed.
-add_dependencies(${BINARY_NAME} flutter_assemble PaperKiteReceiverService PaperKiteReceiverAgent)
+add_dependencies(${BINARY_NAME} flutter_assemble PaperKiteReceiverService PaperKiteReceiverAgent paperkite-cli)

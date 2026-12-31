@@ -6,7 +6,10 @@ param(
     [switch]$Package,
     [switch]$ReleasePackage,
     [string]$VCRedistDirectory,
-    [string]$VirtualDriverDirectory
+    [string]$VirtualDriverDirectory,
+    [ValidateSet('NMake Makefiles','Ninja')][string]$Generator = 'NMake Makefiles',
+    [int]$MaxJobs = 0,
+    [int]$MaxLinkJobs = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,7 +40,11 @@ try {
         Invoke-BuildTool $Flutter @('test','--no-pub')
     }
     if ($DeveloperShell) {
-        Get-Command cl.exe,nmake.exe -ErrorAction Stop | Out-Null
+        if ($Generator -eq 'Ninja') {
+            Get-Command cl.exe,ninja.exe -ErrorAction Stop | Out-Null
+        } else {
+            Get-Command cl.exe,nmake.exe -ErrorAction Stop | Out-Null
+        }
         $Cmake = (Get-Command cmake -ErrorAction Stop).Source
         # Flutter writes its generated CMake inputs before it checks for a registered VS installation.
         $Output = & $Flutter build windows --config-only --release --no-pub *>&1
@@ -52,25 +59,40 @@ try {
         $Build = Join-Path $Out 'FlutterWindows'
         $Bundle = [IO.Path]::GetFullPath((Join-Path $Out 'FlutterBundle'))
         if ((Split-Path -LiteralPath $Bundle) -ne $Out) { throw 'Unexpected application staging directory.' }
-        $ConfigureArguments = @('-S','windows','-B',$Build,'-G','NMake Makefiles','-DCMAKE_BUILD_TYPE=Release',
+        $ConfigureArguments = @('-S','windows','-B',$Build,'-G',$Generator,'-DCMAKE_BUILD_TYPE=Release',
             "-DCMAKE_INSTALL_PREFIX=$Bundle","-DLR_GST_ROOT=$env:LR_GST_ROOT",
             "-DLR_BOOST_INCLUDE=$env:LR_BOOST_INCLUDE","-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT_DIR")
+        if ($Generator -eq 'Ninja' -and $MaxJobs -gt 0) {
+            $LinkCap = [math]::Max(1, $MaxLinkJobs)
+            $ConfigureArguments += @("-DCMAKE_JOB_POOLS=compile=$MaxJobs;link=$LinkCap",
+                '-DCMAKE_JOB_POOL_COMPILE=compile','-DCMAKE_JOB_POOL_LINK=link')
+        }
         $Cache = Join-Path $Build 'CMakeCache.txt'
         if (Test-Path -LiteralPath $Cache -PathType Leaf)
         {
             $CachedSource = Select-String -LiteralPath $Cache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=' |
                 Select-Object -First 1 -ExpandProperty Line
+            $CachedGenerator = Select-String -LiteralPath $Cache -Pattern '^CMAKE_GENERATOR:INTERNAL=' |
+                Select-Object -First 1 -ExpandProperty Line
             $ExpectedSource = [IO.Path]::GetFullPath((Join-Path $App 'windows'))
-            if ($CachedSource -and
+            $SourceMoved = $CachedSource -and
                 -not [IO.Path]::GetFullPath($CachedSource.Substring($CachedSource.IndexOf('=') + 1)).Equals(
-                    $ExpectedSource, [StringComparison]::OrdinalIgnoreCase))
+                    $ExpectedSource, [StringComparison]::OrdinalIgnoreCase)
+            $GeneratorChanged = $CachedGenerator -and
+                -not $CachedGenerator.Substring($CachedGenerator.IndexOf('=') + 1).Equals(
+                    $Generator, [StringComparison]::OrdinalIgnoreCase)
+            if ($SourceMoved -or $GeneratorChanged)
             {
-                # A moved Flutter project leaves the fixed build directory pointing at its old source tree.
+                # A moved Flutter project or switched generator leaves the fixed build directory stale.
                 $ConfigureArguments = @('--fresh') + $ConfigureArguments
             }
         }
         Invoke-BuildTool $Cmake $ConfigureArguments
-        Invoke-BuildTool $Cmake @('--build',$Build,'--config','Release')
+        $BuildArguments = @('--build',$Build,'--config','Release')
+        if ($Generator -eq 'Ninja' -and $MaxJobs -gt 0) {
+            $BuildArguments += @('--parallel',"$MaxJobs")
+        }
+        Invoke-BuildTool $Cmake $BuildArguments
         Invoke-BuildTool $Cmake @('--install',$Build,'--config','Release','--prefix',$Bundle)
     } else {
         Invoke-BuildTool $Flutter @('build','windows','--release','--no-pub')

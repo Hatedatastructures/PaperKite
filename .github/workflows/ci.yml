@@ -14,8 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GOMAXPROCS: '2'
-  GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
   FLUTTER_VERSION: '3.50.1'
   BOOST_VERSION: '1.91.0'
   OPENSSL_VERSION: '3.5.9'
@@ -27,10 +25,20 @@ jobs:
   linux-native-and-hub:
     name: Linux Core, Signaling & Hub
     runs-on: ubuntu-24.04
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure parallel build & 80% RAM budget
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 1800 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
+          echo "LR_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> jobs=${jobs}"
 
       - name: Install C++20, Boost, OpenSSL, SQLite & Argon2
         run: |
@@ -41,8 +49,10 @@ jobs:
 
       - name: Build and test Core & Signaling
         run: |
-          cmake --preset signaling -G Ninja -DLR_BOOST_INCLUDE=/usr/include
-          cmake --build --preset signaling
+          cmake --preset signaling -G Ninja -DLR_BOOST_INCLUDE=/usr/include \
+            -DCMAKE_JOB_POOLS="compile=${LR_BUILD_JOBS};link=1" \
+            -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link
+          cmake --build --preset signaling --parallel "$LR_BUILD_JOBS"
           ctest --preset signaling --output-on-failure
           /usr/bin/python3 cpp/tests/lanremote/unit/Invariants.py
           /usr/bin/python3 cpp/tests/lanremote/unit/ReleaseAssets.py
@@ -51,8 +61,10 @@ jobs:
       - name: Build and test servers/Hub
         run: |
           cmake -S servers/Hub -B out/hub-linux -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build out/hub-linux
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DCMAKE_JOB_POOLS="compile=${LR_BUILD_JOBS};link=1" \
+            -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link
+          cmake --build out/hub-linux --parallel "$LR_BUILD_JOBS"
           ctest --test-dir out/hub-linux --output-on-failure
 
   turn-server:
@@ -86,11 +98,22 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure parallel tests & 80% RAM budget
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 1536 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          echo "LR_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> test_jobs=${jobs}"
+
       - name: Analyze and run mobile & motion test suites
         run: |
           flutter pub get
           flutter analyze --no-pub
-          flutter test --no-pub --concurrency=2
+          flutter test --no-pub --concurrency="$LR_TEST_JOBS"
 
   android-apk:
     name: Android APK (arm64)
@@ -109,6 +132,26 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+
+      - name: Configure Gradle parallel workers & 80% RAM cap
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 2048 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          heap_mb=$(( budget_mb * 45 / 100 ))
+          (( heap_mb > 5120 )) && heap_mb=5120
+          (( heap_mb < 1536 )) && heap_mb=1536
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx${heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError
+          org.gradle.workers.max=${jobs}
+          org.gradle.parallel=true
+          EOF
+          echo "GRADLE_OPTS=-Dorg.gradle.workers.max=${jobs}" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> gradle_workers=${jobs}, heap=${heap_mb}m"
 
       - name: Build Android arm64 APK
         run: |
@@ -178,6 +221,17 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure parallel build & 80% RAM budget
+        run: |
+          cores=$(nproc)
+          total_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          budget_mb=$(( total_mb * 80 / 100 ))
+          jobs=$(( (budget_mb - 2048) / 1800 ))
+          (( jobs < 1 )) && jobs=1
+          (( jobs > cores )) && jobs=$cores
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
+          echo "Runner: ${cores} cores, ${total_mb} MB RAM (80% budget=${budget_mb} MB) -> jobs=${jobs}"
+
       - name: Build and package Linux x86_64 .deb
         env:
           LR_BOOST_INCLUDE: /usr/include
@@ -211,6 +265,31 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Configure parallel build & 80% RAM budget
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cores = [math]::Max(1, [int]$cs.NumberOfLogicalProcessors)
+          $totalMb = [math]::Floor($cs.TotalPhysicalMemory / 1MB)
+          $ramBudgetMb = [math]::Floor($totalMb * 0.8)
+          $jobs = [math]::Max(1, [math]::Min($cores, [math]::Floor(($ramBudgetMb - 2560) / 1800)))
+          $linkJobs = 1
+          $generator = 'NMake Makefiles'
+          $ninjaCmd = Get-Command ninja.exe -ErrorAction SilentlyContinue
+          if (!$ninjaCmd -and $env:VSINSTALLDIR) {
+            $vsNinja = Join-Path $env:VSINSTALLDIR 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
+            if (Test-Path -LiteralPath $vsNinja -PathType Leaf) {
+              Split-Path -Parent $vsNinja | Add-Content -LiteralPath $env:GITHUB_PATH
+              $ninjaCmd = $vsNinja
+            }
+          }
+          if ($ninjaCmd) { $generator = 'Ninja' }
+          "LR_CMAKE_GENERATOR=$generator" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "LR_BUILD_JOBS=$jobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "LR_LINK_JOBS=$linkJobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" | Add-Content -LiteralPath $env:GITHUB_ENV
+          Write-Host "Runner: ${cores} cores, ${totalMb} MB RAM (80% budget=${ramBudgetMb} MB) -> generator=$generator, compile_jobs=$jobs, link_jobs=$linkJobs"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -298,9 +377,34 @@ jobs:
           LR_GST_ROOT: C:\deps\gst-msvc
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake --preset windows-x64-shell -DCMAKE_BUILD_TYPE=Release
+          $cmakeArgs = @(
+            '-S', '.', '-B', 'out/windows-x64-nmake', '-G', $env:LR_CMAKE_GENERATOR,
+            '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL',
+            "-DLR_GST_ROOT=$env:LR_GST_ROOT",
+            "-DLR_BOOST_INCLUDE=$env:LR_BOOST_INCLUDE",
+            "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT_DIR"
+          )
+          if ($env:LR_CMAKE_GENERATOR -eq 'Ninja') {
+            $cmakeArgs += @(
+              "-DCMAKE_JOB_POOLS=compile=$env:LR_BUILD_JOBS;link=$env:LR_LINK_JOBS",
+              '-DCMAKE_JOB_POOL_COMPILE=compile',
+              '-DCMAKE_JOB_POOL_LINK=link'
+            )
+          }
+          cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_color_accuracy_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_isolated_tests lr_receiver_view_tests PaperKiteReceiverService PaperKiteReceiverAgent
+          $buildArgs = @('--build', 'out/windows-x64-nmake')
+          if ($env:LR_CMAKE_GENERATOR -eq 'Ninja') {
+            $buildArgs += @('--parallel', $env:LR_BUILD_JOBS)
+          }
+          $buildArgs += @('--target',
+            'lr_core', 'lr_signaling', 'lr_media', 'lr_windows', 'lr_desktop', 'lr_runtime',
+            'lr_core_tests', 'lr_property_tests', 'lr_regression_tests', 'lr_color_accuracy_tests',
+            'lr_tls_tests', 'lr_win_input_tests', 'lr_fast_input_tests', 'lr_direct_lan_tests',
+            'lr_isolated_tests', 'lr_receiver_view_tests',
+            'PaperKiteReceiverService', 'PaperKiteReceiverAgent', 'paperkite-cli'
+          )
+          cmake @buildArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "C:\deps\openssl-msvc\bin;C:\deps\gst-msvc\bin;$env:PATH"
           foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_regression_tests.exe', 'lr_color_accuracy_tests.exe', 'lr_win_input_tests.exe', 'lr_fast_input_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
@@ -340,7 +444,7 @@ jobs:
             Where-Object { Test-Path (Join-Path $_.FullName 'msvcp140.dll') } |
             Select-Object -First 1 -ExpandProperty FullName
           if (!$crtDir) { throw "Could not locate x64 VC++ CRT directory under $env:VCToolsRedistDir" }
-          .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir
+          .\scripts\Build\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir -Generator $env:LR_CMAKE_GENERATOR -MaxJobs ([int]$env:LR_BUILD_JOBS) -MaxLinkJobs ([int]$env:LR_LINK_JOBS)
 
       - name: Build Windows MSI installer (WiX ${{ env.WIX_VERSION }})
         run: |
